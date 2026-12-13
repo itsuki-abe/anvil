@@ -18,3 +18,4 @@ common/src/main/resources/natives/
 .vscode/
 *.iml
 .DS_Store
+**/runs/

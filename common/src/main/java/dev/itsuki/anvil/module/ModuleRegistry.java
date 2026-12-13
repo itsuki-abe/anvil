@@ -15,6 +15,7 @@ public final class ModuleRegistry {
         "EntitySectionMixin", AnvilModuleId.ENTITY_SPATIAL,
         "EntitySectionStorageMixin", AnvilModuleId.ENTITY_SPATIAL,
         "LevelMixin", AnvilModuleId.ENTITY_SPATIAL,
+        "LevelEntityGetterAdapterMixin", AnvilModuleId.ENTITY_SPATIAL,
         "PersistentEntitySectionManagerMixin", AnvilModuleId.ENTITY_SPATIAL
     );
 
@@ -22,6 +23,7 @@ public final class ModuleRegistry {
     private boolean earlyEvaluated;
     private volatile boolean entitySpatialNativeFastPath;
     private volatile boolean forceFallbackOverride;
+    private volatile int syncEpoch;
 
     public ModuleRegistry() {
         for (AnvilModuleId id : AnvilModuleId.values()) {
@@ -128,8 +130,15 @@ public final class ModuleRegistry {
     }
 
     public synchronized void setForceFallbackOverride(boolean forceFallback) {
-        this.forceFallbackOverride = forceFallback;
-        refreshFastPathFlag();
+        if (this.forceFallbackOverride != forceFallback) {
+            this.forceFallbackOverride = forceFallback;
+            this.syncEpoch++;
+            refreshFastPathFlag();
+        }
+    }
+
+    public int syncEpoch() {
+        return syncEpoch;
     }
 
     private void refreshFastPathFlag() {
