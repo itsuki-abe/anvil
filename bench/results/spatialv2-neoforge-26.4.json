@@ -1,0 +1,29 @@
+{
+  "slice": "spatialv2",
+  "loader": "neoforge",
+  "sweeps_per_pass": 2048,
+  "measured_pairs": 7,
+  "error_count": 0,
+  "checksum_matched": true,
+  "fallback_java_ms": { "median": 8.424, "min": 7.006, "max": 10.106 },
+  "active_native_ms": { "median": 2.296, "min": 2.055, "max": 3.654 },
+  "speedup_ratio": 3.669,
+  "end_to_end_collide_bounding_box_ms": {
+    "sweeps_per_pass": 512,
+    "fallback_java_median": 6.210,
+    "fallback_java_min": 5.072,
+    "fallback_java_max": 8.609,
+    "active_native_median": 5.120,
+    "active_native_min": 3.847,
+    "active_native_max": 6.834,
+    "speedup_ratio": 1.213
+  },
+  "work_counters": {
+    "movements_evaluated": 2048,
+    "axis_sweeps_evaluated": 6144,
+    "shapes_visited": 55167,
+    "boxes_tested": 160497,
+    "simd_vectors_evaluated": 44688,
+    "active_simd_level": 1
+  }
+}

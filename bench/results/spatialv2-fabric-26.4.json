@@ -1,0 +1,29 @@
+{
+  "slice": "spatialv2",
+  "loader": "fabric",
+  "sweeps_per_pass": 2048,
+  "measured_pairs": 7,
+  "error_count": 0,
+  "checksum_matched": true,
+  "fallback_java_ms": { "median": 6.746, "min": 6.312, "max": 7.454 },
+  "active_native_ms": { "median": 2.129, "min": 1.598, "max": 2.753 },
+  "speedup_ratio": 3.169,
+  "end_to_end_collide_bounding_box_ms": {
+    "sweeps_per_pass": 512,
+    "fallback_java_median": 5.499,
+    "fallback_java_min": 5.302,
+    "fallback_java_max": 5.567,
+    "active_native_median": 4.466,
+    "active_native_min": 4.300,
+    "active_native_max": 6.255,
+    "speedup_ratio": 1.231
+  },
+  "work_counters": {
+    "movements_evaluated": 2048,
+    "axis_sweeps_evaluated": 6144,
+    "shapes_visited": 55167,
+    "boxes_tested": 160497,
+    "simd_vectors_evaluated": 44688,
+    "active_simd_level": 1
+  }
+}
