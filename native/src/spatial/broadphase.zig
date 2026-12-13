@@ -103,6 +103,7 @@ pub const Engine = struct {
     parent_allocator: Allocator,
     mem_budget_bytes: u64,
     allocated_bytes: std.atomic.Value(u64),
+    ref_count: std.atomic.Value(usize),
 
     const vtable: Allocator.VTable = .{
         .alloc = countedAlloc,
@@ -122,13 +123,25 @@ pub const Engine = struct {
             .parent_allocator = parent,
             .mem_budget_bytes = cfg.mem_budget_bytes,
             .allocated_bytes = std.atomic.Value(u64).init(@sizeOf(Engine)),
+            .ref_count = std.atomic.Value(usize).init(1),
         };
         return self;
     }
 
+    pub fn retain(self: *Engine) void {
+        const prev = self.ref_count.fetchAdd(1, .monotonic);
+        std.debug.assert(prev > 0);
+    }
+
+    pub fn releaseRef(self: *Engine) void {
+        if (self.ref_count.fetchSub(1, .acq_rel) == 1) {
+            const parent = self.parent_allocator;
+            parent.destroy(self);
+        }
+    }
+
     pub fn destroy(self: *Engine) void {
-        const parent = self.parent_allocator;
-        parent.destroy(self);
+        self.releaseRef();
     }
 
     pub fn allocatedBytes(self: *const Engine) u64 {
@@ -330,6 +343,7 @@ const BoundSoa = struct {
 
 pub const World = struct {
     engine: *Engine,
+    initial_section_cap: u32 = 0,
     section_map: std.AutoHashMapUnmanaged(i64, u32) = .empty,
     buckets: std.ArrayListUnmanaged(SectionBucket) = .empty,
     free_bucket_ids: std.ArrayListUnmanaged(u32) = .empty,
@@ -339,16 +353,35 @@ pub const World = struct {
     slot_in_section: []bool = &.{},
     slot_bucket_idx: []u32 = &.{},
     slot_local_idx: []u32 = &.{},
+    pending_flushed_dirty_slots: u64 = 0,
 
     pub fn create(engine: *Engine, cfg: abi.WorldConfig) BroadphaseError!*World {
+        engine.retain();
+        errdefer engine.releaseRef();
+
         const gpa = engine.allocator();
         const self = gpa.create(World) catch return error.OutOfMemory;
-        errdefer gpa.destroy(self);
-        self.* = .{ .engine = engine };
+        errdefer {
+            self.buckets.deinit(gpa);
+            self.free_bucket_ids.deinit(gpa);
+            self.section_map.deinit(gpa);
+            self.active_entries.deinit(gpa);
+            if (self.slot_cap > 0) {
+                gpa.free(self.slot_in_section);
+                gpa.free(self.slot_bucket_idx);
+                gpa.free(self.slot_local_idx);
+            }
+            gpa.destroy(self);
+        }
+        self.* = .{
+            .engine = engine,
+            .initial_section_cap = cfg.initial_section_cap,
+        };
 
         if (cfg.initial_section_cap > 0) {
             self.section_map.ensureTotalCapacity(gpa, cfg.initial_section_cap) catch return error.OutOfMemory;
             self.buckets.ensureTotalCapacity(gpa, cfg.initial_section_cap) catch return error.OutOfMemory;
+            self.free_bucket_ids.ensureTotalCapacity(gpa, cfg.initial_section_cap) catch return error.OutOfMemory;
             self.active_entries.ensureTotalCapacity(gpa, cfg.initial_section_cap) catch return error.OutOfMemory;
         }
         if (cfg.initial_entity_cap > 0) {
@@ -358,7 +391,8 @@ pub const World = struct {
     }
 
     pub fn destroy(self: *World) void {
-        const gpa = self.engine.allocator();
+        const engine = self.engine;
+        const gpa = engine.allocator();
         for (self.buckets.items) |*bucket| {
             bucket.deinit(gpa);
         }
@@ -372,6 +406,37 @@ pub const World = struct {
             gpa.free(self.slot_local_idx);
         }
         gpa.destroy(self);
+        engine.releaseRef();
+    }
+
+    pub fn clear(self: *World) BroadphaseError!void {
+        const gpa = self.engine.allocator();
+        for (self.buckets.items) |*bucket| {
+            bucket.deinit(gpa);
+        }
+        self.buckets.clearAndFree(gpa);
+        self.free_bucket_ids.clearAndFree(gpa);
+        self.section_map.clearAndFree(gpa);
+        self.active_entries.clearAndFree(gpa);
+
+        if (self.initial_section_cap > 0) {
+            self.section_map.ensureTotalCapacity(gpa, self.initial_section_cap) catch return error.OutOfMemory;
+            self.buckets.ensureTotalCapacity(gpa, self.initial_section_cap) catch return error.OutOfMemory;
+            self.free_bucket_ids.ensureTotalCapacity(gpa, self.initial_section_cap) catch return error.OutOfMemory;
+            self.active_entries.ensureTotalCapacity(gpa, self.initial_section_cap) catch return error.OutOfMemory;
+        }
+
+        if (self.slot_cap > 0) {
+            @memset(self.slot_in_section, false);
+            @memset(self.slot_bucket_idx, 0);
+            @memset(self.slot_local_idx, 0);
+        }
+        self.pending_flushed_dirty_slots = 0;
+
+        if (self.soa) |bound| {
+            bound.control.dirty_flag = 0;
+            @memset(bound.dirty_words[0..bound.dirty_words_len], 0);
+        }
     }
 
     fn ensureSlotTrackingCapacity(self: *World, required: u32) !void {
@@ -793,9 +858,16 @@ pub const World = struct {
         const bound = self.soa orelse return error.InvalidArg;
         const fault_mode = abi.FaultMode.fromRaw(bound.control.fault_mode) orelse return error.InvalidArg;
 
+        self.pending_flushed_dirty_slots += self.flushDirtySlots(bound);
+        errdefer |err| {
+            if (err != error.BufferTooSmall) {
+                self.pending_flushed_dirty_slots = 0;
+            }
+        }
+
         var local_stats: abi.QueryStats = .{
             .queries_executed = 0,
-            .dirty_slots_flushed = self.flushDirtySlots(bound),
+            .dirty_slots_flushed = self.pending_flushed_dirty_slots,
             .sections_visited = 0,
             .simd_vectors_evaluated = 0,
             .entities_tested = 0,
@@ -810,43 +882,9 @@ pub const World = struct {
             0,
             &local_stats,
         );
+        self.pending_flushed_dirty_slots = 0;
         if (out_stats) |dst| dst.* = local_stats;
         return total;
-    }
-
-    pub fn queryAabbBatch(
-        self: *World,
-        queries: []const abi.Aabb,
-        required_type_masks: ?[]const u64,
-        out_slots: []u32,
-        out_offsets: []u32,
-        out_stats: ?*abi.QueryStats,
-    ) BroadphaseError!void {
-        if (out_offsets.len != queries.len + 1) return error.InvalidArg;
-        if (required_type_masks) |masks| {
-            if (masks.len != queries.len) return error.InvalidArg;
-        }
-        const bound = self.soa orelse return error.InvalidArg;
-        const fault_mode = abi.FaultMode.fromRaw(bound.control.fault_mode) orelse return error.InvalidArg;
-
-        var local_stats: abi.QueryStats = .{
-            .queries_executed = 0,
-            .dirty_slots_flushed = self.flushDirtySlots(bound),
-            .sections_visited = 0,
-            .simd_vectors_evaluated = 0,
-            .entities_tested = 0,
-            .intersections_emitted = 0,
-        };
-
-        var cursor: u32 = 0;
-        out_offsets[0] = 0;
-        for (queries, 0..) |q, idx| {
-            const mask: u64 = if (required_type_masks) |m| m[idx] else 0;
-            cursor = try self.querySingleValidated(q, mask, fault_mode, out_slots, cursor, &local_stats);
-            out_offsets[idx + 1] = cursor;
-        }
-
-        if (out_stats) |dst| dst.* = local_stats;
     }
 };
 

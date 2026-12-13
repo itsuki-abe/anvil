@@ -11,23 +11,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@main
 
-      - name: Cache Nix store
-        uses: DeterminateSystems/magic-nix-cache-action@main
-
-      - name: Cache Gradle artifacts
-        uses: actions/cache@v4
+      - name: Cache Gradle and Zig artifacts
+        uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', 'gradle/wrapper/gradle-wrapper.properties', 'gradle.properties') }}
+            ~/.cache/zig
+          key: anvil-${{ runner.os }}-${{ hashFiles('**/*.gradle*', 'gradle/wrapper/gradle-wrapper.properties', 'gradle.properties', 'native/build.zig*') }}
           restore-keys: |
-            gradle-${{ runner.os }}-
+            anvil-${{ runner.os }}-
 
       - name: Run full verification suite
         run: nix develop -c ./scripts/verify-all.sh

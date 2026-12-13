@@ -6,6 +6,9 @@ configurations {
     commonJava {
         canBeResolved = true
     }
+    commonHarnessJava {
+        canBeResolved = true
+    }
     commonResources {
         canBeResolved = true
     }
@@ -23,6 +26,7 @@ dependencies {
         }
     }
     commonJava(project(path: ':common', configuration: 'commonJava'))
+    commonHarnessJava(project(path: ':common', configuration: 'commonHarnessJava'))
     commonResources(project(path: ':common', configuration: 'commonResources'))
 }
 
@@ -53,6 +57,11 @@ loom {
 tasks.named('compileJava', JavaCompile) {
     dependsOn(configurations.commonJava)
     source(configurations.commonJava)
+}
+
+tasks.named('compileGametestJava', JavaCompile) {
+    dependsOn(configurations.commonHarnessJava)
+    source(configurations.commonHarnessJava)
 }
 
 processResources {

@@ -10,7 +10,7 @@ import net.minecraft.gametest.framework.GameTestHelper;
 public final class AnvilFabricGameTests {
     @GameTest(maxTicks = 400)
     public void verifyLiveShadowAndReplayParity(GameTestHelper helper) {
-        BlockPos anchor = helper.absolutePos(new BlockPos(8, 2, 8));
+        BlockPos anchor = helper.absolutePos(new BlockPos(8, 4, 8));
         ParityOracle.ParityVerdict verdict = ParityOracle.runLiveShadowAndReplaySuite(helper.getLevel(), anchor);
         if (!verdict.passed()) {
             throw helper.assertionException("Anvil ParityOracle failed: " + verdict.diagnostic());
@@ -20,14 +20,14 @@ public final class AnvilFabricGameTests {
 
     @GameTest(maxTicks = 400)
     public void verifyNegativeFaultControls(GameTestHelper helper) {
-        BlockPos anchor = helper.absolutePos(new BlockPos(8, 2, 8));
+        BlockPos anchor = helper.absolutePos(new BlockPos(64, 4, 8));
         ParityOracle.runNegativeFaultControlsSuite(helper.getLevel(), anchor);
         helper.succeed();
     }
 
-    @GameTest(maxTicks = 600)
+    @GameTest(maxTicks = 800)
     public void runVettedAlternatingBroadphaseBenchmark(GameTestHelper helper) {
-        BlockPos anchor = helper.absolutePos(new BlockPos(16, 4, 16));
+        BlockPos anchor = helper.absolutePos(new BlockPos(128, 4, 8));
         AnvilBenchRunner.BenchReport report = AnvilBenchRunner.runCrowdedBroadphaseBench(
             helper.getLevel(),
             anchor,

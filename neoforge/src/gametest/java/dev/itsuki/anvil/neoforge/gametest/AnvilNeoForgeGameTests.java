@@ -14,14 +14,16 @@ import net.minecraft.gametest.framework.TestEnvironmentDefinition;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.neoforged.bus.api.IEventBus;
+import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.event.RegisterGameTestsEvent;
 import net.neoforged.neoforge.gametest.GameTestHooks;
 import net.neoforged.neoforge.registries.RegisterEvent;
 
+@Mod("anvil_gametest")
 public final class AnvilNeoForgeGameTests {
-    private static final Identifier FN_PARITY_ID = Identifier.fromNamespaceAndPath("anvil", "live_shadow_and_replay_parity");
-    private static final Identifier FN_FAULTS_ID = Identifier.fromNamespaceAndPath("anvil", "negative_fault_controls");
-    private static final Identifier FN_BENCH_ID = Identifier.fromNamespaceAndPath("anvil", "alternating_broadphase_bench");
+    private static final Identifier FN_PARITY_ID = Identifier.fromNamespaceAndPath("anvil_gametest", "live_shadow_and_replay_parity");
+    private static final Identifier FN_FAULTS_ID = Identifier.fromNamespaceAndPath("anvil_gametest", "negative_fault_controls");
+    private static final Identifier FN_BENCH_ID = Identifier.fromNamespaceAndPath("anvil_gametest", "alternating_broadphase_bench");
 
     private static final ResourceKey<Consumer<GameTestHelper>> KEY_PARITY =
         ResourceKey.create(Registries.TEST_FUNCTION, FN_PARITY_ID);
@@ -30,9 +32,7 @@ public final class AnvilNeoForgeGameTests {
     private static final ResourceKey<Consumer<GameTestHelper>> KEY_BENCH =
         ResourceKey.create(Registries.TEST_FUNCTION, FN_BENCH_ID);
 
-    private AnvilNeoForgeGameTests() {}
-
-    public static void register(IEventBus modBus) {
+    public AnvilNeoForgeGameTests(IEventBus modBus) {
         if (!GameTestHooks.isGametestEnabled()) {
             return;
         }
@@ -46,7 +46,7 @@ public final class AnvilNeoForgeGameTests {
 
         modBus.addListener(RegisterGameTestsEvent.class, event -> {
             Holder<TestEnvironmentDefinition<?>> env = event.registerEnvironment(
-                Identifier.fromNamespaceAndPath("anvil", "default")
+                Identifier.fromNamespaceAndPath("anvil_gametest", "default")
             );
             Identifier emptyStructure = Identifier.withDefaultNamespace("empty");
 
@@ -60,13 +60,13 @@ public final class AnvilNeoForgeGameTests {
             );
             event.registerTest(
                 FN_BENCH_ID,
-                new FunctionGameTestInstance(KEY_BENCH, new TestData<>(env, emptyStructure, 600, 0, true))
+                new FunctionGameTestInstance(KEY_BENCH, new TestData<>(env, emptyStructure, 800, 0, true))
             );
         });
     }
 
     private static void verifyLiveShadowAndReplayParity(GameTestHelper helper) {
-        BlockPos anchor = helper.absolutePos(new BlockPos(8, 2, 8));
+        BlockPos anchor = helper.absolutePos(new BlockPos(8, 4, 8));
         ParityOracle.ParityVerdict verdict = ParityOracle.runLiveShadowAndReplaySuite(helper.getLevel(), anchor);
         if (!verdict.passed()) {
             throw helper.assertionException("Anvil ParityOracle failed: " + verdict.diagnostic());
@@ -75,13 +75,13 @@ public final class AnvilNeoForgeGameTests {
     }
 
     private static void verifyNegativeFaultControls(GameTestHelper helper) {
-        BlockPos anchor = helper.absolutePos(new BlockPos(8, 2, 8));
+        BlockPos anchor = helper.absolutePos(new BlockPos(64, 4, 8));
         ParityOracle.runNegativeFaultControlsSuite(helper.getLevel(), anchor);
         helper.succeed();
     }
 
     private static void runVettedAlternatingBroadphaseBenchmark(GameTestHelper helper) {
-        BlockPos anchor = helper.absolutePos(new BlockPos(16, 4, 16));
+        BlockPos anchor = helper.absolutePos(new BlockPos(128, 4, 8));
         AnvilBenchRunner.BenchReport report = AnvilBenchRunner.runCrowdedBroadphaseBench(
             helper.getLevel(),
             anchor,

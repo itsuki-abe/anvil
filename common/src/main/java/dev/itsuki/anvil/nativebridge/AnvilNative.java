@@ -10,37 +10,35 @@ import java.lang.invoke.MethodHandle;
 
 public final class AnvilNative {
     private final MethodHandle abiVersion;
-    private final MethodHandle targetInfo;
     private final MethodHandle engineCreate;
     private final MethodHandle engineDestroy;
     private final MethodHandle engineAllocatedBytes;
     private final MethodHandle worldCreate;
     private final MethodHandle worldDestroy;
+    private final MethodHandle worldClear;
     private final MethodHandle worldBindSoa;
     private final MethodHandle sectionSetStatus;
     private final MethodHandle sectionRemoveKey;
     private final MethodHandle sectionAddEntity;
     private final MethodHandle sectionRemoveEntity;
     private final MethodHandle queryAabb;
-    private final MethodHandle queryAabbBatch;
 
     private AnvilNative(SymbolLookup lookup) {
         AnvilLayouts.verifyLayouts();
         Linker linker = Linker.nativeLinker();
         this.abiVersion = downcall(linker, lookup, "anvil_abi_version", AnvilLayouts.FN_ABI_VERSION);
-        this.targetInfo = downcall(linker, lookup, "anvil_target_info", AnvilLayouts.FN_TARGET_INFO);
         this.engineCreate = downcall(linker, lookup, "anvil_engine_create", AnvilLayouts.FN_ENGINE_CREATE);
         this.engineDestroy = downcall(linker, lookup, "anvil_engine_destroy", AnvilLayouts.FN_ENGINE_DESTROY);
         this.engineAllocatedBytes = downcall(linker, lookup, "anvil_engine_allocated_bytes", AnvilLayouts.FN_ENGINE_ALLOCATED_BYTES);
         this.worldCreate = downcall(linker, lookup, "anvil_world_create", AnvilLayouts.FN_WORLD_CREATE);
         this.worldDestroy = downcall(linker, lookup, "anvil_world_destroy", AnvilLayouts.FN_WORLD_DESTROY);
+        this.worldClear = downcall(linker, lookup, "anvil_world_clear", AnvilLayouts.FN_WORLD_CLEAR);
         this.worldBindSoa = downcall(linker, lookup, "anvil_world_bind_soa", AnvilLayouts.FN_WORLD_BIND_SOA);
         this.sectionSetStatus = downcall(linker, lookup, "anvil_world_section_set_status", AnvilLayouts.FN_SECTION_SET_STATUS);
         this.sectionRemoveKey = downcall(linker, lookup, "anvil_world_section_remove_key", AnvilLayouts.FN_SECTION_REMOVE_KEY);
         this.sectionAddEntity = downcall(linker, lookup, "anvil_world_section_add_entity", AnvilLayouts.FN_SECTION_ADD_ENTITY);
         this.sectionRemoveEntity = downcall(linker, lookup, "anvil_world_section_remove_entity", AnvilLayouts.FN_SECTION_REMOVE_ENTITY);
         this.queryAabb = downcall(linker, lookup, "anvil_world_query_aabb", AnvilLayouts.FN_QUERY_AABB);
-        this.queryAabbBatch = downcall(linker, lookup, "anvil_world_query_aabb_batch", AnvilLayouts.FN_QUERY_AABB_BATCH);
     }
 
     public static AnvilNative bind(SymbolLookup lookup) {
@@ -68,14 +66,6 @@ public final class AnvilNative {
     public int abiVersion() {
         try {
             return (int) abiVersion.invokeExact();
-        } catch (Throwable t) {
-            throw new RuntimeException(t);
-        }
-    }
-
-    public int targetInfo() {
-        try {
-            return (int) targetInfo.invokeExact();
         } catch (Throwable t) {
             throw new RuntimeException(t);
         }
@@ -145,6 +135,17 @@ public final class AnvilNative {
         }
         try {
             worldDestroy.invokeExact(worldPtr);
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    public void clearWorld(MemorySegment worldPtr) {
+        try {
+            int rc = (int) worldClear.invokeExact(worldPtr);
+            checkRc("anvil_world_clear", rc);
+        } catch (AnvilNativeException e) {
+            throw e;
         } catch (Throwable t) {
             throw new RuntimeException(t);
         }
@@ -222,32 +223,6 @@ public final class AnvilNative {
                 outSlotsSegment,
                 outCapacity,
                 outCountSegment,
-                outStatsSegment
-            );
-        } catch (Throwable t) {
-            throw new RuntimeException(t);
-        }
-    }
-
-    public int queryAabbBatchRaw(
-        MemorySegment worldPtr,
-        MemorySegment queryBoxesSegment,
-        MemorySegment requiredMasksSegment,
-        int queryCount,
-        MemorySegment outSlotsSegment,
-        int outSlotsCapacity,
-        MemorySegment outOffsetsSegment,
-        MemorySegment outStatsSegment
-    ) {
-        try {
-            return (int) queryAabbBatch.invokeExact(
-                worldPtr,
-                queryBoxesSegment,
-                requiredMasksSegment,
-                queryCount,
-                outSlotsSegment,
-                outSlotsCapacity,
-                outOffsetsSegment,
                 outStatsSegment
             );
         } catch (Throwable t) {

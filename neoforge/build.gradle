@@ -2,8 +2,18 @@ plugins {
     id 'net.neoforged.moddev'
 }
 
+sourceSets {
+    gametest {
+        compileClasspath += sourceSets.main.output
+        runtimeClasspath += sourceSets.main.output
+    }
+}
+
 configurations {
     commonJava {
+        canBeResolved = true
+    }
+    commonHarnessJava {
         canBeResolved = true
     }
     commonResources {
@@ -19,33 +29,39 @@ dependencies {
         }
     }
     commonJava(project(path: ':common', configuration: 'commonJava'))
+    commonHarnessJava(project(path: ':common', configuration: 'commonHarnessJava'))
     commonResources(project(path: ':common', configuration: 'commonResources'))
 }
 
 neoForge {
     version = neoforge_version
+    addModdingDependenciesTo(sourceSets.gametest)
+
+    mods {
+        "${mod_id}" {
+            sourceSet(sourceSets.main)
+        }
+        anvil_gametest {
+            sourceSet(sourceSets.gametest)
+        }
+    }
 
     runs {
         configureEach {
             jvmArgument('--enable-native-access=ALL-UNNAMED')
             jvmArgument('--enable-native-access=anvil')
-            systemProperty('neoforge.enabledGameTestNamespaces', mod_id)
-            if (System.getenv('ANVIL_PROFILE_JFR')) { systemProperty('anvil.profile.jfr', System.getenv('ANVIL_PROFILE_JFR')) }
         }
         server {
             server()
+            loadedMods = [mods."${mod_id}"]
             programArgument('--nogui')
             gameDirectory = project.file('runs/server')
         }
         gameTestServer {
             type = 'gameTestServer'
+            loadedMods = [mods."${mod_id}", mods.anvil_gametest]
+            systemProperty('neoforge.enabledGameTestNamespaces', 'anvil,anvil_gametest')
             gameDirectory = project.file('runs/gametest')
-        }
-    }
-
-    mods {
-        "${mod_id}" {
-            sourceSet(sourceSets.main)
         }
     }
 }
@@ -53,6 +69,11 @@ neoForge {
 tasks.named('compileJava', JavaCompile) {
     dependsOn(configurations.commonJava)
     source(configurations.commonJava)
+}
+
+tasks.named('compileGametestJava', JavaCompile) {
+    dependsOn(configurations.commonHarnessJava)
+    source(configurations.commonHarnessJava)
 }
 
 processResources {

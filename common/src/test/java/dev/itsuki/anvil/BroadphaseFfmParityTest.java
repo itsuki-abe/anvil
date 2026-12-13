@@ -2,6 +2,7 @@ package dev.itsuki.anvil;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -62,9 +63,13 @@ class BroadphaseFfmParityTest {
                     nativeApi.sectionAddEntity(world, secNeg, true, i);
                 }
 
-                assertTrue(worldArena.ensureCapacity(300));
+                MemorySegment prevSoa = worldArena.soaViewSegment();
+                assertTrue(worldArena.ensureCapacity(300, nextSoa -> {
+                    assertTrue(prevSoa.scope().isAlive(), "Old arena must still be alive while binding new SoA slab");
+                    nativeApi.bindSoa(world, nextSoa);
+                }));
+                assertFalse(prevSoa.scope().isAlive(), "Old arena must be closed after new SoA slab is bound");
                 assertEquals(512, worldArena.capacity());
-                nativeApi.bindSoa(world, worldArena.soaViewSegment());
 
                 worldArena.writeSlotInitial(290, 20.0, 65.0, 35.0, 21.0, 67.0, 36.0, 1L);
                 nativeApi.sectionAddEntity(world, secPos, true, 290);

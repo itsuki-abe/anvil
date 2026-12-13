@@ -48,16 +48,27 @@ class ModuleRegistryTest {
     }
 
     @Test
-    void configDisableSkipsMixinsAndFallsBackCleanlyWhenNativeMissing() {
-        ModuleRegistry disabled = new ModuleRegistry();
-        disabled.evaluateEarly(id -> false, Map.of("anvil.module.entity_spatial.enabled", "false")::get);
-        assertEquals(ModuleState.DISABLED_CONFIG, disabled.state(AnvilModuleId.ENTITY_SPATIAL));
-        assertFalse(disabled.shouldApplyMixin("dev.itsuki.anvil.mixin.EntitySectionStorageMixin"));
+    void unifiedJvmFlagsDisableGlobalOrPerModuleMixinsAndSupportJavaFallback() {
+        ModuleRegistry globalDisabled = new ModuleRegistry();
+        globalDisabled.evaluateEarly(id -> false, Map.of("anvil.disable", "true")::get);
+        for (AnvilModuleId id : AnvilModuleId.values()) {
+            assertEquals(ModuleState.DISABLED_CONFIG, globalDisabled.state(id));
+        }
+        assertFalse(globalDisabled.shouldApplyMixin("dev.itsuki.anvil.mixin.EntitySectionStorageMixin"));
+
+        ModuleRegistry singleDisabled = new ModuleRegistry();
+        singleDisabled.evaluateEarly(id -> false, Map.of("anvil.module.entity_spatial", "false")::get);
+        assertEquals(ModuleState.DISABLED_CONFIG, singleDisabled.state(AnvilModuleId.ENTITY_SPATIAL));
+        assertEquals(ModuleState.UNINITIALIZED, singleDisabled.state(AnvilModuleId.OFFHEAP_CORE));
+        assertFalse(singleDisabled.shouldApplyMixin("dev.itsuki.anvil.mixin.EntitySectionStorageMixin"));
+        singleDisabled.activateRuntime(true, "loaded");
+        assertEquals(ModuleState.ACTIVE_NATIVE, singleDisabled.state(AnvilModuleId.OFFHEAP_CORE));
+        assertFalse(singleDisabled.isEntitySpatialNativeActive());
 
         ModuleRegistry fallback = new ModuleRegistry();
         fallback.evaluateEarly(id -> false, k -> null);
         assertTrue(fallback.shouldApplyMixin("dev.itsuki.anvil.mixin.EntitySectionStorageMixin"));
-        fallback.activateRuntime(false, "unsupported platform");
+        fallback.activateRuntime(false, "forced by anvil.forceJavaFallback");
         assertEquals(ModuleState.FALLBACK_JAVA, fallback.state(AnvilModuleId.OFFHEAP_CORE));
         assertEquals(ModuleState.FALLBACK_JAVA, fallback.state(AnvilModuleId.ENTITY_SPATIAL));
         assertFalse(fallback.isEntitySpatialNativeActive());

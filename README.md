@@ -1,29 +1,29 @@
 # Anvil
 
-Anvil is an all-in-one optimization mod for Minecraft `26.4` on Fabric and NeoForge. It moves hot server and client data paths into a zero-libc Zig `0.16.0` shared library connected through the Java 25 Foreign Function and Memory (FFM) API.
+Anvil is an optimization mod for Minecraft `26.4` on Fabric and NeoForge. It runs spatial queries in a zero-libc Zig `0.16.0` shared library connected through the Java 25 Foreign Function and Memory API.
 
 ## Build and verify
 
-Enter the pinned Nix environment (`zig 0.16.0`, `jdk25_headless`, `python3`, `file`, `unzip`) and run the verification script:
+Enter the pinned Nix shell and run every verification gate with one command:
 
 ```bash
 nix develop -c ./scripts/verify-all.sh
 ```
 
-To build only the distributable mod JARs after running checks, execute Gradle directly inside `nix develop`:
+To package only the distributable mod JARs, run Gradle inside `nix develop`:
 
 ```bash
 nix develop -c ./gradlew :fabric:build :neoforge:build
 ```
 
-The build writes two single-JAR artifacts, each bundling all six native binaries:
+The build writes two production JARs that bundle all six native targets and exclude test classes:
 
-- `fabric/build/libs/anvil-fabric-26.4-0.1.0.jar` for Fabric Loader `0.20.1+` and Fabric API `0.169.3+26.4`.
-- `neoforge/build/libs/anvil-neoforge-26.4-0.1.0.jar` for NeoForge `26.4.0.25-beta+`.
+- `fabric/build/libs/anvil-fabric-26.4-0.1.0.jar` targets Fabric Loader `0.20.1` or newer and Fabric API `0.169.3+26.4`.
+- `neoforge/build/libs/anvil-neoforge-26.4-0.1.0.jar` targets NeoForge `26.4.0.25-beta` or newer.
 
 ## Supported platforms
 
-Every Fabric and NeoForge JAR embeds shared libraries for six targets under `natives/<os>-<arch>/`:
+Each mod JAR embeds six release binaries under `natives/<os>-<arch>/`:
 
 - `natives/linux-x86_64/libanvil.so`
 - `natives/linux-aarch64/libanvil.so`
@@ -32,43 +32,42 @@ Every Fabric and NeoForge JAR embeds shared libraries for six targets under `nat
 - `natives/macos-x86_64/libanvil.dylib`
 - `natives/macos-aarch64/libanvil.dylib`
 
-At startup, `NativeLoader` computes the SHA-256 digest of the embedded binary, extracts it to a content-addressed cache path via an atomic temporary-file rename, and binds symbols through `SymbolLookup.libraryLookup`. On unsupported operating systems or architectures, Anvil transitions active modules to `FALLBACK_JAVA` and continues with Vanilla Java logic.
+At startup, `NativeLoader` hashes the embedded binary with SHA-256 and extracts it into `<gameDir>/.anvil/natives/<targetId>/<sha256_prefix16>-<libFileName>` with an atomic rename. It then binds C-ABI symbols through `SymbolLookup.libraryLookup`. On unsupported systems, Anvil moves active modules to `FALLBACK_JAVA` and runs Vanilla Java code.
 
-## Configure modules and conflict auto-yield
+## Configure modules and conflict yield
 
-`AnvilMixinPlugin` inspects loaded mod IDs and JVM properties before Mixin bytecode injection. When a specialized mod already covers a domain, Anvil sets that module to `YIELDED_CONFLICT` and skips its Mixins.
+`AnvilMixinPlugin` checks loaded mod IDs and JVM properties before Mixin injection. When another installed mod owns a domain, Anvil sets that module to `YIELDED_CONFLICT` and skips its Mixins.
 
-| Module | Status | Auto-yield mod IDs | Scope |
+| Module | Status | Yield mod IDs | Scope |
 | --- | --- | --- | --- |
-| `OFFHEAP_CORE` | Phase 0 active | None | Native loader, FFM arena lifecycle, and ABI verification |
-| `ENTITY_SPATIAL` | Phase 0 active | `lithium` | Off-heap SoA entity mirror and 4-wide `f64` SIMD AABB broadphase |
-| `WORLDGEN_IO` | Planned (Phase 2) | `c2me` | SIMD noise density batching and parallel chunk codecs |
-| `LIGHTING_REDSTONE` | Planned (Phase 1) | `lithium` | Native light propagation queues and redstone wire scheduling |
-| `ASSET_STARTUP` | Planned (Phase 1) | `ferritecore` | Off-heap canonicalized `BlockState` and model tables |
-| `CLIENT_CULLING` | Planned (Phase 2) | `sodium`, `entityculling` | Off-heap frustum and software occlusion culling |
-| `NETWORK_CODEC` | Planned (Phase 1) | `krypton` | Pure Zig packet framing and chunk deflate compression |
+| `OFFHEAP_CORE` | Phase 0 active | `ferritecore` | Native loader, FFM arena lifecycle, and ABI layout checks |
+| `ENTITY_SPATIAL` | Phase 0 active | `lithium` | Off-heap SoA entity mirror and 4-lane `f64` SIMD AABB broadphase |
+| `WORLDGEN_IO` | Planned for Phase 2 | `c2me` | SIMD noise density batching and parallel chunk codecs |
+| `LIGHTING_REDSTONE` | Planned for Phase 1 | `lithium` | Native light propagation queues and redstone wire scheduling |
+| `ASSET_STARTUP` | Planned for Phase 1 | None | Off-heap deduplicated `BlockState` and model tables |
+| `CLIENT_CULLING` | Planned for Phase 2 | `sodium`, `entityculling` | Off-heap frustum and software occlusion culling |
+| `NETWORK_CODEC` | Planned for Phase 1 | `krypton` | Pure Zig packet framing and chunk deflate compression |
 
-Pass JVM system properties to override module resolution at launch:
+Set JVM system properties at launch to override module selection:
 
-- `-Danvil.disable=true` disables all Anvil modules and skips all Mixins.
-- `-Danvil.module.entity_spatial=false` disables an individual module by lowercase name.
-- `-Danvil.forceJavaFallback=true` keeps Mixins active for parity testing while forcing `FALLBACK_JAVA`.
-- `-Danvil.parityMode=SHADOW_PARITY` checks every native spatial query against Vanilla Java in real time.
+- `-Danvil.disable=true` disables every Anvil module and skips every Mixin.
+- `-Danvil.module.entity_spatial=false` disables one module by lowercase name.
+- `-Danvil.forceJavaFallback=true` keeps Mixins loaded for differential tests while routing execution to `FALLBACK_JAVA`.
 
-## Run headless parity and benchmarks
+## Run headless parity tests and benchmarks
 
-Run the headless Minecraft `26.4` `GameTestServer` verification suites on each loader:
+Run the headless Minecraft `26.4` `GameTestServer` suites on each loader:
 
 ```bash
 nix develop -c ./gradlew :fabric:runGameTest
 nix develop -c ./gradlew :neoforge:runGameTestServer
 ```
 
-Each run executes multi-tick `SHADOW_PARITY` and `REPLAY_PARITY` verification, confirms that all three negative `AnvilFaultMode` injections and the empty-work check fail loudly, and writes a 7-pair alternating benchmark report (`fabric/runs/gametest/anvil-bench-fabric.json` and `neoforge/runs/gametest/anvil-bench-neoforge.json`).
+Each run executes `ParityOracle.runLiveShadowAndReplaySuite` across live `ServerLevel.tick` cycles, verifies all three `AnvilFaultMode` negative controls in `ParityOracle.runNegativeFaultControlsSuite`, and updates the committed benchmark reports in `bench/results/fabric-26.4.json` and `bench/results/neoforge-26.4.json`.
 
-| Target (`1,024` entities, `1,024` queries/pass, 7 pairs) | `FALLBACK_JAVA` median | `ACTIVE_NATIVE` median | Query speedup | Push-pass time saved |
+| Target with `1,024` entities and `7` alternating pairs | `FALLBACK_JAVA` query median | `ACTIVE_NATIVE` query median | Query speedup | `ServerLevel.tick` median reduction |
 | --- | --- | --- | --- | --- |
-| Fabric `26.4` `GameTestServer` | `2.922 ms` | `1.379 ms` | `2.12x` | `57.6%` (`1.007 ms` to `0.427 ms`) |
-| NeoForge `26.4.0.25-beta` `GameTestServer` | `2.937 ms` | `1.360 ms` | `2.16x` | `58.5%` (`0.980 ms` to `0.407 ms`) |
+| Fabric `26.4` `GameTestServer` | `3.943 ms` | `2.996 ms` | `1.316x` | `22.8%` from `16.792 ms` to `12.955 ms` |
+| NeoForge `26.4.0.25-beta` `GameTestServer` | `5.330 ms` | `3.049 ms` | `1.748x` | `27.3%` from `19.544 ms` to `14.204 ms` |
 
-Read [docs/architecture.md](docs/architecture.md) for full run spreads, work counters, Java Flight Recorder limiter analysis, and the Phase 1 and Phase 2 design.
+Read the [Anvil architecture explanation](docs/architecture.md) for memory ownership rules, `SectionPos` ordering proofs, run ranges, and Java Flight Recorder limiter data.

@@ -3,7 +3,9 @@ package dev.itsuki.anvil.nativebridge;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 public final class AnvilWorldArena implements AutoCloseable {
     private static final class Generation {
@@ -87,13 +89,14 @@ public final class AnvilWorldArena implements AutoCloseable {
         return current.soaView;
     }
 
-    public boolean ensureCapacity(int requiredSlots) {
+    public boolean ensureCapacity(int requiredSlots, Consumer<MemorySegment> rebindSoa) {
+        Objects.requireNonNull(rebindSoa, "rebindSoa");
         if (requiredSlots <= current.capacity) {
             return false;
         }
         int nextCap = current.capacity;
         while (nextCap < requiredSlots) {
-            nextCap *= 2;
+            nextCap = Math.multiplyExact(nextCap, 2);
         }
         Generation next = new Generation(nextCap);
         Generation prev = this.current;
@@ -112,6 +115,12 @@ public final class AnvilWorldArena implements AutoCloseable {
         MemorySegment.copy(prev.maxZ, 0L, next.maxZ, 0L, prevCoordBytes);
         MemorySegment.copy(prev.typeMask, 0L, next.typeMask, 0L, prevMaskBytes);
 
+        try {
+            rebindSoa.accept(next.soaView);
+        } catch (Throwable t) {
+            next.arena.close();
+            throw t;
+        }
         this.current = next;
         prev.arena.close();
         return true;
@@ -159,8 +168,12 @@ public final class AnvilWorldArena implements AutoCloseable {
         long oldWord = g.dirtyWords.getAtIndex(ValueLayout.JAVA_LONG, wordIdx);
         g.dirtyWords.setAtIndex(ValueLayout.JAVA_LONG, wordIdx, oldWord | bit);
         g.control.set(ValueLayout.JAVA_INT, 0L, 1);
-        long seq = g.control.get(ValueLayout.JAVA_LONG, 8L);
-        g.control.set(ValueLayout.JAVA_LONG, 8L, seq + 1L);
+    }
+
+    public void clearDirty() {
+        Generation g = this.current;
+        g.dirtyWords.fill((byte) 0);
+        g.control.set(ValueLayout.JAVA_INT, 0L, 0);
     }
 
     public void setFaultMode(int faultMode) {

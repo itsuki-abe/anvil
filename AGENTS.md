@@ -1,30 +1,29 @@
 # anvil
 
-All-in-one Minecraft `26.4` optimization mod (MIT) combining a zero-libc Zig `0.16.0` dynamic library (`libanvil`) with a Java 25 Foreign Function and Memory (FFM) bridge for Fabric and NeoForge.
+Anvil is an MIT-licensed Minecraft `26.4` optimization mod for Fabric and NeoForge. It pairs a zero-libc Zig `0.16.0` shared library named `libanvil` with a Java 25 Foreign Function and Memory bridge.
 
 ## Commands
 
-Run commands inside `nix develop` (pinned to Zig `0.16.0` and OpenJDK `25`):
+Run every build and test command inside `nix develop`, which pins Zig `0.16.0` and OpenJDK `25`:
 
-- `nix develop -c ./scripts/verify-all.sh` runs the full verification suite across Zig tests, 6-target cross-builds, `zig cc` C-ABI checks, JUnit 6 FFM tests, headless Fabric and NeoForge `26.4` GameTest servers, and JAR packaging checks.
-- `nix develop -c bash -c 'cd native && zig build test'` runs Zig unit, boundary, and fault-injection tests.
-- `nix develop -c bash -c 'cd native && zig build cross -Doptimize=ReleaseFast'` cross-compiles all 6 target shared libraries into `native/zig-out/natives/`.
-- `nix develop -c bash -c 'cd native && zig build run-bench -Doptimize=ReleaseFast'` runs the 7-pair alternating Zig SIMD and scalar spatial benchmark.
-- `nix develop -c ./gradlew :common:test` runs JUnit 6 tests for `ModuleRegistry`, `NativeLoader`, `AnvilWorldBridge`, and `ParityOracle`.
-- `nix develop -c ./gradlew :fabric:runGameTest` runs `ParityOracle`, fault-injection negative controls, and `AnvilBenchRunner` on a headless Fabric `26.4` `GameTestServer`.
-- `nix develop -c ./gradlew :neoforge:runGameTestServer` runs `ParityOracle`, fault-injection negative controls, and `AnvilBenchRunner` on a headless NeoForge `26.4` `GameTestServer`.
-- `nix develop -c ./gradlew :fabric:build :neoforge:build` packages single distributable JARs in `fabric/build/libs/` and `neoforge/build/libs/` with all 6 native binaries bundled.
+- `nix develop -c ./scripts/verify-all.sh` runs Zig unit tests, six-target cross-builds, `zig cc` C-ABI layout checks, JUnit 6 tests, headless Fabric and NeoForge `26.4` GameTest servers, and production JAR class checks.
+- `nix develop -c bash -c 'cd native && zig build test'` runs Zig unit, boundary, ref-count, and fault-injection tests.
+- `nix develop -c bash -c 'cd native && zig build cross -Doptimize=ReleaseFast'` cross-compiles all six native binaries into `native/zig-out/natives/`.
+- `nix develop -c bash -c 'cd native && zig build run-bench -Doptimize=ReleaseFast'` runs the seven-pair alternating Zig SIMD and scalar benchmark.
+- `nix develop -c ./gradlew :common:test` runs JUnit 6 tests for `ModuleRegistry`, `NativeLoader`, `AnvilNative`, and `AnvilWorldBridge`.
+- `nix develop -c ./gradlew :fabric:runGameTest` runs `ParityOracle` and `AnvilBenchRunner` on a headless Fabric `26.4` `GameTestServer`.
+- `nix develop -c ./gradlew :neoforge:runGameTestServer` runs `ParityOracle` and `AnvilBenchRunner` on a headless NeoForge `26.4` `GameTestServer`.
+- `nix develop -c ./gradlew :fabric:build :neoforge:build` builds production JARs in `fabric/build/libs/` and `neoforge/build/libs/` with zero test classes.
 
 ## Invariants
 
-- Keep `native/src/` pure Zig `0.16.0` with `link_libc = false`, zero mutable globals, zero OS or filesystem calls, and zero `std.Io` dependencies in library modules.
-- Use only fixed-width C-ABI types (`u32`, `i32`, `u64`, `i64`, `f64`) across `native/include/anvil.h`, `native/src/abi.zig`, and `AnvilLayouts.java`. Never use `c_long` or `c_ulong`. Verify every layout change with Zig `comptime` assertions, `scripts/verify-c-abi.c`, and Java startup layout checks.
-- Allocate one `AnvilWorldBridge` and `Arena.ofShared()` per Minecraft `Level` (`EntitySectionStorage<Entity>`). Keep client and integrated server worlds isolated with zero shared mutable native state. Close server bridges in `PersistentEntitySectionManager.close()` after final entity saves, close client bridges in `Level.close()`, and keep a `Cleaner` safety net.
-- Preserve exact Vanilla observable behavior on every spatial query. Match `LongAVLTreeSet` signed `i64` `SectionPos` traversal order, per-section insertion order (shift-left on removal), strict open AABB overlap (`>` and `<`, returning `0` hits on `NaN`), `AbortableIterationConsumer` early abort, and `ANVIL_ERR_FALLBACK_REQUIRED` fallback when coordinates exceed signed 22-bit X or Z or 20-bit Y section bounds.
-- Auto-yield conflicting domains before Mixin bytecode injection in `AnvilMixinPlugin.shouldApplyMixin`. Never apply Mixins for a module in state `YIELDED_CONFLICT` or `DISABLED_CONFIG`, and skip off-heap mirror writes when a module runs in `FALLBACK_JAVA`.
-- Verify every optimization module against `ParityOracle` (`SHADOW_PARITY` and `REPLAY_PARITY` raw IEEE 754 SHA-256) plus seeded negative `AnvilFaultMode` controls and empty-work refusal on both headless Fabric and NeoForge `26.4` `GameTestServer` targets.
-- Never report or accept performance numbers unless all tests pass with zero errors, `AnvilQueryStats` proves non-zero work ran, at least 7 alternating `FALLBACK_JAVA` and `ACTIVE_NATIVE` pairs beat run-to-run spread, and a Java Flight Recorder (JFR) or `perf` profile names the limiter.
-- Keep `org.gradle.java.installations.auto-download=false` in `gradle.properties` so NixOS never downloads unpatched glibc JDKs.
-- Record design and verification checkpoints in gitignored `decisions.tsv`.
+- Keep `native/src/` pure Zig `0.16.0` with `link_libc = false`, zero mutable globals, zero filesystem calls, and zero `std.Io` imports in library modules.
+- Use only fixed-width types `u32`, `i32`, `u64`, `i64`, and `f64` across `native/include/anvil.h`, `native/src/abi.zig`, and `AnvilLayouts.java`. Never use `c_long` or `c_ulong`. Guard every struct change with Zig `comptime` checks, `scripts/verify-c-abi.c`, and `AnvilLayouts.verifyLayouts()`.
+- Allocate one `AnvilWorldBridge` and one `Arena.ofShared()` generation per `EntitySectionStorage<Entity>`. Bind the owning thread during storage construction and route non-owner-thread `getEntities` calls directly to Vanilla Java. Bind any resized `AnvilSoaView` in Zig before closing the retired `Arena`.
+- Reference-count `AnvilEngine` atomically in Zig across `anvil_world_create`, `anvil_world_destroy`, and `anvil_engine_destroy`. Close `ServerLevel` bridges at the tail of `PersistentEntitySectionManager.close()`, close `ClientLevel` bridges in `Level.close()`, and register an idempotent `Cleaner` action on `AnvilWorldBridge`.
+- Match Vanilla `EntitySectionStorage` behavior on every query. Preserve ascending signed `i64` `SectionPos` order, per-section insertion order, strict open AABB bounds, `NaN` zero-hit semantics, mid-callback entity mutation visibility, non-`Entity` interface `EntityTypeTest` fallback, and `ANVIL_ERR_FALLBACK_REQUIRED` outside 22-bit X or Z and 20-bit Y section bounds.
+- Resolve module conflicts before Mixin injection in `AnvilMixinPlugin.shouldApplyMixin` using `-Danvil.disable=true`, `-Danvil.module.<id>=false`, and `-Danvil.forceJavaFallback=true`. Never ship `dev.itsuki.anvil.harness` or `gametest` classes inside production mod JARs.
+- Reject any performance number unless every test passes with zero errors, `AnvilQueryStatsSnapshot` confirms non-zero work, seven alternating pairs run with committed JSON output in `bench/results/`, and an unreported CLI `-XX:StartFlightRecording` profile identifies the limiter.
+- Keep `org.gradle.java.installations.auto-download=false` in `gradle.properties` on NixOS, and log checkpoints in gitignored `decisions.tsv`.
 
-See [docs/architecture.md](docs/architecture.md) for the memory ownership model, C-ABI layout, `SectionPos` ordering proof, vetted Phase 0 benchmarks, and the Phase 1 and Phase 2 roadmap.
+Read the [Anvil architecture explanation](docs/architecture.md) for the C-ABI design, `SectionPos` interval proof, benchmark limiter analysis, and Phase 1 and Phase 2 plan.

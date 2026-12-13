@@ -15,7 +15,6 @@ public final class AnvilBootstrap {
 
     private static boolean initialized;
     private static PlatformBridge platform;
-    private static NativeLoadResult loadResult;
     private static AnvilNative nativeBindings;
     private static MemorySegment enginePtr = MemorySegment.NULL;
 
@@ -34,7 +33,7 @@ public final class AnvilBootstrap {
         }
         initializeEarly();
 
-        loadResult = NativeLoader.load(platform.cacheDir(), AnvilBootstrap.class.getClassLoader());
+        NativeLoadResult loadResult = NativeLoader.load(platform.cacheDir(), AnvilBootstrap.class.getClassLoader());
         boolean active = false;
         String detail = loadResult.reason();
 
@@ -78,9 +77,5 @@ public final class AnvilBootstrap {
 
     public static synchronized MemorySegment enginePtr() {
         return enginePtr;
-    }
-
-    public static synchronized NativeLoadResult loadResult() {
-        return loadResult;
     }
 }

@@ -32,16 +32,6 @@ public abstract class EntitySectionMixin<T extends EntityAccess> implements Anvi
         this.anvil$sectionKey = sectionKey;
     }
 
-    @Override
-    public AnvilWorldBridge anvilGetBridge() {
-        return this.anvil$bridge;
-    }
-
-    @Override
-    public long anvilGetSectionKey() {
-        return this.anvil$sectionKey;
-    }
-
     @Inject(method = "add", at = @At("RETURN"))
     private void anvil$onAdd(T entityAccess, CallbackInfo ci) {
         if (!ModuleRegistry.global().isEntitySpatialNativeActive()) {

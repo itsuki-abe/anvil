@@ -9,7 +9,6 @@ pub const ErrorCode = enum(i32) {
     out_of_memory = 3,
     buffer_too_small = 4,
     fallback_required = 5,
-    internal = 6,
 };
 
 pub const FaultMode = enum(u32) {
@@ -43,8 +42,7 @@ pub const WorldConfig = extern struct {
 pub const ControlHeader = extern struct {
     dirty_flag: u32,
     fault_mode: u32,
-    write_sequence: u64,
-    reserved: [6]u64,
+    reserved: [7]u64,
 };
 
 pub const SoaView = extern struct {
@@ -95,8 +93,7 @@ comptime {
     std.debug.assert(@alignOf(ControlHeader) == 8);
     std.debug.assert(@offsetOf(ControlHeader, "dirty_flag") == 0);
     std.debug.assert(@offsetOf(ControlHeader, "fault_mode") == 4);
-    std.debug.assert(@offsetOf(ControlHeader, "write_sequence") == 8);
-    std.debug.assert(@offsetOf(ControlHeader, "reserved") == 16);
+    std.debug.assert(@offsetOf(ControlHeader, "reserved") == 8);
 
     if (@sizeOf(usize) == 8) {
         std.debug.assert(@sizeOf(SoaView) == 80);

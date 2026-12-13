@@ -17,7 +17,6 @@ echo "[2/5] Verifying 6 cross-compiled native targets and zero-libc dynamic head
 python3 - << 'PY'
 import struct
 import subprocess
-import sys
 from pathlib import Path
 
 targets = {
@@ -75,13 +74,14 @@ zig cc scripts/verify-c-abi.c \
 "${TMP_BIN}"
 
 echo "[4/5] Running Gradle JUnit 6 FFM tests, headless Fabric + NeoForge 26.4 GameTestServers, and JAR builds..."
-rm -f fabric/runs/gametest/anvil-bench-fabric.json neoforge/runs/gametest/anvil-bench-neoforge.json
+rm -rf fabric/runs/gametest/anvil-bench-fabric.json fabric/runs/gametest/world neoforge/runs/gametest/anvil-bench-neoforge.json neoforge/runs/gametest/world
 ./gradlew :common:test --rerun :fabric:runGameTest :neoforge:runGameTestServer :fabric:build :neoforge:build
 
-echo "[5/5] Verifying benchmark JSON reports and 6-target native bundling inside Fabric and NeoForge JARs..."
+echo "[5/5] Verifying benchmark JSON reports, JAR class hygiene, and 6-target native SHA-256 digests..."
 python3 - << 'PY'
 import hashlib
 import json
+import subprocess
 import zipfile
 from pathlib import Path
 
@@ -99,9 +99,11 @@ for rel in expected_natives:
     src = Path("native/zig-out") / rel
     native_digests[rel] = hashlib.sha256(src.read_bytes()).hexdigest()
 
-for bench_path in [
-    Path("fabric/runs/gametest/anvil-bench-fabric.json"),
-    Path("neoforge/runs/gametest/anvil-bench-neoforge.json"),
+import shutil
+Path("bench/results").mkdir(parents=True, exist_ok=True)
+for bench_path, tracked_dest in [
+    (Path("fabric/runs/gametest/anvil-bench-fabric.json"), Path("bench/results/fabric-26.4.json")),
+    (Path("neoforge/runs/gametest/anvil-bench-neoforge.json"), Path("bench/results/neoforge-26.4.json")),
 ]:
     if not bench_path.is_file():
         raise AssertionError(f"missing fresh benchmark report: {bench_path}")
@@ -114,9 +116,14 @@ for bench_path in [
         raise AssertionError(f"{bench_path}: measured_pairs < 7: {report}")
     if report.get("work_counters", {}).get("queries_executed", 0) <= 0:
         raise AssertionError(f"{bench_path}: zero queries_executed: {report}")
+    if report.get("server_tick_ms", {}).get("queries_per_tick", 0) <= 0:
+        raise AssertionError(f"{bench_path}: zero server_tick queries_per_tick: {report}")
+    shutil.copyfile(bench_path, tracked_dest)
     print(
-        f"  OK {bench_path}: speedup={report['speedup_ratio']}x "
-        f"(Java {report['fallback_java_ms']['median']} ms -> Zig {report['active_native_ms']['median']} ms)"
+        f"  OK {tracked_dest}: query_speedup={report['speedup_ratio']}x "
+        f"(Java {report['fallback_java_ms']['median']} ms -> Zig {report['active_native_ms']['median']} ms), "
+        f"server_tick={report['server_tick_ms']['fallback_java_median']} ms -> "
+        f"{report['server_tick_ms']['active_native_median']} ms"
     )
 
 for loader, pattern in [
@@ -130,6 +137,10 @@ for loader, pattern in [
     if len(jars) != 1:
         raise AssertionError(f"expected exactly 1 distributable {loader} JAR matching {pattern}, found: {jars}")
     jar_path = jars[0]
+    jar_tf_entries = subprocess.check_output(["jar", "tf", str(jar_path)], text=True).splitlines()
+    forbidden = [e for e in jar_tf_entries if "/harness/" in e or "/gametest/" in e]
+    if forbidden:
+        raise AssertionError(f"{jar_path}: leaked test or benchmark harness classes into production JAR: {forbidden}")
     with zipfile.ZipFile(jar_path, "r") as zf:
         names = set(zf.namelist())
         for rel in expected_natives:
@@ -138,7 +149,7 @@ for loader, pattern in [
             digest = hashlib.sha256(zf.read(rel)).hexdigest()
             if digest != native_digests[rel]:
                 raise AssertionError(f"{jar_path}: SHA-256 mismatch for {rel}")
-    print(f"  OK {jar_path} ({jar_path.stat().st_size} bytes): all 6 target natives verified by SHA-256")
+    print(f"  OK {jar_path} ({jar_path.stat().st_size} bytes): 0 harness/gametest classes, all 6 natives verified by SHA-256")
 PY
 
 echo "ALL ANVIL PHASE 0 VERIFICATION GATES PASSED."

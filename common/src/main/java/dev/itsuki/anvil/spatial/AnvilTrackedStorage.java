@@ -6,8 +6,6 @@ import net.minecraft.world.level.entity.EntityTypeTest;
 import net.minecraft.world.phys.AABB;
 
 public interface AnvilTrackedStorage {
-    AnvilWorldBridge anvilGetBridge();
-
     AnvilWorldBridge anvilEnsureBridge();
 
     List<Entity> anvilQueryVanillaReference(EntityTypeTest<Entity, ?> typeTest, AABB box);

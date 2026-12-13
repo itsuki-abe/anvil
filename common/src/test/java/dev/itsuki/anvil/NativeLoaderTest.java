@@ -99,5 +99,19 @@ class NativeLoaderTest {
             "natives/nonexistent/libanvil.so"
         );
         assertFalse(missing.available());
+
+        String prev = System.getProperty("anvil.forceJavaFallback");
+        try {
+            System.setProperty("anvil.forceJavaFallback", "true");
+            NativeLoadResult forced = NativeLoader.load(tempDir, NativeLoaderTest.class.getClassLoader());
+            assertFalse(forced.available());
+            assertTrue(forced.reason().contains("anvil.forceJavaFallback"));
+        } finally {
+            if (prev == null) {
+                System.clearProperty("anvil.forceJavaFallback");
+            } else {
+                System.setProperty("anvil.forceJavaFallback", prev);
+            }
+        }
     }
 }

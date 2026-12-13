@@ -1,10 +1,7 @@
 package dev.itsuki.anvil.platform;
 
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.ServiceLoader;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 public interface PlatformBridge {
     String loaderName();
@@ -36,23 +33,11 @@ public interface PlatformBridge {
 
         @Override
         public boolean isModLoaded(String modId) {
-            String raw = System.getProperty("anvil.test.loadedMods", "");
-            if (raw.isBlank()) {
-                return false;
-            }
-            Set<String> mods = Arrays.stream(raw.split(","))
-                .map(String::trim)
-                .filter(s -> !s.isEmpty())
-                .collect(Collectors.toSet());
-            return mods.contains(modId);
+            return false;
         }
 
         @Override
         public Path cacheDir() {
-            String override = System.getProperty("anvil.cacheDir");
-            if (override != null && !override.isBlank()) {
-                return Path.of(override);
-            }
             String user = System.getProperty("user.name", "default");
             return Path.of(System.getProperty("java.io.tmpdir"), "anvil-natives-" + user);
         }

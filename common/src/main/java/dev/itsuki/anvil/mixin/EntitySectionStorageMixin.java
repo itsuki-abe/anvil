@@ -7,6 +7,7 @@ import dev.itsuki.anvil.spatial.AnvilTrackedSection;
 import dev.itsuki.anvil.spatial.AnvilTrackedStorage;
 import dev.itsuki.anvil.spatial.AnvilWorldBridge;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectFunction;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.List;
@@ -17,6 +18,7 @@ import net.minecraft.world.level.entity.EntityAccess;
 import net.minecraft.world.level.entity.EntitySection;
 import net.minecraft.world.level.entity.EntitySectionStorage;
 import net.minecraft.world.level.entity.EntityTypeTest;
+import net.minecraft.world.level.entity.Visibility;
 import net.minecraft.world.phys.AABB;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -44,20 +46,26 @@ public abstract class EntitySectionStorageMixin<T extends EntityAccess> implemen
     );
 
     @Unique
-    private AnvilWorldBridge anvil$bridge;
+    private Thread anvil$ownerThread;
+
+    @Unique
+    private volatile AnvilWorldBridge anvil$bridge;
 
     @Unique
     private int anvil$syncedEpoch = -1;
 
-    @Override
-    public AnvilWorldBridge anvilGetBridge() {
-        return this.anvil$bridge;
+    @Inject(method = "<init>", at = @At("RETURN"))
+    private void anvil$onInit(
+        Class<T> entityClass,
+        Long2ObjectFunction<Visibility> initialSectionVisibility,
+        CallbackInfo ci
+    ) {
+        this.anvil$ownerThread = Thread.currentThread();
     }
 
     @Override
-    @SuppressWarnings("unchecked")
-    public AnvilWorldBridge anvilEnsureBridge() {
-        if (this.entityClass != Entity.class) {
+    public synchronized AnvilWorldBridge anvilEnsureBridge() {
+        if (this.entityClass != Entity.class || Thread.currentThread() != this.anvil$ownerThread) {
             return null;
         }
         AnvilBootstrap.initializeRuntime();
@@ -72,20 +80,30 @@ public abstract class EntitySectionStorageMixin<T extends EntityAccess> implemen
             if (bindings == null || MemorySegment.NULL.equals(enginePtr)) {
                 return null;
             }
-            bridge = new AnvilWorldBridge(bindings, enginePtr);
-            this.anvil$bridge = bridge;
-            bridge.resyncFromVanillaSections((Long2ObjectMap<EntitySection<Entity>>) (Object) this.sections);
+            @SuppressWarnings("unchecked")
+            Long2ObjectMap<EntitySection<Entity>> entitySections =
+                (Long2ObjectMap<EntitySection<Entity>>) (Object) this.sections;
+            AnvilWorldBridge created = new AnvilWorldBridge(bindings, enginePtr, this.anvil$ownerThread);
+            created.resyncFromVanillaSections(entitySections);
             this.anvil$syncedEpoch = targetEpoch;
-        } else if (this.anvil$syncedEpoch != targetEpoch) {
-            bridge.resyncFromVanillaSections((Long2ObjectMap<EntitySection<Entity>>) (Object) this.sections);
+            this.anvil$bridge = created;
+            return created;
+        }
+        if (this.anvil$syncedEpoch != targetEpoch || bridge.consumeOffThreadStructuralDirty()) {
+            @SuppressWarnings("unchecked")
+            Long2ObjectMap<EntitySection<Entity>> entitySections =
+                (Long2ObjectMap<EntitySection<Entity>>) (Object) this.sections;
+            bridge.resyncFromVanillaSections(entitySections);
             this.anvil$syncedEpoch = targetEpoch;
         }
         return bridge;
     }
 
     @Override
-    @SuppressWarnings("unchecked")
     public List<Entity> anvilQueryVanillaReference(EntityTypeTest<Entity, ?> typeTest, AABB box) {
+        if (this.entityClass != Entity.class) {
+            return List.of();
+        }
         List<Entity> out = new ArrayList<>();
         if (typeTest == null) {
             this.forEachAccessibleNonEmptySection(box, section -> section.getEntities(box, e -> {
@@ -95,6 +113,7 @@ public abstract class EntitySectionStorageMixin<T extends EntityAccess> implemen
                 return Continuation.CONTINUE;
             }));
         } else {
+            @SuppressWarnings("unchecked")
             EntityTypeTest<T, T> castTest = (EntityTypeTest<T, T>) (Object) typeTest;
             this.forEachAccessibleNonEmptySection(box, section -> section.getEntities(castTest, box, e -> {
                 if (e instanceof Entity entity) {
@@ -107,7 +126,7 @@ public abstract class EntitySectionStorageMixin<T extends EntityAccess> implemen
     }
 
     @Override
-    public void anvilCloseBridge() {
+    public synchronized void anvilCloseBridge() {
         AnvilWorldBridge bridge = this.anvil$bridge;
         if (bridge != null) {
             this.anvil$bridge = null;
@@ -119,6 +138,13 @@ public abstract class EntitySectionStorageMixin<T extends EntityAccess> implemen
     @Inject(method = "createSection", at = @At("RETURN"))
     private void anvil$onCreateSection(long sectionKey, CallbackInfoReturnable<EntitySection<T>> cir) {
         if (!ModuleRegistry.global().isEntitySpatialNativeActive() || this.entityClass != Entity.class) {
+            return;
+        }
+        if (Thread.currentThread() != this.anvil$ownerThread) {
+            AnvilWorldBridge existing = this.anvil$bridge;
+            if (existing != null) {
+                existing.markOffThreadStructuralDirty();
+            }
             return;
         }
         AnvilWorldBridge bridge = anvilEnsureBridge();
@@ -145,23 +171,23 @@ public abstract class EntitySectionStorageMixin<T extends EntityAccess> implemen
         at = @At("HEAD"),
         cancellable = true
     )
-    @SuppressWarnings("unchecked")
     private void anvil$onGetEntitiesUntyped(
         AABB box,
         AbortableIterationConsumer<T> consumer,
         CallbackInfo ci
     ) {
-        if (!ModuleRegistry.global().isEntitySpatialNativeActive() || this.entityClass != Entity.class) {
+        if (!ModuleRegistry.global().isEntitySpatialQueryNativeActive()
+            || this.entityClass != Entity.class
+            || Thread.currentThread() != this.anvil$ownerThread) {
             return;
         }
         AnvilWorldBridge bridge = anvilEnsureBridge();
         if (bridge == null) {
             return;
         }
-        AnvilWorldBridge.QueryOutcome outcome = bridge.queryUntyped(
-            box,
-            (AbortableIterationConsumer<Entity>) consumer
-        );
+        @SuppressWarnings("unchecked")
+        AbortableIterationConsumer<Entity> entityConsumer = (AbortableIterationConsumer<Entity>) consumer;
+        AnvilWorldBridge.QueryOutcome outcome = bridge.queryUntyped(box, entityConsumer);
         if (outcome == AnvilWorldBridge.QueryOutcome.COMPLETED) {
             ci.cancel();
         }
@@ -172,27 +198,37 @@ public abstract class EntitySectionStorageMixin<T extends EntityAccess> implemen
         at = @At("HEAD"),
         cancellable = true
     )
-    @SuppressWarnings("unchecked")
     private <U extends T> void anvil$onGetEntitiesTyped(
         EntityTypeTest<T, U> typeTest,
         AABB box,
         AbortableIterationConsumer<U> consumer,
         CallbackInfo ci
     ) {
-        if (!ModuleRegistry.global().isEntitySpatialNativeActive() || this.entityClass != Entity.class) {
+        if (!ModuleRegistry.global().isEntitySpatialQueryNativeActive()
+            || this.entityClass != Entity.class
+            || Thread.currentThread() != this.anvil$ownerThread) {
             return;
         }
         AnvilWorldBridge bridge = anvilEnsureBridge();
         if (bridge == null) {
             return;
         }
-        AnvilWorldBridge.QueryOutcome outcome = bridge.queryTyped(
-            (EntityTypeTest<Entity, Entity>) (Object) typeTest,
-            box,
-            (AbortableIterationConsumer<Entity>) (Object) consumer
-        );
-        if (outcome == AnvilWorldBridge.QueryOutcome.COMPLETED) {
+        if (anvil$queryTypedBridge(bridge, typeTest, box, consumer) == AnvilWorldBridge.QueryOutcome.COMPLETED) {
             ci.cancel();
         }
+    }
+
+    @Unique
+    private static <V extends Entity> AnvilWorldBridge.QueryOutcome anvil$queryTypedBridge(
+        AnvilWorldBridge bridge,
+        EntityTypeTest<?, ?> rawTypeTest,
+        AABB box,
+        AbortableIterationConsumer<?> rawConsumer
+    ) {
+        @SuppressWarnings("unchecked")
+        EntityTypeTest<Entity, V> castTest = (EntityTypeTest<Entity, V>) rawTypeTest;
+        @SuppressWarnings("unchecked")
+        AbortableIterationConsumer<V> castConsumer = (AbortableIterationConsumer<V>) rawConsumer;
+        return bridge.queryTyped(castTest, box, castConsumer);
     }
 }

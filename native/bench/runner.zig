@@ -75,6 +75,14 @@ fn runScalarReference(
     return count;
 }
 
+fn rollingSlotsHash(acc_in: u64, slots: []const u32) u64 {
+    var acc = acc_in *% 31 +% @as(u64, slots.len);
+    for (slots) |s| {
+        acc = acc *% 31 +% @as(u64, s);
+    }
+    return acc;
+}
+
 pub fn main(init: std.process.Init) !u8 {
     const gpa = init.gpa;
     const io = init.io;
@@ -85,8 +93,7 @@ pub fn main(init: std.process.Init) !u8 {
     control_buf[0] = .{
         .dirty_flag = 0,
         .fault_mode = 0,
-        .write_sequence = 0,
-        .reserved = .{ 0, 0, 0, 0, 0, 0 },
+        .reserved = .{ 0, 0, 0, 0, 0, 0, 0 },
     };
 
     const dirty_words = try gpa.alignedAlloc(u64, SIMD_ALIGN, ENTITY_COUNT / 64);
@@ -230,28 +237,10 @@ pub fn main(init: std.process.Init) !u8 {
 
     const total_pairs = WARMUP_PAIRS + MEASURED_PAIRS;
     for (0..total_pairs) |pair| {
-        const ta0 = Io.Clock.awake.now(io);
-        var acc_a: u64 = 0;
-        for (0..QUERY_COUNT) |q| {
-            const c = runScalarReference(
-                scalar_sections.items,
-                min_x,
-                min_y,
-                min_z,
-                max_x,
-                max_y,
-                max_z,
-                type_mask,
-                queries[q],
-                masks[q],
-                ref_out,
-            );
-            acc_a += c;
-        }
-        const ta1 = Io.Clock.awake.now(io);
-
-        const tb0 = Io.Clock.awake.now(io);
-        var acc_b: u64 = 0;
+        var da: i96 = 0;
+        var db: i96 = 0;
+        var hash_a: u64 = 1;
+        var hash_b: u64 = 1;
         var run_stats: abi.QueryStats = .{
             .queries_executed = 0,
             .dirty_slots_flushed = 0,
@@ -260,28 +249,87 @@ pub fn main(init: std.process.Init) !u8 {
             .entities_tested = 0,
             .intersections_emitted = 0,
         };
-        for (0..QUERY_COUNT) |q| {
-            var c: u32 = 0;
-            var q_stats: abi.QueryStats = undefined;
-            const rc = c_api.anvil_world_query_aabb(world, &queries[q], masks[q], simd_out.ptr, ENTITY_COUNT, &c, &q_stats);
-            if (rc != 0) errors += 1;
-            acc_b += c;
-            run_stats.queries_executed += q_stats.queries_executed;
-            run_stats.sections_visited += q_stats.sections_visited;
-            run_stats.simd_vectors_evaluated += q_stats.simd_vectors_evaluated;
-            run_stats.entities_tested += q_stats.entities_tested;
-            run_stats.intersections_emitted += q_stats.intersections_emitted;
-        }
-        const tb1 = Io.Clock.awake.now(io);
 
-        if (acc_a != acc_b) errors += 1;
-        checksum_a +%= acc_a;
-        checksum_b +%= acc_b;
+        if (pair % 2 == 0) {
+            const ta0 = Io.Clock.awake.now(io);
+            for (0..QUERY_COUNT) |q| {
+                const c = runScalarReference(
+                    scalar_sections.items,
+                    min_x,
+                    min_y,
+                    min_z,
+                    max_x,
+                    max_y,
+                    max_z,
+                    type_mask,
+                    queries[q],
+                    masks[q],
+                    ref_out,
+                );
+                hash_a = rollingSlotsHash(hash_a, ref_out[0..c]);
+            }
+            const ta1 = Io.Clock.awake.now(io);
+            da = ta0.durationTo(ta1).toNanoseconds();
+
+            const tb0 = Io.Clock.awake.now(io);
+            for (0..QUERY_COUNT) |q| {
+                var c: u32 = 0;
+                var q_stats: abi.QueryStats = undefined;
+                const rc = c_api.anvil_world_query_aabb(world, &queries[q], masks[q], simd_out.ptr, ENTITY_COUNT, &c, &q_stats);
+                if (rc != 0) errors += 1;
+                hash_b = rollingSlotsHash(hash_b, simd_out[0..c]);
+                run_stats.queries_executed += q_stats.queries_executed;
+                run_stats.sections_visited += q_stats.sections_visited;
+                run_stats.simd_vectors_evaluated += q_stats.simd_vectors_evaluated;
+                run_stats.entities_tested += q_stats.entities_tested;
+                run_stats.intersections_emitted += q_stats.intersections_emitted;
+            }
+            const tb1 = Io.Clock.awake.now(io);
+            db = tb0.durationTo(tb1).toNanoseconds();
+        } else {
+            const tb0 = Io.Clock.awake.now(io);
+            for (0..QUERY_COUNT) |q| {
+                var c: u32 = 0;
+                var q_stats: abi.QueryStats = undefined;
+                const rc = c_api.anvil_world_query_aabb(world, &queries[q], masks[q], simd_out.ptr, ENTITY_COUNT, &c, &q_stats);
+                if (rc != 0) errors += 1;
+                hash_b = rollingSlotsHash(hash_b, simd_out[0..c]);
+                run_stats.queries_executed += q_stats.queries_executed;
+                run_stats.sections_visited += q_stats.sections_visited;
+                run_stats.simd_vectors_evaluated += q_stats.simd_vectors_evaluated;
+                run_stats.entities_tested += q_stats.entities_tested;
+                run_stats.intersections_emitted += q_stats.intersections_emitted;
+            }
+            const tb1 = Io.Clock.awake.now(io);
+            db = tb0.durationTo(tb1).toNanoseconds();
+
+            const ta0 = Io.Clock.awake.now(io);
+            for (0..QUERY_COUNT) |q| {
+                const c = runScalarReference(
+                    scalar_sections.items,
+                    min_x,
+                    min_y,
+                    min_z,
+                    max_x,
+                    max_y,
+                    max_z,
+                    type_mask,
+                    queries[q],
+                    masks[q],
+                    ref_out,
+                );
+                hash_a = rollingSlotsHash(hash_a, ref_out[0..c]);
+            }
+            const ta1 = Io.Clock.awake.now(io);
+            da = ta0.durationTo(ta1).toNanoseconds();
+        }
+
+        if (hash_a != hash_b) errors += 1;
+        checksum_a +%= hash_a;
+        checksum_b +%= hash_b;
 
         if (pair >= WARMUP_PAIRS) {
             const idx = pair - WARMUP_PAIRS;
-            const da = ta0.durationTo(ta1).toNanoseconds();
-            const db = tb0.durationTo(tb1).toNanoseconds();
             scalar_ns[idx] = if (da > 0) @intCast(da) else 1;
             simd_ns[idx] = if (db > 0) @intCast(db) else 1;
             if (idx == MEASURED_PAIRS - 1) total_stats = run_stats;

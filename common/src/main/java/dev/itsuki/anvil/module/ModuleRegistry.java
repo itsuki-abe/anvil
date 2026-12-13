@@ -22,7 +22,9 @@ public final class ModuleRegistry {
     private final EnumMap<AnvilModuleId, AnvilModuleDescriptor> descriptors = new EnumMap<>(AnvilModuleId.class);
     private boolean earlyEvaluated;
     private volatile boolean entitySpatialNativeFastPath;
+    private volatile boolean entitySpatialQueryNativeFastPath;
     private volatile boolean forceFallbackOverride;
+    private volatile boolean queryDispatchFallbackOverride;
     private volatile int syncEpoch;
 
     public ModuleRegistry() {
@@ -42,26 +44,23 @@ public final class ModuleRegistry {
         Objects.requireNonNull(isModLoaded, "isModLoaded");
         Objects.requireNonNull(propertyLookup, "propertyLookup");
 
-        boolean globalEnabled = !isFalse(propertyLookup.apply("anvil.enabled"));
-        boolean ignoreConflicts = "true".equalsIgnoreCase(propertyLookup.apply("anvil.ignoreConflicts"));
+        boolean globalDisabled = isTrue(propertyLookup.apply("anvil.disable"));
 
         for (AnvilModuleId id : AnvilModuleId.values()) {
             AnvilModuleDescriptor current = descriptors.get(id);
             if (current.state() != ModuleState.UNINITIALIZED) {
                 continue;
             }
-            if (!globalEnabled || isFalse(propertyLookup.apply("anvil.module." + id.key() + ".enabled"))) {
+            if (globalDisabled || isFalse(propertyLookup.apply("anvil.module." + id.key()))) {
                 descriptors.put(id, new AnvilModuleDescriptor(id, ModuleState.DISABLED_CONFIG, "disabled by property"));
                 continue;
             }
 
             String conflictHit = null;
-            if (!ignoreConflicts) {
-                for (String conflictMod : id.conflictingModIds()) {
-                    if (isModLoaded.test(conflictMod)) {
-                        conflictHit = conflictMod;
-                        break;
-                    }
+            for (String conflictMod : id.conflictingModIds()) {
+                if (isModLoaded.test(conflictMod)) {
+                    conflictHit = conflictMod;
+                    break;
                 }
             }
 
@@ -112,7 +111,7 @@ public final class ModuleRegistry {
     }
 
     public synchronized ModuleState state(AnvilModuleId id) {
-        if (id == AnvilModuleId.ENTITY_SPATIAL && forceFallbackOverride) {
+        if (id == AnvilModuleId.ENTITY_SPATIAL && (forceFallbackOverride || queryDispatchFallbackOverride)) {
             AnvilModuleDescriptor d = descriptors.get(id);
             if (d.state() == ModuleState.ACTIVE_NATIVE) {
                 return ModuleState.FALLBACK_JAVA;
@@ -129,10 +128,21 @@ public final class ModuleRegistry {
         return entitySpatialNativeFastPath;
     }
 
+    public boolean isEntitySpatialQueryNativeActive() {
+        return entitySpatialQueryNativeFastPath;
+    }
+
     public synchronized void setForceFallbackOverride(boolean forceFallback) {
         if (this.forceFallbackOverride != forceFallback) {
             this.forceFallbackOverride = forceFallback;
             this.syncEpoch++;
+            refreshFastPathFlag();
+        }
+    }
+
+    public synchronized void setQueryDispatchFallbackOverride(boolean queryFallback) {
+        if (this.queryDispatchFallbackOverride != queryFallback) {
+            this.queryDispatchFallbackOverride = queryFallback;
             refreshFastPathFlag();
         }
     }
@@ -143,7 +153,13 @@ public final class ModuleRegistry {
 
     private void refreshFastPathFlag() {
         AnvilModuleDescriptor d = descriptors.get(AnvilModuleId.ENTITY_SPATIAL);
-        this.entitySpatialNativeFastPath = !forceFallbackOverride && d != null && d.state() == ModuleState.ACTIVE_NATIVE;
+        boolean mirrorActive = !forceFallbackOverride && d != null && d.state() == ModuleState.ACTIVE_NATIVE;
+        this.entitySpatialNativeFastPath = mirrorActive;
+        this.entitySpatialQueryNativeFastPath = mirrorActive && !queryDispatchFallbackOverride;
+    }
+
+    private static boolean isTrue(String value) {
+        return value != null && "true".equalsIgnoreCase(value.trim());
     }
 
     private static boolean isFalse(String value) {

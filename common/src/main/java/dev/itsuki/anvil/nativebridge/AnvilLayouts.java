@@ -15,7 +15,6 @@ public final class AnvilLayouts {
     public static final int ANVIL_ERR_OUT_OF_MEMORY = 3;
     public static final int ANVIL_ERR_BUFFER_TOO_SMALL = 4;
     public static final int ANVIL_ERR_FALLBACK_REQUIRED = 5;
-    public static final int ANVIL_ERR_INTERNAL = 6;
 
     public static final int ANVIL_FAULT_NONE = 0;
     public static final int ANVIL_FAULT_INCLUSIVE_MAX_X = 1;
@@ -38,8 +37,7 @@ public final class AnvilLayouts {
     public static final StructLayout CONTROL_HEADER_LAYOUT = MemoryLayout.structLayout(
         ValueLayout.JAVA_INT.withName("dirty_flag"),
         ValueLayout.JAVA_INT.withName("fault_mode"),
-        ValueLayout.JAVA_LONG.withName("write_sequence"),
-        MemoryLayout.sequenceLayout(6, ValueLayout.JAVA_LONG).withName("reserved")
+        MemoryLayout.sequenceLayout(7, ValueLayout.JAVA_LONG).withName("reserved")
     );
 
     public static final StructLayout SOA_VIEW_LAYOUT = MemoryLayout.structLayout(
@@ -75,7 +73,6 @@ public final class AnvilLayouts {
     );
 
     public static final FunctionDescriptor FN_ABI_VERSION = FunctionDescriptor.of(ValueLayout.JAVA_INT);
-    public static final FunctionDescriptor FN_TARGET_INFO = FunctionDescriptor.of(ValueLayout.JAVA_INT);
 
     public static final FunctionDescriptor FN_ENGINE_CREATE = FunctionDescriptor.of(
         ValueLayout.JAVA_INT,
@@ -95,6 +92,10 @@ public final class AnvilLayouts {
         ValueLayout.ADDRESS
     );
     public static final FunctionDescriptor FN_WORLD_DESTROY = FunctionDescriptor.ofVoid(ValueLayout.ADDRESS);
+    public static final FunctionDescriptor FN_WORLD_CLEAR = FunctionDescriptor.of(
+        ValueLayout.JAVA_INT,
+        ValueLayout.ADDRESS
+    );
     public static final FunctionDescriptor FN_WORLD_BIND_SOA = FunctionDescriptor.of(
         ValueLayout.JAVA_INT,
         ValueLayout.ADDRESS,
@@ -137,18 +138,6 @@ public final class AnvilLayouts {
         ValueLayout.ADDRESS
     );
 
-    public static final FunctionDescriptor FN_QUERY_AABB_BATCH = FunctionDescriptor.of(
-        ValueLayout.JAVA_INT,
-        ValueLayout.ADDRESS,
-        ValueLayout.ADDRESS,
-        ValueLayout.ADDRESS,
-        ValueLayout.JAVA_INT,
-        ValueLayout.ADDRESS,
-        ValueLayout.JAVA_INT,
-        ValueLayout.ADDRESS,
-        ValueLayout.ADDRESS
-    );
-
     static {
         verifyLayouts();
     }
@@ -166,8 +155,7 @@ public final class AnvilLayouts {
         requireEq(64L, CONTROL_HEADER_LAYOUT.byteSize(), "ControlHeader size");
         requireEq(0L, offset(CONTROL_HEADER_LAYOUT, "dirty_flag"), "ControlHeader.dirty_flag");
         requireEq(4L, offset(CONTROL_HEADER_LAYOUT, "fault_mode"), "ControlHeader.fault_mode");
-        requireEq(8L, offset(CONTROL_HEADER_LAYOUT, "write_sequence"), "ControlHeader.write_sequence");
-        requireEq(16L, offset(CONTROL_HEADER_LAYOUT, "reserved"), "ControlHeader.reserved");
+        requireEq(8L, offset(CONTROL_HEADER_LAYOUT, "reserved"), "ControlHeader.reserved");
 
         requireEq(80L, SOA_VIEW_LAYOUT.byteSize(), "SoaView size");
         requireEq(0L, offset(SOA_VIEW_LAYOUT, "control"), "SoaView.control");

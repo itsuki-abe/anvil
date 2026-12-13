@@ -17,8 +17,7 @@ int main(void) {
     assert(sizeof(AnvilControlHeader) == 64);
     assert(offsetof(AnvilControlHeader, dirty_flag) == 0);
     assert(offsetof(AnvilControlHeader, fault_mode) == 4);
-    assert(offsetof(AnvilControlHeader, write_sequence) == 8);
-    assert(offsetof(AnvilControlHeader, reserved) == 16);
+    assert(offsetof(AnvilControlHeader, reserved) == 8);
 
     assert(sizeof(AnvilSoaView) == 80);
     assert(offsetof(AnvilSoaView, control) == 0);
@@ -61,9 +60,10 @@ int main(void) {
     AnvilWorld* world = NULL;
     assert(anvil_world_create(engine, &wcfg, &world) == ANVIL_OK);
     assert(world != NULL);
+    assert(anvil_world_clear(world) == ANVIL_OK);
 
-    anvil_world_destroy(world);
     anvil_engine_destroy(engine);
+    anvil_world_destroy(world);
     printf("C-ABI layout and linkage verified (ABI v%u)\n", anvil_abi_version());
     return 0;
 }

@@ -21,20 +21,20 @@ public final class WorldTickDigest {
             throw new IllegalStateException("SHA-256 unavailable", e);
         }
 
-        ByteBuffer buf = ByteBuffer.allocate(13 * Long.BYTES).order(ByteOrder.BIG_ENDIAN);
+        ByteBuffer buf = ByteBuffer.allocate(15 * Long.BYTES).order(ByteOrder.BIG_ENDIAN);
         for (int idx = 0; idx < orderedEntities.size(); idx++) {
             Entity e = orderedEntities.get(idx);
             buf.clear();
             buf.putLong(idx);
             if (e == null || e.isRemoved()) {
-                buf.putLong(0L);
-                for (int k = 0; k < 11; k++) {
+                for (int k = 0; k < 14; k++) {
                     buf.putLong(0L);
                 }
             } else {
                 Vec3 dm = e.getDeltaMovement();
                 AABB bb = e.getBoundingBox();
                 buf.putLong(1L);
+                buf.putLong(e.onGround() ? 1L : 0L);
                 buf.putLong(Double.doubleToRawLongBits(e.getX()));
                 buf.putLong(Double.doubleToRawLongBits(e.getY()));
                 buf.putLong(Double.doubleToRawLongBits(e.getZ()));
@@ -46,11 +46,7 @@ public final class WorldTickDigest {
                 buf.putLong(Double.doubleToRawLongBits(bb.minZ));
                 buf.putLong(Double.doubleToRawLongBits(bb.maxX));
                 buf.putLong(Double.doubleToRawLongBits(bb.maxY));
-                md.update(buf.array(), 0, buf.position());
-                buf.clear();
                 buf.putLong(Double.doubleToRawLongBits(bb.maxZ));
-                md.update(buf.array(), 0, buf.position());
-                continue;
             }
             md.update(buf.array(), 0, buf.position());
         }

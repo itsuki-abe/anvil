@@ -80,6 +80,12 @@ pub export fn anvil_world_destroy(world: ?*bp.World) callconv(.c) void {
     w.destroy();
 }
 
+pub export fn anvil_world_clear(world: ?*bp.World) callconv(.c) i32 {
+    const w = world orelse return @intFromEnum(abi.ErrorCode.invalid_arg);
+    w.clear() catch |err| return mapError(err);
+    return @intFromEnum(abi.ErrorCode.ok);
+}
+
 pub export fn anvil_world_bind_soa(
     world: ?*bp.World,
     view: ?*const abi.SoaView,
@@ -158,53 +164,11 @@ pub export fn anvil_world_query_aabb(
     return @intFromEnum(abi.ErrorCode.ok);
 }
 
-pub export fn anvil_world_query_aabb_batch(
-    world: ?*bp.World,
-    query_boxes: ?[*]const abi.Aabb,
-    required_type_masks: ?[*]const u64,
-    query_count: u32,
-    out_slots: ?[*]u32,
-    out_slots_capacity: u32,
-    out_offsets: ?[*]u32,
-    out_stats: ?*abi.QueryStats,
-) callconv(.c) i32 {
-    const w = world orelse return @intFromEnum(abi.ErrorCode.invalid_arg);
-    const offsets_ptr = out_offsets orelse return @intFromEnum(abi.ErrorCode.invalid_arg);
-    if (query_count > 0 and query_boxes == null) {
-        return @intFromEnum(abi.ErrorCode.invalid_arg);
-    }
-    if (out_slots_capacity > 0 and out_slots == null) {
-        return @intFromEnum(abi.ErrorCode.invalid_arg);
-    }
-
-    var empty_queries: [0]abi.Aabb = .{};
-    const queries_slice: []const abi.Aabb = if (query_count == 0)
-        empty_queries[0..]
-    else
-        query_boxes.?[0..query_count];
-
-    const masks_slice: ?[]const u64 = if (required_type_masks) |m|
-        m[0..query_count]
-    else
-        null;
-
-    var empty_slots: [0]u32 = .{};
-    const slots_slice: []u32 = if (out_slots_capacity == 0)
-        empty_slots[0..]
-    else
-        out_slots.?[0..out_slots_capacity];
-
-    const offsets_slice: []u32 = offsets_ptr[0 .. @as(usize, query_count) + 1];
-    w.queryAabbBatch(queries_slice, masks_slice, slots_slice, offsets_slice, out_stats) catch |err| return mapError(err);
-    return @intFromEnum(abi.ErrorCode.ok);
-}
-
 const AlignedTestSlab = struct {
     control: abi.ControlHeader align(64) = .{
         .dirty_flag = 0,
         .fault_mode = 0,
-        .write_sequence = 0,
-        .reserved = .{ 0, 0, 0, 0, 0, 0 },
+        .reserved = .{ 0, 0, 0, 0, 0, 0, 0 },
     },
     dirty_words: [2]u64 align(64) = .{ 0, 0 },
     min_x: [128]f64 align(64) = [_]f64{0.0} ** 128,
@@ -244,8 +208,39 @@ const AlignedTestSlab = struct {
             const b: u6 = @intCast(slot & 63);
             self.dirty_words[w] |= (@as(u64, 1) << b);
             self.control.dirty_flag = 1;
-            self.control.write_sequence += 1;
         }
+    }
+};
+
+const DenseTestSlab = struct {
+    control: abi.ControlHeader align(64) = .{
+        .dirty_flag = 0,
+        .fault_mode = 0,
+        .reserved = .{ 0, 0, 0, 0, 0, 0, 0 },
+    },
+    dirty_words: [8]u64 align(64) = [_]u64{0} ** 8,
+    min_x: [512]f64 align(64) = [_]f64{0.0} ** 512,
+    min_y: [512]f64 align(64) = [_]f64{0.0} ** 512,
+    min_z: [512]f64 align(64) = [_]f64{0.0} ** 512,
+    max_x: [512]f64 align(64) = [_]f64{0.0} ** 512,
+    max_y: [512]f64 align(64) = [_]f64{0.0} ** 512,
+    max_z: [512]f64 align(64) = [_]f64{0.0} ** 512,
+    type_mask: [512]u64 align(64) = [_]u64{0} ** 512,
+
+    fn view(self: *DenseTestSlab) abi.SoaView {
+        return .{
+            .control = &self.control,
+            .dirty_words = &self.dirty_words,
+            .min_x = &self.min_x,
+            .min_y = &self.min_y,
+            .min_z = &self.min_z,
+            .max_x = &self.max_x,
+            .max_y = &self.max_y,
+            .max_z = &self.max_z,
+            .type_mask = &self.type_mask,
+            .capacity = 512,
+            .dirty_words_len = 8,
+        };
     }
 };
 
@@ -273,6 +268,7 @@ test "c_api abi version, null pointer guards, and abi mismatch" {
     try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.invalid_arg), anvil_world_create(null, &wcfg, &world));
     try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.invalid_arg), anvil_world_create(engine, null, &world));
     try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.invalid_arg), anvil_world_create(engine, &wcfg, null));
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.invalid_arg), anvil_world_clear(null));
     try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), anvil_world_create(engine, &wcfg, &world));
     try std.testing.expect(anvil_engine_allocated_bytes(engine) > base_bytes);
 
@@ -444,4 +440,127 @@ test "broadphase boundary cases: NaN, INFINITE fallback, buffer overflow, negati
     try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), anvil_world_section_set_status(world, sec_neg, 1));
     try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), anvil_world_query_aabb(world, &span_q, 0, &out, 16, &count, null));
     try std.testing.expectEqualSlices(u32, &[_]u32{ 0, 4, 5, 6, 10, 3 }, out[0..count]);
+}
+
+test "buffer_too_small retry preserves dirty_slots_flushed across >256 hits" {
+    const ecfg: abi.EngineConfig = .{ .abi_version = abi.ANVIL_ABI_VERSION, .flags = 0, .mem_budget_bytes = 0 };
+    var engine: ?*bp.Engine = null;
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), anvil_engine_create(&ecfg, &engine));
+    defer anvil_engine_destroy(engine);
+
+    const wcfg: abi.WorldConfig = .{ .initial_entity_cap = 512, .initial_section_cap = 16 };
+    var world: ?*bp.World = null;
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), anvil_world_create(engine, &wcfg, &world));
+    defer anvil_world_destroy(world);
+
+    var slab: DenseTestSlab = .{};
+    var view = slab.view();
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), anvil_world_bind_soa(world, &view));
+
+    const sec = bp.packSectionPos(0, 4, 0);
+    for (0..300) |idx| {
+        const s: u32 = @intCast(idx);
+        slab.min_x[s] = 1.0;
+        slab.min_y[s] = 64.0;
+        slab.min_z[s] = 1.0;
+        slab.max_x[s] = 2.0;
+        slab.max_y[s] = 66.0;
+        slab.max_z[s] = 2.0;
+        slab.type_mask[s] = 1;
+        try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), anvil_world_section_add_entity(world, sec, 1, s));
+    }
+
+    for (0..64) |idx| {
+        const s: u32 = @intCast(idx);
+        slab.min_x[s] = 1.25;
+        slab.max_x[s] = 2.25;
+        const w: usize = s >> 6;
+        const b: u6 = @intCast(s & 63);
+        slab.dirty_words[w] |= (@as(u64, 1) << b);
+    }
+    slab.control.dirty_flag = 1;
+
+    const q: abi.Aabb = .{ .min_x = 0.0, .min_y = 60.0, .min_z = 0.0, .max_x = 10.0, .max_y = 70.0, .max_z = 10.0 };
+    var small_out: [256]u32 = undefined;
+    var large_out: [512]u32 = undefined;
+    var count: u32 = 0;
+    var stats: abi.QueryStats = undefined;
+
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.buffer_too_small),
+        anvil_world_query_aabb(world, &q, 0, &small_out, 256, &count, &stats),
+    );
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        anvil_world_query_aabb(world, &q, 0, &large_out, 512, &count, &stats),
+    );
+    try std.testing.expectEqual(@as(u32, 300), count);
+    try std.testing.expectEqual(@as(u64, 64), stats.dirty_slots_flushed);
+}
+
+test "destroying engine before world keeps ref-counted allocator alive until last world closes" {
+    const ecfg: abi.EngineConfig = .{ .abi_version = abi.ANVIL_ABI_VERSION, .flags = 0, .mem_budget_bytes = 0 };
+    var engine: ?*bp.Engine = null;
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), anvil_engine_create(&ecfg, &engine));
+
+    const wcfg: abi.WorldConfig = .{ .initial_entity_cap = 64, .initial_section_cap = 8 };
+    var world: ?*bp.World = null;
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), anvil_world_create(engine, &wcfg, &world));
+
+    var slab: AlignedTestSlab = .{};
+    var view = slab.view();
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), anvil_world_bind_soa(world, &view));
+
+    const sec = bp.packSectionPos(0, 4, 0);
+    slab.setBox(0, .{ .min_x = 1.0, .min_y = 64.0, .min_z = 1.0, .max_x = 2.0, .max_y = 66.0, .max_z = 2.0 }, 1, false);
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), anvil_world_section_add_entity(world, sec, 1, 0));
+
+    anvil_engine_destroy(engine);
+
+    var out: [8]u32 = undefined;
+    var count: u32 = 0;
+    const q: abi.Aabb = .{ .min_x = 0.0, .min_y = 60.0, .min_z = 0.0, .max_x = 5.0, .max_y = 70.0, .max_z = 5.0 };
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), anvil_world_query_aabb(world, &q, 0, &out, 8, &count, null));
+    try std.testing.expectEqual(@as(u32, 1), count);
+
+    anvil_world_destroy(world);
+}
+
+test "anvil_world_clear frees all section buckets, resets dirty bits, and returns allocated bytes to post-bind baseline" {
+    const ecfg: abi.EngineConfig = .{ .abi_version = abi.ANVIL_ABI_VERSION, .flags = 0, .mem_budget_bytes = 0 };
+    var engine: ?*bp.Engine = null;
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), anvil_engine_create(&ecfg, &engine));
+    defer anvil_engine_destroy(engine);
+
+    const wcfg: abi.WorldConfig = .{ .initial_entity_cap = 128, .initial_section_cap = 16 };
+    var world: ?*bp.World = null;
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), anvil_world_create(engine, &wcfg, &world));
+    defer anvil_world_destroy(world);
+
+    var slab: AlignedTestSlab = .{};
+    var view = slab.view();
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), anvil_world_bind_soa(world, &view));
+
+    const post_bind_bytes = anvil_engine_allocated_bytes(engine);
+
+    const sec_ghost = bp.packSectionPos(4, 4, 4);
+    for (0..5) |idx| {
+        const s: u32 = @intCast(idx);
+        slab.setBox(s, .{ .min_x = 65.0, .min_y = 64.0, .min_z = 65.0, .max_x = 66.0, .max_y = 66.0, .max_z = 66.0 }, 1, idx == 1);
+        try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), anvil_world_section_add_entity(world, sec_ghost, 1, s));
+    }
+    try std.testing.expect(anvil_engine_allocated_bytes(engine) > post_bind_bytes);
+
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), anvil_world_clear(world));
+    try std.testing.expectEqual(post_bind_bytes, anvil_engine_allocated_bytes(engine));
+    try std.testing.expectEqual(@as(u32, 0), slab.control.dirty_flag);
+
+    var out: [8]u32 = undefined;
+    var count: u32 = 99;
+    var stats: abi.QueryStats = undefined;
+    const q: abi.Aabb = .{ .min_x = 60.0, .min_y = 60.0, .min_z = 60.0, .max_x = 75.0, .max_y = 75.0, .max_z = 75.0 };
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), anvil_world_query_aabb(world, &q, 0, &out, 8, &count, &stats));
+    try std.testing.expectEqual(@as(u32, 0), count);
+    try std.testing.expectEqual(@as(u64, 0), stats.sections_visited);
+    try std.testing.expectEqual(@as(u64, 0), stats.dirty_slots_flushed);
 }

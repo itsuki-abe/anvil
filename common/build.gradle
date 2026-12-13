@@ -2,14 +2,25 @@ plugins {
     id 'net.neoforged.moddev'
 }
 
+sourceSets {
+    harness {
+        compileClasspath += sourceSets.main.output
+        runtimeClasspath += sourceSets.main.output
+    }
+    test {
+        compileClasspath += sourceSets.harness.output
+        runtimeClasspath += sourceSets.harness.output
+    }
+}
+
 neoForge {
     neoFormVersion = neo_form_version
+    addModdingDependenciesTo(sourceSets.harness)
     addModdingDependenciesTo(sourceSets.test)
 }
 
 dependencies {
     compileOnly('net.fabricmc:sponge-mixin:0.17.5+mixin.0.8.7')
-    compileOnly(annotationProcessor('io.github.llamalad7:mixinextras-common:0.5.5'))
 
     testImplementation(platform('org.junit:junit-bom:6.0.0'))
     testImplementation('org.junit.jupiter:junit-jupiter')
@@ -28,6 +39,10 @@ configurations {
         canBeResolved = false
         canBeConsumed = true
     }
+    commonHarnessJava {
+        canBeResolved = false
+        canBeConsumed = true
+    }
     commonResources {
         canBeResolved = false
         canBeConsumed = true
@@ -36,6 +51,7 @@ configurations {
 
 artifacts {
     commonJava sourceSets.main.java.sourceDirectories.singleFile
+    commonHarnessJava sourceSets.harness.java.sourceDirectories.singleFile
     commonResources sourceSets.main.resources.sourceDirectories.singleFile
 }
 

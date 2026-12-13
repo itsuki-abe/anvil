@@ -62,7 +62,7 @@ public final class NativeLoader {
         return loadForPlatform(
             System.getProperty("os.name"),
             System.getProperty("os.arch"),
-            Boolean.getBoolean("anvil.native.disable"),
+            Boolean.getBoolean("anvil.forceJavaFallback"),
             cacheRoot,
             resourceLoader,
             null
@@ -83,7 +83,7 @@ public final class NativeLoader {
         }
         TargetPlatform target = resolved.get();
         if (disabledByProperty) {
-            return NativeLoadResult.fallback(target.targetId(), "disabled by anvil.native.disable");
+            return NativeLoadResult.fallback(target.targetId(), "forced by anvil.forceJavaFallback");
         }
 
         String resourcePath = resourceOverridePath != null ? resourceOverridePath : target.resourcePath();

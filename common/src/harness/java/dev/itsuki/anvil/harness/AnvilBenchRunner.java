@@ -5,14 +5,14 @@ import dev.itsuki.anvil.nativebridge.AnvilQueryStatsSnapshot;
 import dev.itsuki.anvil.spatial.AnvilLevelAccess;
 import dev.itsuki.anvil.spatial.AnvilTrackedStorage;
 import dev.itsuki.anvil.spatial.AnvilWorldBridge;
+import it.unimi.dsi.fastutil.longs.LongSet;
 import java.io.IOException;
-import jdk.jfr.Configuration;
-import jdk.jfr.Recording;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
@@ -35,6 +35,7 @@ public final class AnvilBenchRunner {
     public static final int DEFAULT_QUERY_COUNT = 1024;
     public static final int DEFAULT_WARMUP_PAIRS = 12;
     public static final int DEFAULT_MEASURED_PAIRS = 7;
+    private static final int TICKS_PER_SERVER_PASS = 40;
 
     public record BenchReport(
         int entityCount,
@@ -49,9 +50,14 @@ public final class AnvilBenchRunner {
         double nativeMinMs,
         double nativeMaxMs,
         double speedupRatio,
-        double e2ePushTickJavaMedianMs,
-        double e2ePushTickNativeMedianMs,
-        double e2ePushTickReductionPct,
+        double serverTickJavaMedianMs,
+        double serverTickJavaMinMs,
+        double serverTickJavaMaxMs,
+        double serverTickNativeMedianMs,
+        double serverTickNativeMinMs,
+        double serverTickNativeMaxMs,
+        double serverTickSavedPct,
+        long serverTickQueriesPerTick,
         AnvilQueryStatsSnapshot nativeWorkStats
     ) {
         public String toJson() {
@@ -67,10 +73,15 @@ public final class AnvilBenchRunner {
                   "fallback_java_ms": { "median": %.3f, "min": %.3f, "max": %.3f },
                   "active_native_ms": { "median": %.3f, "min": %.3f, "max": %.3f },
                   "speedup_ratio": %.3f,
-                  "e2e_entity_push_tick_ms": {
+                  "server_tick_ms": {
                     "fallback_java_median": %.3f,
+                    "fallback_java_min": %.3f,
+                    "fallback_java_max": %.3f,
                     "active_native_median": %.3f,
-                    "time_saved_pct": %.1f
+                    "active_native_min": %.3f,
+                    "active_native_max": %.3f,
+                    "time_saved_pct": %.1f,
+                    "queries_per_tick": %d
                   },
                   "work_counters": {
                     "queries_executed": %d,
@@ -94,9 +105,14 @@ public final class AnvilBenchRunner {
                 nativeMinMs,
                 nativeMaxMs,
                 speedupRatio,
-                e2ePushTickJavaMedianMs,
-                e2ePushTickNativeMedianMs,
-                e2ePushTickReductionPct,
+                serverTickJavaMedianMs,
+                serverTickJavaMinMs,
+                serverTickJavaMaxMs,
+                serverTickNativeMedianMs,
+                serverTickNativeMinMs,
+                serverTickNativeMaxMs,
+                serverTickSavedPct,
+                serverTickQueriesPerTick,
                 nativeWorkStats.queriesExecuted(),
                 nativeWorkStats.dirtySlotsFlushed(),
                 nativeWorkStats.sectionsVisited(),
@@ -108,6 +124,8 @@ public final class AnvilBenchRunner {
     }
 
     private record QuerySpec(AABB box, int kind) {}
+
+    private record QueryPassResult(long rollingHash, long totalHits) {}
 
     private AnvilBenchRunner() {}
 
@@ -137,6 +155,7 @@ public final class AnvilBenchRunner {
         }
 
         ModuleRegistry.global().setForceFallbackOverride(false);
+        ModuleRegistry.global().setQueryDispatchFallbackOverride(false);
         AnvilTrackedStorage storage = ((AnvilLevelAccess) level).anvilGetTrackedStorage();
         if (storage == null) {
             throw new IllegalStateException("EntitySectionStorage Mixin hook missing");
@@ -146,30 +165,55 @@ public final class AnvilBenchRunner {
             throw new IllegalStateException("AnvilWorldBridge native handle unavailable");
         }
 
-        ParityOracle.ensureChunksLoadedReadOnly(level, center, 3);
-
-        List<Entity> spawned = new ArrayList<>(entityCount);
+        List<ParityOracle.SavedBlock> savedBlocks = new ArrayList<>();
+        List<Entity> spawned = new ArrayList<>(entityCount + 256);
         Random rng = new Random(0xA471_BEEF_2604L);
 
+        LongSet newlyForced = ParityOracle.acquireForcedChunks(level, center, 2);
         try {
-            for (int i = 0; i < entityCount; i++) {
-                double x = center.getX() + (rng.nextDouble() - 0.5) * 64.0;
-                double y = center.getY() + rng.nextDouble() * 32.0;
-                double z = center.getZ() + (rng.nextDouble() - 0.5) * 64.0;
-                Entity e = ParityOracle.createDiverseEntity(level, i, x, y, z);
+            ParityOracle.buildWalledStonePen(level, center, 26, 8, savedBlocks);
+
+            int churnExtra = Math.max(64, entityCount / 4);
+            int initialBatch = entityCount + churnExtra;
+            for (int i = 0; i < initialBatch; i++) {
+                double x = center.getX() + (rng.nextDouble() - 0.5) * 48.0;
+                double y = center.getY() + 0.5 + rng.nextDouble() * 4.0;
+                double z = center.getZ() + (rng.nextDouble() - 0.5) * 48.0;
+                Entity e = ParityOracle.createDiverseEntity(level, i, x, y, z, true);
                 if (e != null) {
-                    e.setNoGravity(true);
+                    e.tickCount = i % 20;
                     level.addFreshEntity(e);
                     spawned.add(e);
                 }
             }
             level.getEntityManager().tick();
 
+            List<Integer> churnOrder = new ArrayList<>(spawned.size());
+            for (int i = 0; i < spawned.size(); i++) {
+                churnOrder.add(i);
+            }
+            Collections.shuffle(churnOrder, rng);
+            List<Entity> activeEntities = new ArrayList<>(entityCount);
+            for (int i = 0; i < churnOrder.size(); i++) {
+                Entity candidate = spawned.get(churnOrder.get(i));
+                if (i < churnExtra) {
+                    candidate.discard();
+                } else {
+                    activeEntities.add(candidate);
+                }
+            }
+            level.getEntityManager().tick();
+
+            for (int settle = 0; settle < 3; settle++) {
+                level.resetEmptyTime();
+                level.tick(() -> true);
+            }
+
             QuerySpec[] queries = new QuerySpec[queryCount];
             for (int q = 0; q < queryCount; q++) {
-                double qx = center.getX() + (rng.nextDouble() - 0.5) * 60.0;
-                double qy = center.getY() + rng.nextDouble() * 28.0;
-                double qz = center.getZ() + (rng.nextDouble() - 0.5) * 60.0;
+                double qx = center.getX() + (rng.nextDouble() - 0.5) * 48.0;
+                double qy = center.getY() + rng.nextDouble() * 8.0;
+                double qz = center.getZ() + (rng.nextDouble() - 0.5) * 48.0;
                 double r = 2.5 + rng.nextDouble() * 9.5;
                 AABB box = new AABB(qx - r, qy - r, qz - r, qx + r, qy + r, qz + r);
                 queries[q] = new QuerySpec(box, q % 5);
@@ -177,77 +221,46 @@ public final class AnvilBenchRunner {
 
             double[] javaMs = new double[measuredPairs];
             double[] nativeMs = new double[measuredPairs];
-            double[] e2eJavaMs = new double[measuredPairs];
-            double[] e2eNativeMs = new double[measuredPairs];
             int errors = 0;
             boolean allChecksumsMatched = true;
-            AnvilQueryStatsSnapshot capturedStats = AnvilQueryStatsSnapshot.ZERO;
 
             int totalPairs = warmupPairs + measuredPairs;
             for (int pair = 0; pair < totalPairs; pair++) {
                 boolean evenFirst = (pair % 2 == 0);
-                long hitsJava;
-                long hitsNative;
+                QueryPassResult resJava;
+                QueryPassResult resNative;
                 long durJavaNs;
                 long durNativeNs;
-                long e2eJavaNs;
-                long e2eNativeNs;
 
                 if (evenFirst) {
-                    ModuleRegistry.global().setForceFallbackOverride(true);
-                    applyDeterministicJiggle(spawned, pair);
+                    ModuleRegistry.global().setQueryDispatchFallbackOverride(true);
+                    applyDeterministicJiggle(activeEntities, pair);
                     long t0 = System.nanoTime();
-                    hitsJava = executeQueryPass(level, queries);
+                    resJava = executeQueryPass(level, queries);
                     durJavaNs = System.nanoTime() - t0;
 
-                    long te0 = System.nanoTime();
-                    long pushJava = executeEndToEndPushPass(level, spawned);
-                    e2eJavaNs = System.nanoTime() - te0;
-
-                    ModuleRegistry.global().setForceFallbackOverride(false);
-                    storage.anvilEnsureBridge();
-                    applyDeterministicJiggle(spawned, pair);
+                    ModuleRegistry.global().setQueryDispatchFallbackOverride(false);
+                    applyDeterministicJiggle(activeEntities, pair);
                     long t1 = System.nanoTime();
-                    hitsNative = executeQueryPass(level, queries);
+                    resNative = executeQueryPass(level, queries);
                     durNativeNs = System.nanoTime() - t1;
-
-                    long te1 = System.nanoTime();
-                    long pushNative = executeEndToEndPushPass(level, spawned);
-                    e2eNativeNs = System.nanoTime() - te1;
-
-                    if (pushJava != pushNative) {
-                        errors++;
-                        allChecksumsMatched = false;
-                    }
                 } else {
-                    ModuleRegistry.global().setForceFallbackOverride(false);
-                    storage.anvilEnsureBridge();
-                    applyDeterministicJiggle(spawned, pair);
+                    ModuleRegistry.global().setQueryDispatchFallbackOverride(false);
+                    applyDeterministicJiggle(activeEntities, pair);
                     long t1 = System.nanoTime();
-                    hitsNative = executeQueryPass(level, queries);
+                    resNative = executeQueryPass(level, queries);
                     durNativeNs = System.nanoTime() - t1;
 
-                    long te1 = System.nanoTime();
-                    long pushNative = executeEndToEndPushPass(level, spawned);
-                    e2eNativeNs = System.nanoTime() - te1;
-
-                    ModuleRegistry.global().setForceFallbackOverride(true);
-                    applyDeterministicJiggle(spawned, pair);
+                    ModuleRegistry.global().setQueryDispatchFallbackOverride(true);
+                    applyDeterministicJiggle(activeEntities, pair);
                     long t0 = System.nanoTime();
-                    hitsJava = executeQueryPass(level, queries);
+                    resJava = executeQueryPass(level, queries);
                     durJavaNs = System.nanoTime() - t0;
-
-                    long te0 = System.nanoTime();
-                    long pushJava = executeEndToEndPushPass(level, spawned);
-                    e2eJavaNs = System.nanoTime() - te0;
-
-                    if (pushJava != pushNative) {
-                        errors++;
-                        allChecksumsMatched = false;
-                    }
                 }
 
-                if (hitsJava != hitsNative || hitsNative <= 0L) {
+                if (resJava.rollingHash() != resNative.rollingHash()
+                    || resJava.totalHits() != resNative.totalHits()
+                    || resNative.totalHits() <= 0L) {
                     errors++;
                     allChecksumsMatched = false;
                 }
@@ -256,36 +269,71 @@ public final class AnvilBenchRunner {
                     int idx = pair - warmupPairs;
                     javaMs[idx] = durJavaNs / 1_000_000.0;
                     nativeMs[idx] = durNativeNs / 1_000_000.0;
-                    e2eJavaMs[idx] = e2eJavaNs / 1_000_000.0;
-                    e2eNativeMs[idx] = e2eNativeNs / 1_000_000.0;
+                }
+            }
+            ModuleRegistry.global().setQueryDispatchFallbackOverride(false);
+
+            applyDeterministicJiggle(activeEntities, totalPairs - 1);
+            bridge.setAccumulateStatsEnabled(true);
+            QueryPassResult counterCheck = executeQueryPass(level, queries);
+            AnvilQueryStatsSnapshot capturedQueryStats = bridge.accumulatedStats();
+            bridge.setAccumulateStatsEnabled(false);
+            if (capturedQueryStats.queriesExecuted() != queryCount || counterCheck.totalHits() <= 0L) {
+                errors++;
+                allChecksumsMatched = false;
+            }
+
+            double[] tickJavaMs = new double[measuredPairs];
+            double[] tickNativeMs = new double[measuredPairs];
+            int tickWarmupPairs = 1;
+            int totalTickPairs = tickWarmupPairs + measuredPairs;
+
+            for (int pair = 0; pair < totalTickPairs; pair++) {
+                boolean evenFirst = (pair % 2 == 0);
+                long tickJavaNs;
+                long tickNativeNs;
+
+                if (evenFirst) {
+                    tickJavaNs = runSymmetricServerTickWindow(level, storage, true);
+                    tickNativeNs = runSymmetricServerTickWindow(level, storage, false);
+                } else {
+                    tickNativeNs = runSymmetricServerTickWindow(level, storage, false);
+                    tickJavaNs = runSymmetricServerTickWindow(level, storage, true);
+                }
+
+                if (pair >= tickWarmupPairs) {
+                    int idx = pair - tickWarmupPairs;
+                    tickJavaMs[idx] = (tickJavaNs / 1_000_000.0) / TICKS_PER_SERVER_PASS;
+                    tickNativeMs[idx] = (tickNativeNs / 1_000_000.0) / TICKS_PER_SERVER_PASS;
                 }
             }
 
             ModuleRegistry.global().setForceFallbackOverride(false);
             storage.anvilEnsureBridge();
-            applyDeterministicJiggle(spawned, totalPairs - 1);
             bridge.setAccumulateStatsEnabled(true);
-            long counterCheckHits = executeQueryPass(level, queries);
-            capturedStats = bridge.accumulatedStats();
+            level.resetEmptyTime();
+            level.tick(() -> true);
+            AnvilQueryStatsSnapshot singleTickStats = bridge.accumulatedStats();
             bridge.setAccumulateStatsEnabled(false);
-            if (capturedStats.queriesExecuted() != queryCount || counterCheckHits <= 0L) {
+            long liveAlive = activeEntities.stream().filter(e -> !e.isRemoved()).count();
+            if (singleTickStats.queriesExecuted() <= 0L || liveAlive != activeEntities.size()) {
                 errors++;
                 allChecksumsMatched = false;
             }
 
             Arrays.sort(javaMs);
             Arrays.sort(nativeMs);
-            Arrays.sort(e2eJavaMs);
-            Arrays.sort(e2eNativeMs);
+            Arrays.sort(tickJavaMs);
+            Arrays.sort(tickNativeMs);
 
             double medJava = javaMs[measuredPairs / 2];
             double medNative = nativeMs[measuredPairs / 2];
-            double medE2eJava = e2eJavaMs[measuredPairs / 2];
-            double medE2eNative = e2eNativeMs[measuredPairs / 2];
-            double e2eReductionPct = ((medE2eJava - medE2eNative) / Math.max(0.001, medE2eJava)) * 100.0;
+            double medTickJava = tickJavaMs[measuredPairs / 2];
+            double medTickNative = tickNativeMs[measuredPairs / 2];
+            double tickSavedPct = ((medTickJava - medTickNative) / Math.max(0.001, medTickJava)) * 100.0;
 
             BenchReport report = new BenchReport(
-                spawned.size(),
+                activeEntities.size(),
                 queryCount,
                 measuredPairs,
                 errors,
@@ -297,16 +345,21 @@ public final class AnvilBenchRunner {
                 nativeMs[0],
                 nativeMs[measuredPairs - 1],
                 medJava / Math.max(0.001, medNative),
-                medE2eJava,
-                medE2eNative,
-                e2eReductionPct,
-                capturedStats
+                medTickJava,
+                tickJavaMs[0],
+                tickJavaMs[measuredPairs - 1],
+                medTickNative,
+                tickNativeMs[0],
+                tickNativeMs[measuredPairs - 1],
+                tickSavedPct,
+                singleTickStats.queriesExecuted(),
+                capturedQueryStats
             );
 
             LOGGER.info(
                 "AnvilBench entities={} queries={} pairs={} errors={} checksumMatch={} "
                     + "FALLBACK_JAVA={}ms [{}..{}] -> ACTIVE_NATIVE={}ms [{}..{}] ({}x) "
-                    + "e2ePushTick={}ms->{}ms (saved={}%) stats={}",
+                    + "serverTick={}ms [{}..{}] -> {}ms [{}..{}] (saved={}%, tickQueries={}) stats={}",
                 report.entityCount(),
                 report.queryCountPerPass(),
                 report.measuredPairs(),
@@ -319,9 +372,14 @@ public final class AnvilBenchRunner {
                 fmt(report.nativeMinMs()),
                 fmt(report.nativeMaxMs()),
                 fmt(report.speedupRatio()),
-                fmt(report.e2ePushTickJavaMedianMs()),
-                fmt(report.e2ePushTickNativeMedianMs()),
-                fmt(report.e2ePushTickReductionPct()),
+                fmt(report.serverTickJavaMedianMs()),
+                fmt(report.serverTickJavaMinMs()),
+                fmt(report.serverTickJavaMaxMs()),
+                fmt(report.serverTickNativeMedianMs()),
+                fmt(report.serverTickNativeMinMs()),
+                fmt(report.serverTickNativeMaxMs()),
+                fmt(report.serverTickSavedPct()),
+                report.serverTickQueriesPerTick(),
                 report.nativeWorkStats()
             );
 
@@ -339,20 +397,36 @@ public final class AnvilBenchRunner {
             if (report.errorCount() != 0 || !report.checksumMatched()) {
                 throw new AssertionError("Benchmark parity/work-counter check failed: " + report);
             }
-            String jfrOut = System.getProperty("anvil.profile.jfr");
-            if (jfrOut != null && !jfrOut.isBlank()) {
-                runUnreportedJfrProfile(level, storage, queries, Path.of(jfrOut));
-            }
             return report;
         } finally {
+            ModuleRegistry.global().setQueryDispatchFallbackOverride(false);
             ModuleRegistry.global().setForceFallbackOverride(false);
             for (Entity e : spawned) {
                 if (!e.isRemoved()) {
                     e.discard();
                 }
             }
-
+            level.getEntityManager().tick();
+            ParityOracle.restoreBlocks(level, savedBlocks);
+            ParityOracle.releaseForcedChunks(level, newlyForced);
         }
+    }
+
+    private static long runSymmetricServerTickWindow(
+        ServerLevel level,
+        AnvilTrackedStorage storage,
+        boolean fallbackJava
+    ) {
+        ModuleRegistry.global().setForceFallbackOverride(fallbackJava);
+        if (!fallbackJava) {
+            storage.anvilEnsureBridge();
+        }
+        long t0 = System.nanoTime();
+        for (int t = 0; t < TICKS_PER_SERVER_PASS; t++) {
+            level.resetEmptyTime();
+            level.tick(() -> true);
+        }
+        return System.nanoTime() - t0;
     }
 
     private static void applyDeterministicJiggle(List<Entity> entities, int pairIndex) {
@@ -372,7 +446,8 @@ public final class AnvilBenchRunner {
         }
     }
 
-    private static long executeQueryPass(ServerLevel level, QuerySpec[] queries) {
+    private static QueryPassResult executeQueryPass(ServerLevel level, QuerySpec[] queries) {
+        long rollingHash = 1L;
         long totalHits = 0L;
         for (QuerySpec q : queries) {
             List<? extends Entity> res = switch (q.kind()) {
@@ -382,57 +457,14 @@ public final class AnvilBenchRunner {
                 case 3 -> level.getEntities(EntityTypeTest.forClass(ItemEntity.class), q.box(), e -> true);
                 default -> level.getEntities(EntityTypeTest.forClass(ArmorStand.class), q.box(), e -> true);
             };
-            totalHits += res.size();
+            int n = res.size();
+            rollingHash = rollingHash * 31L + n;
+            for (int i = 0; i < n; i++) {
+                rollingHash = rollingHash * 31L + res.get(i).getId();
+            }
+            totalHits += n;
         }
-        return totalHits;
-    }
-
-    private static long executeEndToEndPushPass(ServerLevel level, List<Entity> entities) {
-        long interactions = 0L;
-        double sink = 0.0;
-        for (Entity actor : entities) {
-            if (!(actor instanceof LivingEntity)) {
-                continue;
-            }
-            AABB pushBox = actor.getBoundingBox().inflate(0.2, 0.0, 0.2);
-            List<Entity> pushable = level.getPushableEntities(actor, pushBox);
-            for (Entity other : pushable) {
-                double dx = other.getX() - actor.getX();
-                double dz = other.getZ() - actor.getZ();
-                double d = Math.max(Math.abs(dx), Math.abs(dz));
-                if (d >= 0.01) {
-                    sink += (dx + dz) / Math.sqrt(d);
-                    interactions++;
-                }
-            }
-        }
-        return interactions ^ (Double.doubleToRawLongBits(sink) & 0xFFL);
-    }
-
-    private static void runUnreportedJfrProfile(
-        ServerLevel level,
-        AnvilTrackedStorage storage,
-        QuerySpec[] queries,
-        Path jfrPath
-    ) {
-        ModuleRegistry.global().setForceFallbackOverride(false);
-        storage.anvilEnsureBridge();
-        try (Recording rec = new Recording(Configuration.getConfiguration("profile"))) {
-            rec.setToDisk(true);
-            rec.start();
-            long sink = 0L;
-            for (int iter = 0; iter < 400; iter++) {
-                sink ^= executeQueryPass(level, queries);
-            }
-            rec.stop();
-            if (jfrPath.getParent() != null) {
-                Files.createDirectories(jfrPath.getParent());
-            }
-            rec.dump(jfrPath);
-            LOGGER.info("Wrote un-reported JFR profile to {} (sink={})", jfrPath, sink);
-        } catch (Exception e) {
-            LOGGER.warn("JFR profile capture failed: {}", e.getMessage());
-        }
+        return new QueryPassResult(rollingHash, totalHits);
     }
 
     private static String fmt(double v) {

@@ -10,8 +10,4 @@ public enum ModuleState {
     public boolean allowsMixinInjection() {
         return this != YIELDED_CONFLICT && this != DISABLED_CONFIG;
     }
-
-    public boolean isNativeActive() {
-        return this == ACTIVE_NATIVE;
-    }
 }

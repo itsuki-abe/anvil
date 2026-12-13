@@ -19,7 +19,6 @@ typedef enum AnvilErrorCode {
     ANVIL_ERR_OUT_OF_MEMORY = 3,
     ANVIL_ERR_BUFFER_TOO_SMALL = 4,
     ANVIL_ERR_FALLBACK_REQUIRED = 5,
-    ANVIL_ERR_INTERNAL = 6,
 } AnvilErrorCode;
 
 typedef enum AnvilFaultMode {
@@ -43,8 +42,7 @@ typedef struct AnvilWorldConfig {
 typedef struct AnvilControlHeader {
     uint32_t dirty_flag;
     uint32_t fault_mode;
-    uint64_t write_sequence;
-    uint64_t reserved[6];
+    uint64_t reserved[7];
 } AnvilControlHeader;
 
 typedef struct AnvilSoaView {
@@ -88,6 +86,7 @@ uint64_t anvil_engine_allocated_bytes(const AnvilEngine* engine);
 
 int32_t anvil_world_create(AnvilEngine* engine, const AnvilWorldConfig* cfg, AnvilWorld** out_world);
 void anvil_world_destroy(AnvilWorld* world);
+int32_t anvil_world_clear(AnvilWorld* world);
 int32_t anvil_world_bind_soa(AnvilWorld* world, const AnvilSoaView* view);
 
 int32_t anvil_world_section_set_status(AnvilWorld* world, int64_t section_key, uint32_t is_accessible);
@@ -102,17 +101,6 @@ int32_t anvil_world_query_aabb(
     uint32_t* out_slots,
     uint32_t out_capacity,
     uint32_t* out_count,
-    AnvilQueryStats* out_stats
-);
-
-int32_t anvil_world_query_aabb_batch(
-    AnvilWorld* world,
-    const AnvilAabb* query_boxes,
-    const uint64_t* required_type_masks,
-    uint32_t query_count,
-    uint32_t* out_slots,
-    uint32_t out_slots_capacity,
-    uint32_t* out_offsets,
     AnvilQueryStats* out_stats
 );
 
