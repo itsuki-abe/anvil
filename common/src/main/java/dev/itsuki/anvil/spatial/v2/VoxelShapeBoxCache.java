@@ -20,7 +20,6 @@ public final class VoxelShapeBoxCache {
 
     private static final Object SLAB_LOCK = new Object();
     private static final List<Arena> POOLED_ARENAS = new ArrayList<>();
-    private static Arena currentChunkArena;
     private static MemorySegment currentChunkSegment;
     private static long currentChunkOffset;
 
@@ -146,8 +145,7 @@ public final class VoxelShapeBoxCache {
         long viewBytes = alignUp(SpatialV2Layouts.VOXEL_SOA_VIEW_LAYOUT.byteSize(), SpatialV2Layouts.SIMD_BYTE_ALIGNMENT);
         long totalBytes = Math.addExact(viewBytes, Math.multiplyExact(6L, arrayBytes));
 
-        SlabSlice slice = allocateAlignedSlice(totalBytes);
-        MemorySegment base = slice.segment;
+        MemorySegment base = allocateAlignedSlice(totalBytes);
         MemorySegment viewSeg = base.asSlice(0L, SpatialV2Layouts.VOXEL_SOA_VIEW_LAYOUT.byteSize());
         MemorySegment minXSeg = base.asSlice(viewBytes, (long) paddedCap * Double.BYTES);
         MemorySegment minYSeg = base.asSlice(viewBytes + arrayBytes, (long) paddedCap * Double.BYTES);
@@ -183,12 +181,10 @@ public final class VoxelShapeBoxCache {
         viewSeg.set(ValueLayout.JAVA_INT, 48L, boxCount);
         viewSeg.set(ValueLayout.JAVA_INT, 52L, paddedCap);
 
-        return VoxelShapeCacheEntry.multiSoa(viewSeg, slice.anchorArena, boxCount, seamFlags);
+        return VoxelShapeCacheEntry.multiSoa(viewSeg, seamFlags);
     }
 
-    private record SlabSlice(MemorySegment segment, Arena anchorArena) {}
-
-    private static SlabSlice allocateAlignedSlice(long bytes) {
+    private static MemorySegment allocateAlignedSlice(long bytes) {
         if (bytes <= SLAB_CHUNK_BYTES / 2) {
             synchronized (SLAB_LOCK) {
                 if (currentChunkSegment != null) {
@@ -196,23 +192,21 @@ public final class VoxelShapeBoxCache {
                     if (alignedOff + bytes <= SLAB_CHUNK_BYTES) {
                         MemorySegment sub = currentChunkSegment.asSlice(alignedOff, bytes);
                         currentChunkOffset = alignedOff + bytes;
-                        return new SlabSlice(sub, currentChunkArena);
+                        return sub;
                     }
                 }
                 if (POOLED_ARENAS.size() < MAX_POOLED_CHUNKS) {
                     Arena nextArena = Arena.ofAuto();
                     MemorySegment nextSeg = nextArena.allocate(SLAB_CHUNK_BYTES, SpatialV2Layouts.SIMD_BYTE_ALIGNMENT);
                     POOLED_ARENAS.add(nextArena);
-                    currentChunkArena = nextArena;
                     currentChunkSegment = nextSeg;
                     currentChunkOffset = bytes;
-                    return new SlabSlice(nextSeg.asSlice(0L, bytes), nextArena);
+                    return nextSeg.asSlice(0L, bytes);
                 }
             }
         }
         Arena dedicated = Arena.ofAuto();
-        MemorySegment seg = dedicated.allocate(bytes, SpatialV2Layouts.SIMD_BYTE_ALIGNMENT);
-        return new SlabSlice(seg, dedicated);
+        return dedicated.allocate(bytes, SpatialV2Layouts.SIMD_BYTE_ALIGNMENT);
     }
 
     private static long alignUp(long value, long alignment) {

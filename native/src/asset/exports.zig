@@ -254,3 +254,43 @@ test "json_tape enforces exact 255 nesting limit, buffer_too_small, invalid_arg,
     const raw_len = json_tape.unpackLength(tape[2]);
     try std.testing.expectEqualStrings("x\\ny", sample[raw_off .. raw_off + raw_len]);
 }
+
+test "json_tape delegates oversized number literals past 63 bytes to fallback_required" {
+    var ok_63: [72]u8 = undefined;
+    const prefix = "{\"n\":";
+    @memcpy(ok_63[0..prefix.len], prefix);
+    for (0..63) |i| ok_63[prefix.len + i] = if (i == 0) '1' else '0';
+    ok_63[prefix.len + 63] = '}';
+    const slice_63 = ok_63[0 .. prefix.len + 64];
+
+    var over_64: [73]u8 = undefined;
+    @memcpy(over_64[0..prefix.len], prefix);
+    for (0..64) |i| over_64[prefix.len + i] = if (i == 0) '1' else '0';
+    over_64[prefix.len + 64] = '}';
+    const slice_64 = over_64[0 .. prefix.len + 65];
+
+    var over_1025: [1034]u8 = undefined;
+    @memcpy(over_1025[0..prefix.len], prefix);
+    for (0..1025) |i| over_1025[prefix.len + i] = '9';
+    over_1025[prefix.len + 1025] = '}';
+    const slice_1025 = over_1025[0 .. prefix.len + 1026];
+
+    var tape: [32]u64 = undefined;
+    var str_buf: [32]u8 = undefined;
+    var tape_len: u32 = 0;
+    var str_len: u32 = 0;
+    const cfg: json_tape.JsonParseConfig = .{ .max_depth = 255, .fault_mode = 0, .flags = 0 };
+
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        anvil_asset_parse_json_utf8(slice_63.ptr, @intCast(slice_63.len), &cfg, &tape, tape.len, &tape_len, &str_buf, str_buf.len, &str_len, null),
+    );
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.fallback_required),
+        anvil_asset_parse_json_utf8(slice_64.ptr, @intCast(slice_64.len), &cfg, &tape, tape.len, &tape_len, &str_buf, str_buf.len, &str_len, null),
+    );
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.fallback_required),
+        anvil_asset_parse_json_utf8(slice_1025.ptr, @intCast(slice_1025.len), &cfg, &tape, tape.len, &tape_len, &str_buf, str_buf.len, &str_len, null),
+    );
+}

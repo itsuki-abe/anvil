@@ -226,8 +226,8 @@ class SpatialV2FfmParityTest {
                         yield true;
                     }
                     case VoxelShapeCacheEntry.KIND_MULTI_SOA -> {
-                        scratch.appendMultiSoaAddress(
-                            base.soaViewAddress(),
+                        scratch.appendMultiSoa(
+                            base,
                             moveX,
                             moveY,
                             moveZ,
@@ -256,7 +256,7 @@ class SpatialV2FfmParityTest {
                     yield true;
                 }
                 case VoxelShapeCacheEntry.KIND_MULTI_SOA -> {
-                    scratch.appendMultiSoaAddress(entry.soaViewAddress(), 0.0, 0.0, 0.0, entry.seamFlags());
+                    scratch.appendMultiSoa(entry, 0.0, 0.0, 0.0, entry.seamFlags());
                     yield true;
                 }
                 default -> false;
@@ -597,5 +597,67 @@ class SpatialV2FfmParityTest {
             SpatialV2Dispatcher.setAccumulateStatsEnabled(false);
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    void unpooledAutoArenaMultiBoxShapesSurviveGcAcrossCriticalDowncalls() {
+        net.minecraft.SharedConstants.tryDetectVersion();
+        net.minecraft.server.Bootstrap.bootStrap();
+        dev.itsuki.anvil.AnvilBootstrap.initializeRuntime();
+        SpatialV2Native api = SpatialV2Native.tryResolveRuntime();
+        assertNotNull(api);
+
+        VoxelShape twoBoxStair = Shapes.or(
+            Shapes.box(0.0, 0.0, 0.0, 1.0, 0.5, 1.0),
+            Shapes.box(0.0, 0.5, 0.0, 0.5, 1.0, 1.0)
+        );
+
+        List<dev.itsuki.anvil.spatial.v2.VoxelShapeCacheEntry> retained = new ArrayList<>();
+        for (int i = 0; i < 6000; i++) {
+            retained.add(dev.itsuki.anvil.spatial.v2.VoxelShapeBoxCache.buildEntry(twoBoxStair.move(i * 0.01, 0.0, 0.0), null));
+        }
+
+        List<Integer> indices = java.util.stream.IntStream.range(0, 260).boxed().toList();
+        List<VoxelShape> lazyShapes = com.google.common.collect.Lists.transform(indices, idx -> {
+            if (idx < 256) {
+                return twoBoxStair.move(0.0, 0.0, (idx + 1) * 1.0e-6);
+            }
+            if (idx == 256) {
+                return Shapes.empty();
+            }
+            if (idx == 257) {
+                for (int g = 0; g < 6; g++) {
+                    System.gc();
+                    try {
+                        Thread.sleep(15);
+                    } catch (InterruptedException ignored) {
+                    }
+                }
+                return twoBoxStair.move(0.0, 0.0, 0.5);
+            }
+            for (int g = 0; g < 6; g++) {
+                System.gc();
+                try {
+                    Thread.sleep(15);
+                } catch (InterruptedException ignored) {
+                }
+            }
+            return Shapes.empty();
+        });
+
+        AABB entityBox = new AABB(-0.8, 0.1, 0.1, -0.2, 0.9, 0.9);
+        Vec3 res = SpatialV2Dispatcher.tryCollideMovementWith(
+            api,
+            new Vec3(1.5, 0.0, 0.0),
+            entityBox,
+            lazyShapes
+        );
+        assertNotNull(res);
+        assertZeroUlpVec(new Vec3(0.2, 0.0, 0.0), res, "lazyShapes movement");
+
+        SpatialV2Dispatcher.Scratch scratch = SpatialV2Dispatcher.acquireThreadScratch();
+        assertTrue(SpatialV2Dispatcher.tryCollideAxisWith(api, scratch, Direction.Axis.X, entityBox, lazyShapes, 1.5));
+        assertEquals(Double.doubleToRawLongBits(0.2), Double.doubleToRawLongBits(scratch.axisResult));
+        assertEquals(6000, retained.size());
     }
 }

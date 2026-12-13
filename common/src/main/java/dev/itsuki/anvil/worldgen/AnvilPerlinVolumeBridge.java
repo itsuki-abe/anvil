@@ -24,10 +24,6 @@ public final class AnvilPerlinVolumeBridge {
         recordStats = enabled;
     }
 
-    public static boolean isRecordStatsEnabled() {
-        return recordStats;
-    }
-
     public static void resetRecordedStats() {
         VOLUMES_EVALUATED.reset();
         COLUMNS_EVALUATED.reset();

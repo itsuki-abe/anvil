@@ -335,6 +335,37 @@ class AssetJsonFfmTest {
         }
     }
 
+
+    @Test
+    void oversizedNumberLiteralsDelegateToStrictJsonParserAndThrowJsonSyntaxException() {
+        net.minecraft.SharedConstants.tryDetectVersion();
+        net.minecraft.server.Bootstrap.bootStrap();
+        dev.itsuki.anvil.AnvilBootstrap.initializeRuntime();
+        AssetNative api = AssetNative.globalOrNull();
+        org.junit.jupiter.api.Assertions.assertNotNull(api);
+
+        for (int digits : new int[]{1025, 10005}) {
+            String payload = "{\"targets\":{\"buf\":{\"width\":" + "9".repeat(digits) + ",\"height\":1}}}";
+            org.junit.jupiter.api.Assertions.assertThrows(
+                com.google.gson.JsonSyntaxException.class,
+                () -> net.minecraft.util.StrictJsonParser.parse(payload)
+            );
+            org.junit.jupiter.api.Assertions.assertThrows(
+                com.google.gson.JsonSyntaxException.class,
+                () -> AnvilAssetParser.parseStringDirect(api, payload, AssetLayouts.ANVIL_ASSET_FAULT_NONE)
+            );
+            byte[] utf8 = payload.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            org.junit.jupiter.api.Assertions.assertThrows(
+                com.google.gson.JsonSyntaxException.class,
+                () -> {
+                    try (AnvilUtf8ResourceReader reader = new AnvilUtf8ResourceReader(new java.io.ByteArrayInputStream(utf8))) {
+                        AnvilAssetParser.parseReaderDirect(api, reader, AssetLayouts.ANVIL_ASSET_FAULT_NONE);
+                    }
+                }
+            );
+        }
+    }
+
     static void assertDeepStrictParity(JsonElement expected, JsonElement actual, String context) {
         assertEquals(expected, actual, context);
         assertEquals(expected.hashCode(), actual.hashCode(), context);

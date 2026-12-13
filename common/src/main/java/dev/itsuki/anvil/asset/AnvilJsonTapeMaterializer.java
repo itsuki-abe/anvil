@@ -204,7 +204,6 @@ public final class AnvilJsonTapeMaterializer {
         return root;
     }
 
-    @SuppressWarnings("deprecation")
     private static JsonPrimitive materializeNumber(byte[] rawUtf8, int offset, int len) {
         if (len == 1) {
             return SMALL_POS_INTS[rawUtf8[offset] - '0'];
@@ -235,14 +234,10 @@ public final class AnvilJsonTapeMaterializer {
                 }
             }
         }
-        return new JsonPrimitive(new LazilyParsedNumber(new String(rawUtf8, 0, offset, len)));
+        return new JsonPrimitive(new LazilyParsedNumber(newString(rawUtf8, offset, len, true)));
     }
 
-    @SuppressWarnings("deprecation")
     private static String newString(byte[] src, int offset, int len, boolean ascii) {
-        if (ascii) {
-            return new String(src, 0, offset, len);
-        }
-        return new String(src, offset, len, StandardCharsets.UTF_8);
+        return new String(src, offset, len, ascii ? StandardCharsets.ISO_8859_1 : StandardCharsets.UTF_8);
     }
 }

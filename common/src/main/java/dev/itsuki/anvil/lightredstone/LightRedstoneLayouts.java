@@ -9,9 +9,6 @@ import java.lang.foreign.ValueLayout;
 public final class LightRedstoneLayouts {
     public static final int ANVIL_OK = 0;
     public static final int ANVIL_ERR_INVALID_ARG = 1;
-    public static final int ANVIL_ERR_ABI_MISMATCH = 2;
-    public static final int ANVIL_ERR_OUT_OF_MEMORY = 3;
-    public static final int ANVIL_ERR_BUFFER_TOO_SMALL = 4;
     public static final int ANVIL_ERR_FALLBACK_REQUIRED = 5;
 
     public static final int ANVIL_LIGHT_FAULT_NONE = 0;

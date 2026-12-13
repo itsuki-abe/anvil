@@ -1,5 +1,7 @@
 package dev.itsuki.anvil.mixin.spatial;
 
+import dev.itsuki.anvil.module.AnvilModuleId;
+import dev.itsuki.anvil.module.ModuleRegistry;
 import dev.itsuki.anvil.spatial.v2.AnvilCachedVoxelShape;
 import dev.itsuki.anvil.spatial.v2.SpatialV2Dispatcher;
 import dev.itsuki.anvil.spatial.v2.SpatialV2Layouts;
@@ -94,8 +96,8 @@ public abstract class VoxelShapeCacheMixin implements AnvilCachedVoxelShape {
                 return true;
             }
             if (kind == VoxelShapeCacheEntry.KIND_MULTI_SOA) {
-                scratch.appendMultiSoaAddress(
-                    base.soaViewAddress(),
+                scratch.appendMultiSoa(
+                    base,
                     this.anvil$moveX,
                     this.anvil$moveY,
                     this.anvil$moveZ,
@@ -127,7 +129,7 @@ public abstract class VoxelShapeCacheMixin implements AnvilCachedVoxelShape {
             return true;
         }
         if (kind == VoxelShapeCacheEntry.KIND_MULTI_SOA) {
-            scratch.appendMultiSoaAddress(entry.soaViewAddress(), 0.0, 0.0, 0.0, entry.seamFlags());
+            scratch.appendMultiSoa(entry, 0.0, 0.0, 0.0, entry.seamFlags());
             return true;
         }
         if (kind == VoxelShapeCacheEntry.KIND_EMPTY) {
@@ -142,6 +144,9 @@ public abstract class VoxelShapeCacheMixin implements AnvilCachedVoxelShape {
         at = @At("RETURN")
     )
     private void anvil$onMove(double dx, double dy, double dz, CallbackInfoReturnable<VoxelShape> cir) {
+        if (!ModuleRegistry.global().isModuleNativeActive(AnvilModuleId.ENTITY_SPATIAL)) {
+            return;
+        }
         VoxelShape moved = cir.getReturnValue();
         if (moved == null || moved == (Object) this || moved.isEmpty()) {
             return;

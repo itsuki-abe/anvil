@@ -24,8 +24,8 @@ nix develop -c ./gradlew :fabric:build :neoforge:build
 
 The build writes two production JARs that bundle all six native targets and exclude test classes:
 
-- `fabric/build/libs/anvil-fabric-26.4-0.1.0.jar` is `525,912` bytes and targets Fabric Loader `0.20.1` or newer with Fabric API `0.169.3+26.4`.
-- `neoforge/build/libs/anvil-neoforge-26.4-0.1.0.jar` is `523,840` bytes and targets NeoForge `26.4.0.25-beta` or newer.
+- `fabric/build/libs/anvil-fabric-26.4-0.1.0.jar` is `525,196` bytes and targets Fabric Loader `0.20.1` or newer with Fabric API `0.169.3+26.4`.
+- `neoforge/build/libs/anvil-neoforge-26.4-0.1.0.jar` is `523,140` bytes and targets NeoForge `26.4.0.25-beta` or newer.
 
 ## Supported platforms
 
@@ -90,4 +90,4 @@ Each run activates all six server-capable native modules simultaneously and exec
 | `NETWORK_CODEC` `256` packets and `1,071,168` payload bytes | Fabric `26.4` | `27.372 ms` | `11.754 ms` | `2.329x` |
 | `NETWORK_CODEC` `256` packets and `1,071,168` payload bytes | NeoForge `26.4.0.25-beta` | `24.266 ms` | `9.747 ms` | `2.489x` |
 
-Read the [Anvil architecture explanation](docs/architecture.md) for C-ABI v2 struct rules, memory ownership, `SectionPos` and IEEE 754 parity proofs, run ranges, and Java Flight Recorder limiter data.
+Read the [Anvil architecture explanation](docs/architecture.md) for C-ABI v2 struct rules, memory ownership, and `SectionPos` and IEEE 754 parity proofs. That guide also covers run ranges and Java Flight Recorder limiter data.

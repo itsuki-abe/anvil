@@ -5,7 +5,6 @@ import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
-import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.util.Objects;
 
@@ -163,14 +162,4 @@ public final class SpatialV2Native {
         }
     }
 
-    public static AnvilSpatialV2StatsSnapshot readStats(MemorySegment statsSeg) {
-        return new AnvilSpatialV2StatsSnapshot(
-            statsSeg.get(ValueLayout.JAVA_LONG, 0L),
-            statsSeg.get(ValueLayout.JAVA_LONG, 8L),
-            statsSeg.get(ValueLayout.JAVA_LONG, 16L),
-            statsSeg.get(ValueLayout.JAVA_LONG, 24L),
-            statsSeg.get(ValueLayout.JAVA_LONG, 32L),
-            statsSeg.get(ValueLayout.JAVA_LONG, 40L)
-        );
-    }
 }

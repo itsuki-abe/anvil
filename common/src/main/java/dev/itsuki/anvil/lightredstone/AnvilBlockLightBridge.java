@@ -210,6 +210,9 @@ public final class AnvilBlockLightBridge implements AutoCloseable {
     private final long[] poolSlotSectionKeys = new long[PROPS_POOL_SLOTS];
     private final LevelChunkSection[] poolSlotRefs = new LevelChunkSection[PROPS_POOL_SLOTS];
     private final int[] poolSlotEpochs = new int[PROPS_POOL_SLOTS];
+    private final long[] batchPinnedSlots = new long[PROPS_POOL_SLOTS >>> 6];
+    private int batchPinnedCount;
+    private int batchOverflowUsed;
     private int poolClockHand;
 
     private int faultMode = LightRedstoneLayouts.ANVIL_LIGHT_FAULT_NONE;
@@ -256,10 +259,6 @@ public final class AnvilBlockLightBridge implements AutoCloseable {
 
     public boolean isClosed() {
         return closed.get();
-    }
-
-    public Thread ownerThread() {
-        return ownerThread;
     }
 
     public void setFaultMode(int faultMode) {
@@ -347,7 +346,7 @@ public final class AnvilBlockLightBridge implements AutoCloseable {
         MemorySegment overflowSeg = this.batchBuffers.overflowPropsSeg;
         long[] secPositions = this.batchBuffers.stagedSectionPositions;
 
-        int overflowUsed = 0;
+        beginBatchSlotPinning();
         int secIdx = 0;
         LongIterator stagedIter = this.stagedSectionSet.iterator();
         while (stagedIter.hasNext()) {
@@ -382,11 +381,8 @@ public final class AnvilBlockLightBridge implements AutoCloseable {
                             epoch,
                             sectionCount <= PROPS_POOL_SLOTS,
                             overflowSeg,
-                            overflowUsed
+                            this.batchOverflowUsed
                         );
-                        if (sectionCount > PROPS_POOL_SLOTS) {
-                            overflowUsed++;
-                        }
                     }
                 }
             }
@@ -502,7 +498,34 @@ public final class AnvilBlockLightBridge implements AutoCloseable {
         return this.outWorkCountSeg.get(ValueLayout.JAVA_INT, 0L);
     }
 
-    private MemorySegment resolveOrStagePropsSegment(
+    void beginBatchSlotPinning() {
+        Arrays.fill(this.batchPinnedSlots, 0L);
+        this.batchPinnedCount = 0;
+        this.batchOverflowUsed = 0;
+    }
+
+    private boolean isSlotPinned(int slot) {
+        return (this.batchPinnedSlots[slot >>> 6] & (1L << (slot & 63))) != 0L;
+    }
+
+    private void pinSlot(int slot) {
+        int wordIdx = slot >>> 6;
+        long bit = 1L << (slot & 63);
+        if ((this.batchPinnedSlots[wordIdx] & bit) == 0L) {
+            this.batchPinnedSlots[wordIdx] |= bit;
+            this.batchPinnedCount++;
+        }
+    }
+
+    private MemorySegment stageOverflowProps(byte[] propsBytes, MemorySegment overflowSeg, int overflowSlot) {
+        int slotIdx = Math.max(overflowSlot, this.batchOverflowUsed);
+        this.batchOverflowUsed = slotIdx + 1;
+        long off = (long) slotIdx * LightRedstoneLayouts.OPACITY_EMISSION_BYTES;
+        MemorySegment.copy(propsBytes, 0, overflowSeg, ValueLayout.JAVA_BYTE, off, 4096);
+        return overflowSeg.asSlice(off, LightRedstoneLayouts.OPACITY_EMISSION_BYTES);
+    }
+
+    MemorySegment resolveOrStagePropsSegment(
         long secPos,
         LevelChunkSection lcs,
         byte[] propsBytes,
@@ -512,13 +535,12 @@ public final class AnvilBlockLightBridge implements AutoCloseable {
         int overflowSlot
     ) {
         if (!allowPool) {
-            long off = (long) overflowSlot * LightRedstoneLayouts.OPACITY_EMISSION_BYTES;
-            MemorySegment.copy(propsBytes, 0, overflowSeg, ValueLayout.JAVA_BYTE, off, 4096);
-            return overflowSeg.asSlice(off, LightRedstoneLayouts.OPACITY_EMISSION_BYTES);
+            return stageOverflowProps(propsBytes, overflowSeg, overflowSlot);
         }
 
         int slot = this.sectionToPoolSlot.get(secPos);
         if (slot >= 0) {
+            pinSlot(slot);
             long off = (long) slot * LightRedstoneLayouts.OPACITY_EMISSION_BYTES;
             if (this.poolSlotRefs[slot] != lcs || this.poolSlotEpochs[slot] != epoch) {
                 MemorySegment.copy(propsBytes, 0, this.propsPoolSeg, ValueLayout.JAVA_BYTE, off, 4096);
@@ -528,8 +550,23 @@ public final class AnvilBlockLightBridge implements AutoCloseable {
             return this.propsPoolSeg.asSlice(off, LightRedstoneLayouts.OPACITY_EMISSION_BYTES);
         }
 
-        int victim = this.poolClockHand;
-        this.poolClockHand = (victim + 1) & (PROPS_POOL_SLOTS - 1);
+        int victim = -1;
+        if (this.batchPinnedCount < PROPS_POOL_SLOTS) {
+            int hand = this.poolClockHand;
+            for (int scanned = 0; scanned < PROPS_POOL_SLOTS; scanned++) {
+                int cand = (hand + scanned) & (PROPS_POOL_SLOTS - 1);
+                if (!isSlotPinned(cand)) {
+                    victim = cand;
+                    this.poolClockHand = (cand + 1) & (PROPS_POOL_SLOTS - 1);
+                    break;
+                }
+            }
+        }
+        if (victim < 0) {
+            return stageOverflowProps(propsBytes, overflowSeg, overflowSlot);
+        }
+
+        pinSlot(victim);
         long prevKey = this.poolSlotSectionKeys[victim];
         if (prevKey != Long.MIN_VALUE || this.poolSlotRefs[victim] != null) {
             this.sectionToPoolSlot.remove(prevKey);

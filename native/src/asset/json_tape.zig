@@ -487,6 +487,7 @@ inline fn parseNumber(src: []const u8, start: usize) ?usize {
         while (pos < len and src[pos] >= '0' and src[pos] <= '9') : (pos += 1) {}
     }
 
+    if (pos - start > 63) return null;
     return pos;
 }
 

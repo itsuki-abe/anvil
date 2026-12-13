@@ -37,7 +37,7 @@ class ModuleRegistryTest {
         assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.EntityMixin"));
         assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.spatial.EntityCollisionMixin"));
         assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.worldgen.PerlinNoiseMixin"));
-        assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.lightredstone.BlockLightEngineMixin"));
+        assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.lightredstone.LightEngineMixin"));
         assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.network.CompressionEncoderMixin"));
         assertTrue(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.asset.StrictJsonParserMixin"));
 

@@ -1,7 +1,7 @@
 package dev.itsuki.anvil.spatial.v2;
 
-import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.lang.ref.Reference;
 
 public final class VoxelShapeCacheEntry {
     public static final int KIND_UNSUPPORTED = -1;
@@ -19,8 +19,6 @@ public final class VoxelShapeCacheEntry {
         0.0,
         MemorySegment.NULL,
         0L,
-        null,
-        0,
         0
     );
 
@@ -34,8 +32,6 @@ public final class VoxelShapeCacheEntry {
         0.0,
         MemorySegment.NULL,
         0L,
-        null,
-        0,
         0
     );
 
@@ -48,9 +44,6 @@ public final class VoxelShapeCacheEntry {
     private final double maxZ;
     private final MemorySegment soaViewSegment;
     private final long soaViewAddress;
-    @SuppressWarnings("unused")
-    private final Arena anchorArena;
-    private final int boxCount;
     private final int seamFlags;
 
     private VoxelShapeCacheEntry(
@@ -63,8 +56,6 @@ public final class VoxelShapeCacheEntry {
         double maxZ,
         MemorySegment soaViewSegment,
         long soaViewAddress,
-        Arena anchorArena,
-        int boxCount,
         int seamFlags
     ) {
         this.kind = kind;
@@ -76,8 +67,6 @@ public final class VoxelShapeCacheEntry {
         this.maxZ = maxZ;
         this.soaViewSegment = soaViewSegment;
         this.soaViewAddress = soaViewAddress;
-        this.anchorArena = anchorArena;
-        this.boxCount = boxCount;
         this.seamFlags = seamFlags;
     }
 
@@ -99,18 +88,11 @@ public final class VoxelShapeCacheEntry {
             maxZ,
             MemorySegment.NULL,
             0L,
-            null,
-            1,
             0
         );
     }
 
-    public static VoxelShapeCacheEntry multiSoa(
-        MemorySegment soaViewSegment,
-        Arena anchorArena,
-        int boxCount,
-        int seamFlags
-    ) {
+    public static VoxelShapeCacheEntry multiSoa(MemorySegment soaViewSegment, int seamFlags) {
         return new VoxelShapeCacheEntry(
             KIND_MULTI_SOA,
             0.0,
@@ -121,8 +103,6 @@ public final class VoxelShapeCacheEntry {
             0.0,
             soaViewSegment,
             soaViewSegment.address(),
-            anchorArena,
-            boxCount,
             seamFlags
         );
     }
@@ -155,19 +135,15 @@ public final class VoxelShapeCacheEntry {
         return maxZ;
     }
 
-    public MemorySegment soaViewSegment() {
-        return soaViewSegment;
-    }
-
     public long soaViewAddress() {
         return soaViewAddress;
     }
 
-    public int boxCount() {
-        return boxCount;
-    }
-
     public int seamFlags() {
         return seamFlags;
+    }
+
+    public void fenceSegment() {
+        Reference.reachabilityFence(this.soaViewSegment);
     }
 }

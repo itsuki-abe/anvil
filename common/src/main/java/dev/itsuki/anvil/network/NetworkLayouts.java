@@ -8,8 +8,6 @@ import java.lang.foreign.ValueLayout;
 
 public final class NetworkLayouts {
     public static final int ANVIL_NET_MAX_VARINT21_BYTES = 3;
-    public static final int ANVIL_NET_MAX_VARINT21_VALUE = 2097151;
-    public static final int ANVIL_NET_MAX_COMPRESSED_LEN = 2097152;
     public static final int ANVIL_NET_MAX_UNCOMPRESSED_LEN = 8388608;
 
     public static final int ANVIL_NET_FAULT_NONE = 0;
@@ -19,7 +17,6 @@ public final class NetworkLayouts {
     public static final int ANVIL_NET_FRAME_INCOMPLETE = 10;
     public static final int ANVIL_NET_ERR_VARINT_TOO_WIDE = 11;
     public static final int ANVIL_NET_ERR_ZERO_FRAME = 12;
-    public static final int ANVIL_NET_ERR_CORRUPT_STREAM = 13;
 
     public static final StructLayout NETWORK_STATS_LAYOUT = MemoryLayout.structLayout(
         ValueLayout.JAVA_LONG.withName("frames_decoded"),

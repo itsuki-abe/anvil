@@ -4,6 +4,8 @@ import dev.itsuki.anvil.nativebridge.AnvilLayouts;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.lang.ref.Reference;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.RandomAccess;
@@ -57,6 +59,9 @@ public final class SpatialV2Dispatcher {
         MemorySegment cmdsSeg;
         long cmdsAddr;
         int cmdCap;
+
+        private VoxelShapeCacheEntry[] retainedEntries = new VoxelShapeCacheEntry[INITIAL_CMD_CAP];
+        private int retainedCount;
 
         int singleCount;
         int cmdCount;
@@ -137,11 +142,27 @@ public final class SpatialV2Dispatcher {
         }
 
         void resetBatch() {
+            fenceAndReleaseRetainedEntries();
             this.singleCount = 0;
             this.cmdCount = 0;
             this.openCmdKind = -1;
             this.openCmdStart = 0;
             this.openCmdCount = 0;
+        }
+
+        void fenceAndReleaseRetainedEntries() {
+            int n = this.retainedCount;
+            if (n > 0) {
+                VoxelShapeCacheEntry[] entries = this.retainedEntries;
+                for (int i = 0; i < n; i++) {
+                    VoxelShapeCacheEntry entry = entries[i];
+                    if (entry != null) {
+                        entry.fenceSegment();
+                        entries[i] = null;
+                    }
+                }
+                this.retainedCount = 0;
+            }
         }
 
         public void appendEmptyShape() {
@@ -179,9 +200,15 @@ public final class SpatialV2Dispatcher {
             this.openCmdCount = 1;
         }
 
-        public void appendMultiSoaAddress(long multiSoaAddr, double ox, double oy, double oz, int flags) {
+        public void appendMultiSoa(VoxelShapeCacheEntry entry, double ox, double oy, double oz, int flags) {
+            int rIdx = this.retainedCount;
+            if (rIdx >= this.retainedEntries.length) {
+                this.retainedEntries = Arrays.copyOf(this.retainedEntries, this.retainedEntries.length * 2);
+            }
+            this.retainedEntries[rIdx] = entry;
+            this.retainedCount = rIdx + 1;
             flushOpenRun();
-            writeCmd(multiSoaAddr, ox, oy, oz, SpatialV2Layouts.ANVIL_SHAPE_CMD_MULTI_SOA, 0, 1, flags);
+            writeCmd(entry.soaViewAddress(), ox, oy, oz, SpatialV2Layouts.ANVIL_SHAPE_CMD_MULTI_SOA, 0, 1, flags);
         }
 
         void finishBatch(int activeFaultMode) {
@@ -252,10 +279,6 @@ public final class SpatialV2Dispatcher {
 
     public static void setFaultMode(int mode) {
         faultMode = mode;
-    }
-
-    public static int faultMode() {
-        return faultMode;
     }
 
     public static void setAccumulateStatsEnabled(boolean enabled) {
@@ -370,6 +393,9 @@ public final class SpatialV2Dispatcher {
             }
             return new Vec3(rx, ry, rz);
         } finally {
+            Reference.reachabilityFence(scratch);
+            Reference.reachabilityFence(shapes);
+            scratch.fenceAndReleaseRetainedEntries();
             scratch.busy = false;
         }
     }
@@ -451,6 +477,9 @@ public final class SpatialV2Dispatcher {
             scratch.axisResult = scratch.deltaOutSeg.get(ValueLayout.JAVA_DOUBLE, 0L);
             return true;
         } finally {
+            Reference.reachabilityFence(scratch);
+            Reference.reachabilityFence(shapes);
+            scratch.fenceAndReleaseRetainedEntries();
             scratch.busy = false;
         }
     }
@@ -501,7 +530,7 @@ public final class SpatialV2Dispatcher {
                 yield true;
             }
             case VoxelShapeCacheEntry.KIND_MULTI_SOA -> {
-                scratch.appendMultiSoaAddress(entry.soaViewAddress(), 0.0, 0.0, 0.0, entry.seamFlags());
+                scratch.appendMultiSoa(entry, 0.0, 0.0, 0.0, entry.seamFlags());
                 yield true;
             }
             default -> false;

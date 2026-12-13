@@ -9,11 +9,9 @@ import java.lang.foreign.ValueLayout;
 public final class SpatialV2Layouts {
     public static final int ANVIL_SIMD_SCALAR_OR_SSE2 = 0;
     public static final int ANVIL_SIMD_AVX2 = 1;
-    public static final int ANVIL_SIMD_NEON = 2;
 
     public static final int ANVIL_SIMD_OVERRIDE_AUTO = 0;
     public static final int ANVIL_SIMD_OVERRIDE_FORCE_BASELINE = 1;
-    public static final int ANVIL_SIMD_OVERRIDE_FORCE_AVX2 = 2;
 
     public static final int ANVIL_SPATIAL_V2_FAULT_NONE = 0;
     public static final int ANVIL_SPATIAL_V2_FAULT_IGNORE_EPSILON = 1;

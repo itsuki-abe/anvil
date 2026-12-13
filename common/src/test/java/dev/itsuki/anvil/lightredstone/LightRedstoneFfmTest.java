@@ -210,6 +210,102 @@ class LightRedstoneFfmTest {
         }
     }
 
+
+    @Test
+    void inBatchClockEvictionNeverAliasesAlreadyStagedSectionProps(@TempDir Path tempDir) throws Exception {
+        NativeLoadResult loaded = NativeLoader.load(tempDir, LightRedstoneFfmTest.class.getClassLoader());
+        assertTrue(loaded.available(), loaded::reason);
+
+        AnvilNative coreNative = AnvilNative.bind(loaded.lookup());
+        LightRedstoneNative lightNative = LightRedstoneNative.bind(loaded.lookup());
+        MemorySegment engine = coreNative.createEngine(0L);
+
+        try (AnvilBlockLightBridge bridge = new AnvilBlockLightBridge(
+            lightNative,
+            engine,
+            Thread.currentThread()
+        )) {
+            byte[] propsA = new byte[4096];
+            java.util.Arrays.fill(propsA, (byte) 0x0F);
+            int torchIdx = (8 << 8) | (8 << 4);
+            propsA[torchIdx] = (byte) 0xF1;
+
+            byte[] propsB = new byte[4096];
+            java.util.Arrays.fill(propsB, (byte) 0x01);
+
+            LongOpenHashSet staged = new LongOpenHashSet(256);
+            long seedSec = SectionPos.asLong(0, 4, 0);
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dy = -1; dy <= 1; dy++) {
+                    for (int dz = -1; dz <= 1; dz++) {
+                        staged.add(SectionPos.offset(seedSec, dx, dy, dz));
+                    }
+                }
+            }
+            long[] iterOrder = staged.toLongArray();
+            long secPosA = iterOrder[0];
+            long secPosB = iterOrder[1];
+
+            bridge.beginBatchSlotPinning();
+            bridge.resolveOrStagePropsSegment(secPosA, null, propsA, 1, true, MemorySegment.NULL, 0);
+            for (int i = 1; i < 512; i++) {
+                bridge.resolveOrStagePropsSegment(SectionPos.asLong(100 + i, 4, 0), null, propsB, 1, true, MemorySegment.NULL, 0);
+            }
+
+            bridge.beginBatchSlotPinning();
+            MemorySegment segA = bridge.resolveOrStagePropsSegment(secPosA, null, propsA, 1, true, MemorySegment.NULL, 0);
+            MemorySegment segB = bridge.resolveOrStagePropsSegment(secPosB, null, propsB, 1, true, MemorySegment.NULL, 0);
+
+            try (Arena a = Arena.ofConfined()) {
+                MemorySegment views = a.allocate(2L * LightRedstoneLayouts.SECTION_VIEW_BYTES, 8L);
+                MemorySegment layerA = a.allocate(2048L, 8L);
+                MemorySegment layerB = a.allocate(2048L, 8L);
+                layerA.fill((byte) 0);
+                layerB.fill((byte) 0);
+
+                writeView(views, 0, secPosA, layerA, segA, 1);
+                writeView(views, 1, secPosB, layerB, segB, 1);
+
+                long torchBlockPos = BlockPos.asLong(
+                    SectionPos.sectionToBlockCoord(SectionPos.x(secPosA)),
+                    SectionPos.sectionToBlockCoord(SectionPos.y(secPosA)) + 8,
+                    SectionPos.sectionToBlockCoord(SectionPos.z(secPosA)) + 8
+                );
+                MemorySegment checks = a.allocate(ValueLayout.JAVA_LONG);
+                checks.set(ValueLayout.JAVA_LONG, 0L, torchBlockPos);
+
+                MemorySegment cfg = a.allocate(LightRedstoneLayouts.BATCH_CONFIG_LAYOUT);
+                writeCfg(cfg, 2, 1, LightRedstoneLayouts.ANVIL_LIGHT_FAULT_NONE);
+
+                MemorySegment outWork = a.allocate(ValueLayout.JAVA_INT);
+                MemorySegment ctx = lightNative.createContext(engine, 128);
+                try {
+                    int rc = lightNative.propagateBlockBatchRaw(ctx, cfg, views, checks, outWork, MemorySegment.NULL);
+                    assertEquals(0, rc);
+                } finally {
+                    lightNative.destroyContext(ctx);
+                }
+
+                assertNotEquals(segA.address(), segB.address());
+                assertEquals(15, toDataLayer(layerA).get(0, 8, 8));
+                assertEquals(0, toDataLayer(layerA).get(1, 8, 8));
+
+                MemorySegment overflow = a.allocate(2L * LightRedstoneLayouts.OPACITY_EMISSION_BYTES, 8L);
+                bridge.beginBatchSlotPinning();
+                MemorySegment pinned0 = bridge.resolveOrStagePropsSegment(secPosA, null, propsA, 1, true, overflow, 0);
+                bridge.resolveOrStagePropsSegment(secPosB, null, propsB, 1, true, overflow, 0);
+                for (int i = 2; i < 512; i++) {
+                    bridge.resolveOrStagePropsSegment(SectionPos.asLong(100 + i, 4, 0), null, propsB, 1, true, overflow, 0);
+                }
+                MemorySegment spilled = bridge.resolveOrStagePropsSegment(SectionPos.asLong(999, 4, 0), null, propsB, 1, true, overflow, 0);
+                assertEquals(overflow.address(), spilled.address());
+                assertEquals((byte) 0xF1, pinned0.get(ValueLayout.JAVA_BYTE, torchIdx));
+            }
+        } finally {
+            coreNative.destroyEngine(engine);
+        }
+    }
+
     private static void setProp(MemorySegment props, int lx, int ly, int lz, int opacity, int emission) {
         int idx = (ly << 8) | (lz << 4) | lx;
         props.set(ValueLayout.JAVA_BYTE, idx, (byte) ((emission << 4) | opacity));

@@ -36,60 +36,42 @@ public final class AnvilAssetParser {
         ThreadLocal.withInitial(() -> new ThreadScratch(REGISTERED_STATS));
 
     private static final class ThreadStats {
-        private static final VarHandle VH_DOCS;
-        private static final VarHandle VH_BYTES;
-        private static final VarHandle VH_TOKENS;
-        private static final VarHandle VH_UNESC;
+        private static final int IDX_DOCS = 0;
+        private static final int IDX_BYTES = 1;
+        private static final int IDX_TOKENS = 2;
+        private static final int IDX_UNESC = 3;
+        private static final VarHandle VH_LONGS = MethodHandles.arrayElementVarHandle(long[].class);
 
-        static {
-            try {
-                MethodHandles.Lookup l = MethodHandles.lookup();
-                VH_DOCS = l.findVarHandle(ThreadStats.class, "documentsParsed", long.class);
-                VH_BYTES = l.findVarHandle(ThreadStats.class, "bytesScanned", long.class);
-                VH_TOKENS = l.findVarHandle(ThreadStats.class, "tokensEmitted", long.class);
-                VH_UNESC = l.findVarHandle(ThreadStats.class, "stringsUnescaped", long.class);
-            } catch (ReflectiveOperationException e) {
-                throw new ExceptionInInitializerError(e);
-            }
-        }
-
-        @SuppressWarnings("unused")
-        private long documentsParsed;
-        @SuppressWarnings("unused")
-        private long bytesScanned;
-        @SuppressWarnings("unused")
-        private long tokensEmitted;
-        @SuppressWarnings("unused")
-        private long stringsUnescaped;
+        private final long[] counters = new long[4];
 
         void recordLocal(long docs, long bytes, long tokens, long unesc) {
-            VH_DOCS.setOpaque(this, (long) VH_DOCS.getOpaque(this) + docs);
-            VH_BYTES.setOpaque(this, (long) VH_BYTES.getOpaque(this) + bytes);
-            VH_TOKENS.setOpaque(this, (long) VH_TOKENS.getOpaque(this) + tokens);
-            VH_UNESC.setOpaque(this, (long) VH_UNESC.getOpaque(this) + unesc);
+            VH_LONGS.setOpaque(counters, IDX_DOCS, (long) VH_LONGS.getOpaque(counters, IDX_DOCS) + docs);
+            VH_LONGS.setOpaque(counters, IDX_BYTES, (long) VH_LONGS.getOpaque(counters, IDX_BYTES) + bytes);
+            VH_LONGS.setOpaque(counters, IDX_TOKENS, (long) VH_LONGS.getOpaque(counters, IDX_TOKENS) + tokens);
+            VH_LONGS.setOpaque(counters, IDX_UNESC, (long) VH_LONGS.getOpaque(counters, IDX_UNESC) + unesc);
         }
 
         long docs() {
-            return (long) VH_DOCS.getAcquire(this);
+            return (long) VH_LONGS.getAcquire(counters, IDX_DOCS);
         }
 
         long bytes() {
-            return (long) VH_BYTES.getAcquire(this);
+            return (long) VH_LONGS.getAcquire(counters, IDX_BYTES);
         }
 
         long tokens() {
-            return (long) VH_TOKENS.getAcquire(this);
+            return (long) VH_LONGS.getAcquire(counters, IDX_TOKENS);
         }
 
         long unesc() {
-            return (long) VH_UNESC.getAcquire(this);
+            return (long) VH_LONGS.getAcquire(counters, IDX_UNESC);
         }
 
         void reset() {
-            VH_DOCS.setRelease(this, 0L);
-            VH_BYTES.setRelease(this, 0L);
-            VH_TOKENS.setRelease(this, 0L);
-            VH_UNESC.setRelease(this, 0L);
+            VH_LONGS.setRelease(counters, IDX_DOCS, 0L);
+            VH_LONGS.setRelease(counters, IDX_BYTES, 0L);
+            VH_LONGS.setRelease(counters, IDX_TOKENS, 0L);
+            VH_LONGS.setRelease(counters, IDX_UNESC, 0L);
         }
     }
 
@@ -214,10 +196,6 @@ public final class AnvilAssetParser {
             throw new IllegalArgumentException("Invalid asset fault mode: " + mode);
         }
         faultMode = mode;
-    }
-
-    public static int faultMode() {
-        return faultMode;
     }
 
     public static AnvilAssetStatsSnapshot snapshotStats() {

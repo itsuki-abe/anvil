@@ -1,6 +1,8 @@
 package dev.itsuki.anvil.mixin.lightredstone;
 
 import dev.itsuki.anvil.lightredstone.AnvilTrackedLightSection;
+import dev.itsuki.anvil.module.AnvilModuleId;
+import dev.itsuki.anvil.module.ModuleRegistry;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -47,6 +49,14 @@ public abstract class LevelChunkSectionMixin implements AnvilTrackedLightSection
         boolean checked,
         CallbackInfoReturnable<BlockState> cir
     ) {
+        if (!ModuleRegistry.global().isModuleNativeActive(AnvilModuleId.LIGHTING_REDSTONE)) {
+            if (this.anvil$lightProps != null || this.anvil$partialState != 0) {
+                this.anvil$lightProps = null;
+                this.anvil$partialState = 0;
+                this.anvil$lightMutationEpoch++;
+            }
+            return;
+        }
         this.anvil$lightMutationEpoch++;
         if (AnvilTrackedLightSection.isPartialLightOccluder(state)) {
             this.anvil$partialState = 2;
