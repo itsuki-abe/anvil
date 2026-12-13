@@ -1,0 +1,17 @@
+modLoader = "javafml"
+loaderVersion = "[4,)"
+license = "MIT"
+
+[[mods]]
+modId = "anvil_gametest"
+version = "0.1.0"
+displayName = "Anvil GameTests"
+authors = "Itsuki Abe"
+description = '''Headless parity and benchmark harness for Anvil.'''
+
+[[dependencies.anvil_gametest]]
+modId = "anvil"
+type = "required"
+versionRange = "[0.1.0,)"
+ordering = "AFTER"
+side = "BOTH"

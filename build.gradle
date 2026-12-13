@@ -1,0 +1,65 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version '1.20.2' apply false
+    id 'net.neoforged.moddev' version '2.0.150' apply false
+}
+
+def zigNativesOutDir = layout.projectDirectory.dir('native/zig-out')
+
+tasks.register('buildZigNatives', Exec) {
+    workingDir = file('native')
+    commandLine('zig', 'build', 'cross', '-Doptimize=ReleaseFast')
+    inputs.dir(file('native/src'))
+    inputs.dir(file('native/include'))
+    inputs.file(file('native/build.zig'))
+    inputs.file(file('native/build.zig.zon'))
+    outputs.dir(zigNativesOutDir.dir('natives'))
+}
+
+subprojects {
+    apply plugin: 'java-library'
+
+    group = rootProject.group
+    version = rootProject.version
+
+    base {
+        archivesName = "${mod_id}-${project.name}-${minecraft_version}"
+    }
+
+    repositories {
+        mavenCentral()
+        maven {
+            name = 'NeoForged'
+            url = uri('https://maven.neoforged.net/releases')
+        }
+        maven {
+            name = 'Fabric'
+            url = uri('https://maven.fabricmc.net')
+        }
+    }
+
+    java {
+        toolchain.languageVersion = JavaLanguageVersion.of(Integer.parseInt(java_version))
+    }
+
+    tasks.withType(JavaCompile).configureEach {
+        options.encoding = 'UTF-8'
+        options.release = Integer.parseInt(java_version)
+    }
+
+    tasks.withType(Jar).configureEach {
+        from(rootProject.file('LICENSE')) {
+            rename { "${it}_${mod_id}" }
+        }
+    }
+
+    tasks.withType(Test).configureEach {
+        useJUnitPlatform()
+        jvmArgs('--enable-native-access=ALL-UNNAMED')
+    }
+
+    tasks.matching { it.name == 'downloadAssets' }.configureEach { task ->
+        if (task.hasProperty('javaExecutable')) {
+            task.javaExecutable = javaToolchains.launcherFor(java.toolchain).map { it.executablePath.asFile.absolutePath }
+        }
+    }
+}

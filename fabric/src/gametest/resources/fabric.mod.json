@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "anvil-gametest",
+  "version": "0.1.0",
+  "name": "Anvil GameTests",
+  "environment": "*",
+  "entrypoints": {
+    "fabric-gametest": [
+      "dev.itsuki.anvil.fabric.gametest.AnvilFabricGameTests"
+    ]
+  },
+  "depends": {
+    "anvil": "*",
+    "fabric-gametest-api-v1": "*"
+  }
+}

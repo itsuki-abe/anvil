@@ -1,0 +1,28 @@
+{
+  "entity_count": 1024,
+  "queries_per_pass": 1024,
+  "measured_pairs": 7,
+  "error_count": 0,
+  "checksum_matched": true,
+  "fallback_java_ms": { "median": 5.330, "min": 4.838, "max": 5.594 },
+  "active_native_ms": { "median": 3.049, "min": 2.268, "max": 3.763 },
+  "speedup_ratio": 1.748,
+  "server_tick_ms": {
+    "fallback_java_median": 19.544,
+    "fallback_java_min": 18.699,
+    "fallback_java_max": 21.208,
+    "active_native_median": 14.204,
+    "active_native_min": 13.635,
+    "active_native_max": 17.835,
+    "time_saved_pct": 27.3,
+    "queries_per_tick": 2071
+  },
+  "work_counters": {
+    "queries_executed": 1024,
+    "dirty_slots_flushed": 64,
+    "sections_visited": 4263,
+    "simd_vectors_evaluated": 87468,
+    "entities_tested": 354551,
+    "intersections_emitted": 48584
+  }
+}
