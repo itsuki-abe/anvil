@@ -203,10 +203,6 @@ public final class AnvilWorldBridge implements AutoCloseable {
         );
     }
 
-    public Thread ownerThread() {
-        return ownerThread;
-    }
-
     public boolean isClosed() {
         return closed.get();
     }
