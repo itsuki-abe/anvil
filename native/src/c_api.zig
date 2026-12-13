@@ -4,6 +4,14 @@ const abi = @import("abi");
 const anvil = @import("anvil");
 const bp = anvil.broadphase;
 
+comptime {
+    _ = anvil.worldgen_exports;
+    _ = anvil.lightredstone_exports;
+    _ = anvil.asset_exports;
+    _ = anvil.network_exports;
+    _ = anvil.spatial_phase1b_exports;
+}
+
 fn baseAllocator() std.mem.Allocator {
     return if (builtin.is_test) std.testing.allocator else std.heap.smp_allocator;
 }

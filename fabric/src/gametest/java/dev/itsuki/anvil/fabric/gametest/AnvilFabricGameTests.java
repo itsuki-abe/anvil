@@ -2,12 +2,22 @@ package dev.itsuki.anvil.fabric.gametest;
 
 import dev.itsuki.anvil.harness.AnvilBenchRunner;
 import dev.itsuki.anvil.harness.ParityOracle;
+import dev.itsuki.anvil.harness.asset.AssetHarnessSuite;
+import dev.itsuki.anvil.harness.lightredstone.LightRedstoneHarnessSuite;
+import dev.itsuki.anvil.harness.network.NetworkHarnessSuite;
+import dev.itsuki.anvil.harness.spatialv2.SpatialV2HarnessSuite;
+import dev.itsuki.anvil.harness.worldgen.WorldgenHarnessSuite;
 import java.nio.file.Path;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.server.level.ServerLevel;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public final class AnvilFabricGameTests {
+    private static final Logger LOGGER = LoggerFactory.getLogger("AnvilFabricGameTests");
+
     @GameTest(maxTicks = 400)
     public void verifyLiveShadowAndReplayParity(GameTestHelper helper) {
         BlockPos anchor = helper.absolutePos(new BlockPos(8, 4, 8));
@@ -35,6 +45,28 @@ public final class AnvilFabricGameTests {
         );
         if (report.errorCount() != 0 || !report.checksumMatched() || report.nativeWorkStats().queriesExecuted() <= 0L) {
             throw helper.assertionException("AnvilBenchRunner failed verification: " + report);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(maxTicks = 1600)
+    public void anvilPhase1ModulesParityAndBench(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        try {
+            WorldgenHarnessSuite.runParityAndFaultSuite(level);
+            LightRedstoneHarnessSuite.runParityAndFaultSuite(level);
+            AssetHarnessSuite.runParityAndFaultSuite(level);
+            NetworkHarnessSuite.runParityAndFaultSuite(level);
+            SpatialV2HarnessSuite.runParityAndFaultSuite(level);
+
+            WorldgenHarnessSuite.runBenchmarkSuite(level, "fabric");
+            LightRedstoneHarnessSuite.runBenchmarkSuite(level, "fabric");
+            AssetHarnessSuite.runBenchmarkSuite(level, "fabric");
+            NetworkHarnessSuite.runBenchmarkSuite(level, "fabric");
+            SpatialV2HarnessSuite.runBenchmarkSuite(level, "fabric");
+        } catch (Throwable t) {
+            LOGGER.error("Phase 1 slice harness failed on Fabric", t);
+            throw helper.assertionException("Phase 1 slice harness failed: " + t);
         }
         helper.succeed();
     }

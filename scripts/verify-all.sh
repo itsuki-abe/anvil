@@ -74,13 +74,15 @@ zig cc scripts/verify-c-abi.c \
 "${TMP_BIN}"
 
 echo "[4/5] Running Gradle JUnit 6 FFM tests, headless Fabric + NeoForge 26.4 GameTestServers, and JAR builds..."
-rm -rf fabric/runs/gametest/anvil-bench-fabric.json fabric/runs/gametest/world neoforge/runs/gametest/anvil-bench-neoforge.json neoforge/runs/gametest/world
+rm -rf fabric/runs/gametest/anvil-bench-*.json fabric/runs/gametest/world neoforge/runs/gametest/anvil-bench-*.json neoforge/runs/gametest/world
 ./gradlew :common:test --rerun :fabric:runGameTest :neoforge:runGameTestServer :fabric:build :neoforge:build
 
 echo "[5/5] Verifying benchmark JSON reports, JAR class hygiene, and 6-target native SHA-256 digests..."
 python3 - << 'PY'
 import hashlib
 import json
+import os
+import shutil
 import subprocess
 import zipfile
 from pathlib import Path
@@ -99,32 +101,80 @@ for rel in expected_natives:
     src = Path("native/zig-out") / rel
     native_digests[rel] = hashlib.sha256(src.read_bytes()).hexdigest()
 
-import shutil
+def validate_base_report(path: Path) -> dict:
+    if not path.is_file():
+        raise AssertionError(f"missing benchmark report: {path}")
+    report = json.loads(path.read_text())
+    if report.get("error_count") != 0:
+        raise AssertionError(f"{path}: non-zero error_count: {report}")
+    if report.get("checksum_matched") is not True:
+        raise AssertionError(f"{path}: checksum_matched is not true: {report}")
+    if report.get("measured_pairs", 0) < 7:
+        raise AssertionError(f"{path}: measured_pairs < 7: {report}")
+    if report.get("work_counters", {}).get("queries_executed", 0) <= 0:
+        raise AssertionError(f"{path}: zero queries_executed: {report}")
+    if report.get("server_tick_ms", {}).get("queries_per_tick", 0) <= 0:
+        raise AssertionError(f"{path}: zero server_tick queries_per_tick: {report}")
+    return report
+
+def validate_slice_report(path: Path) -> dict:
+    if not path.is_file():
+        raise AssertionError(f"missing slice benchmark report: {path}")
+    report = json.loads(path.read_text())
+    if report.get("error_count") != 0:
+        raise AssertionError(f"{path}: non-zero error_count: {report}")
+    if report.get("checksum_matched") is not True:
+        raise AssertionError(f"{path}: checksum_matched is not true: {report}")
+    if report.get("measured_pairs", 0) < 7:
+        raise AssertionError(f"{path}: measured_pairs < 7: {report}")
+    work_counters = report.get("work_counters")
+    if isinstance(work_counters, dict):
+        if not any(isinstance(v, (int, float)) and v > 0 for v in work_counters.values()):
+            raise AssertionError(f"{path}: expected at least one non-zero counter in work_counters: {report}")
+    return report
+
 Path("bench/results").mkdir(parents=True, exist_ok=True)
+update_base = os.environ.get("ANVIL_UPDATE_BASE_BENCH") == "1"
+update_slice = os.environ.get("ANVIL_UPDATE_SLICE_BENCH") == "1"
+
 for bench_path, tracked_dest in [
     (Path("fabric/runs/gametest/anvil-bench-fabric.json"), Path("bench/results/fabric-26.4.json")),
     (Path("neoforge/runs/gametest/anvil-bench-neoforge.json"), Path("bench/results/neoforge-26.4.json")),
 ]:
-    if not bench_path.is_file():
-        raise AssertionError(f"missing fresh benchmark report: {bench_path}")
-    report = json.loads(bench_path.read_text())
-    if report.get("error_count") != 0:
-        raise AssertionError(f"{bench_path}: non-zero error_count: {report}")
-    if report.get("checksum_matched") is not True:
-        raise AssertionError(f"{bench_path}: checksum_matched is not true: {report}")
-    if report.get("measured_pairs", 0) < 7:
-        raise AssertionError(f"{bench_path}: measured_pairs < 7: {report}")
-    if report.get("work_counters", {}).get("queries_executed", 0) <= 0:
-        raise AssertionError(f"{bench_path}: zero queries_executed: {report}")
-    if report.get("server_tick_ms", {}).get("queries_per_tick", 0) <= 0:
-        raise AssertionError(f"{bench_path}: zero server_tick queries_per_tick: {report}")
-    shutil.copyfile(bench_path, tracked_dest)
+    report = validate_base_report(bench_path)
+    if update_base:
+        shutil.copyfile(bench_path, tracked_dest)
+    else:
+        validate_base_report(tracked_dest)
+    mode_tag = "updated" if update_base else "preserved-tracked"
     print(
-        f"  OK {tracked_dest}: query_speedup={report['speedup_ratio']}x "
+        f"  OK {bench_path} ({mode_tag} {tracked_dest}): query_speedup={report['speedup_ratio']}x "
         f"(Java {report['fallback_java_ms']['median']} ms -> Zig {report['active_native_ms']['median']} ms), "
         f"server_tick={report['server_tick_ms']['fallback_java_median']} ms -> "
         f"{report['server_tick_ms']['active_native_median']} ms"
     )
+
+slices = ("worldgen", "lightredstone", "asset", "network", "spatialv2")
+loaders = ("fabric", "neoforge")
+for slice_name in slices:
+    for loader in loaders:
+        run_slice = Path(f"{loader}/runs/gametest/anvil-bench-{slice_name}-{loader}.json")
+        tracked_slice = Path(f"bench/results/{slice_name}-{loader}-26.4.json")
+        if run_slice.is_file():
+            s_report = validate_slice_report(run_slice)
+            if update_slice:
+                shutil.copyfile(run_slice, tracked_slice)
+            slice_tag = "copied-to-tracked" if update_slice else "verified-fresh"
+            print(
+                f"  OK {run_slice} ({slice_tag}): "
+                f"pairs={s_report.get('measured_pairs')} speedup={s_report.get('speedup_ratio', 'n/a')}"
+            )
+        if tracked_slice.is_file():
+            validate_slice_report(tracked_slice)
+            if not run_slice.is_file():
+                raise AssertionError(
+                    f"tracked slice report {tracked_slice} exists without fresh GameTest output {run_slice}"
+                )
 
 for loader, pattern in [
     ("fabric", "fabric/build/libs/anvil-fabric-*.jar"),
@@ -152,4 +202,4 @@ for loader, pattern in [
     print(f"  OK {jar_path} ({jar_path.stat().st_size} bytes): 0 harness/gametest classes, all 6 natives verified by SHA-256")
 PY
 
-echo "ALL ANVIL PHASE 0 VERIFICATION GATES PASSED."
+echo "ALL ANVIL VERIFICATION GATES PASSED."

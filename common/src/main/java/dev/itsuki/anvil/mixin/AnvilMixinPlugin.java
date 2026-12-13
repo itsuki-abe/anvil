@@ -29,7 +29,10 @@ public final class AnvilMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public List<String> getMixins() {
-        return null;
+        return ModuleRegistry.global().discoverDynamicMixins(
+            AnvilMixinPlugin.class.getClassLoader(),
+            AnvilMixinPlugin.class
+        );
     }
 
     @Override

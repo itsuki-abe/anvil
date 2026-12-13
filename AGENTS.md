@@ -17,7 +17,7 @@ Run every build and test command inside `nix develop` so Zig `0.16.0` and OpenJD
 
 ## Invariants
 
-- Keep `native/src/` pure Zig `0.16.0` with `link_libc = false`, zero mutable globals, zero filesystem calls, and zero `std.Io` imports.
+- Keep `native/src/` pure Zig `0.16.0` with `link_libc = false`, zero mutable globals, zero filesystem or network syscalls, zero `DT_NEEDED`, and zero OS `std.Io` runtime usage (pure in-memory `std.Io.Reader.fixed` and `std.Io.Writer.fixed` slice views for `std.compress.flate` are permitted).
 - Use only fixed-width types `u32`, `i32`, `u64`, `i64`, and `f64` across `native/include/anvil.h`, `native/src/abi.zig`, and `AnvilLayouts.java`.
 - Never use `c_long` or `c_ulong`. Guard every struct change with Zig `comptime` checks, `scripts/verify-c-abi.c`, and `AnvilLayouts.verifyLayouts()`.
 - Allocate one `AnvilWorldBridge` and one `Arena.ofShared()` generation per `EntitySectionStorage<Entity>`.

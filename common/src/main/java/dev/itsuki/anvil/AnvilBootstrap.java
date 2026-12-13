@@ -7,6 +7,7 @@ import dev.itsuki.anvil.nativebridge.NativeLoadResult;
 import dev.itsuki.anvil.nativebridge.NativeLoader;
 import dev.itsuki.anvil.platform.PlatformBridge;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -15,8 +16,9 @@ public final class AnvilBootstrap {
 
     private static boolean initialized;
     private static PlatformBridge platform;
-    private static AnvilNative nativeBindings;
-    private static MemorySegment enginePtr = MemorySegment.NULL;
+    private static volatile SymbolLookup symbolLookup;
+    private static volatile AnvilNative nativeBindings;
+    private static volatile MemorySegment enginePtr = MemorySegment.NULL;
 
     private AnvilBootstrap() {}
 
@@ -39,19 +41,24 @@ public final class AnvilBootstrap {
 
         if (loadResult.available()) {
             try {
-                nativeBindings = AnvilNative.bind(loadResult.lookup());
-                enginePtr = nativeBindings.createEngine(0L);
+                AnvilNative bound = AnvilNative.bind(loadResult.lookup());
+                MemorySegment createdEngine = bound.createEngine(0L);
+                nativeBindings = bound;
+                enginePtr = createdEngine;
+                symbolLookup = loadResult.lookup();
                 active = true;
                 Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                     synchronized (AnvilBootstrap.class) {
                         if (!MemorySegment.NULL.equals(enginePtr) && nativeBindings != null) {
                             nativeBindings.destroyEngine(enginePtr);
                             enginePtr = MemorySegment.NULL;
+                            symbolLookup = null;
                         }
                     }
                 }, "anvil-engine-shutdown"));
             } catch (Throwable t) {
                 detail = "FFM bind failed: " + t.getMessage();
+                symbolLookup = null;
                 nativeBindings = null;
                 enginePtr = MemorySegment.NULL;
             }
@@ -69,6 +76,15 @@ public final class AnvilBootstrap {
         for (AnvilModuleDescriptor desc : ModuleRegistry.global().snapshot()) {
             LOGGER.info("  module {} -> {} ({})", desc.id().key(), desc.state(), desc.detail());
         }
+    }
+
+    public static SymbolLookup symbolLookup() {
+        return symbolLookup;
+    }
+
+    public static long engineHandle() {
+        MemorySegment ptr = enginePtr;
+        return ptr == null ? 0L : ptr.address();
     }
 
     public static synchronized AnvilNative nativeBindings() {

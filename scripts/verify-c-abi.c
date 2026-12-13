@@ -3,6 +3,11 @@
 #include <stdint.h>
 #include <stdio.h>
 #include "../native/include/anvil.h"
+#include "abi_checks/verify_worldgen.h"
+#include "abi_checks/verify_lightredstone.h"
+#include "abi_checks/verify_asset.h"
+#include "abi_checks/verify_network.h"
+#include "abi_checks/verify_spatial_v2.h"
 
 int main(void) {
     assert(sizeof(AnvilEngineConfig) == 16);
@@ -48,7 +53,13 @@ int main(void) {
     assert(offsetof(AnvilQueryStats, entities_tested) == 32);
     assert(offsetof(AnvilQueryStats, intersections_emitted) == 40);
 
+    assert(ANVIL_ABI_VERSION == 2u);
     assert(anvil_abi_version() == ANVIL_ABI_VERSION);
+    verify_worldgen_abi();
+    verify_lightredstone_abi();
+    verify_asset_abi();
+    verify_network_abi();
+    verify_spatial_v2_abi();
     assert(anvil_target_info() != 0);
 
     AnvilEngineConfig ecfg = { ANVIL_ABI_VERSION, 0, 0 };
