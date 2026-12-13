@@ -4,25 +4,25 @@
   "measured_pairs": 7,
   "error_count": 0,
   "checksum_matched": true,
-  "fallback_java_ms": { "median": 3.943, "min": 3.484, "max": 5.539 },
-  "active_native_ms": { "median": 2.996, "min": 2.053, "max": 3.468 },
-  "speedup_ratio": 1.316,
+  "fallback_java_ms": { "median": 4.197, "min": 4.011, "max": 4.853 },
+  "active_native_ms": { "median": 2.625, "min": 2.531, "max": 4.700 },
+  "speedup_ratio": 1.599,
   "server_tick_ms": {
-    "fallback_java_median": 16.792,
-    "fallback_java_min": 14.974,
-    "fallback_java_max": 27.268,
-    "active_native_median": 12.955,
-    "active_native_min": 10.675,
-    "active_native_max": 16.760,
-    "time_saved_pct": 22.8,
-    "queries_per_tick": 2066
+    "fallback_java_median": 12.799,
+    "fallback_java_min": 12.606,
+    "fallback_java_max": 14.767,
+    "active_native_median": 9.718,
+    "active_native_min": 9.132,
+    "active_native_max": 12.043,
+    "time_saved_pct": 24.1,
+    "queries_per_tick": 2069
   },
   "work_counters": {
     "queries_executed": 1024,
     "dirty_slots_flushed": 64,
-    "sections_visited": 4266,
-    "simd_vectors_evaluated": 86090,
-    "entities_tested": 351641,
-    "intersections_emitted": 48586
+    "sections_visited": 4324,
+    "simd_vectors_evaluated": 85700,
+    "entities_tested": 349750,
+    "intersections_emitted": 48592
   }
 }

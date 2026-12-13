@@ -1,0 +1,162 @@
+package dev.itsuki.anvil.mixin.lightredstone;
+
+import dev.itsuki.anvil.AnvilBootstrap;
+import dev.itsuki.anvil.lightredstone.AnvilBlockLightBridge;
+import dev.itsuki.anvil.lightredstone.AnvilBlockLightEngineAccess;
+import dev.itsuki.anvil.lightredstone.LightRedstoneNative;
+import dev.itsuki.anvil.module.AnvilModuleId;
+import dev.itsuki.anvil.module.ModuleRegistry;
+import it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import net.minecraft.world.level.chunk.LightChunk;
+import net.minecraft.world.level.chunk.LightChunkGetter;
+import net.minecraft.world.level.lighting.BlockLightEngine;
+import net.minecraft.world.level.lighting.DataLayerStorageMap;
+import net.minecraft.world.level.lighting.LayerLightSectionStorage;
+import net.minecraft.world.level.lighting.LightEngine;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+@Mixin(LightEngine.class)
+public abstract class LightEngineMixin<M extends DataLayerStorageMap<M>, S extends LayerLightSectionStorage<M>>
+    implements AnvilBlockLightEngineAccess {
+
+    @Shadow
+    @Final
+    protected S storage;
+
+    @Shadow
+    @Final
+    private LongOpenHashSet blockNodesToCheck;
+
+    @Shadow
+    @Final
+    private LongArrayFIFOQueue decreaseQueue;
+
+    @Shadow
+    @Final
+    private LongArrayFIFOQueue increaseQueue;
+
+    @Shadow
+    protected abstract LightChunk getChunk(int chunkX, int chunkZ);
+
+    @Shadow
+    private void clearChunkCache() {
+        throw new AssertionError();
+    }
+
+    @Unique
+    private boolean anvil$isBlockLightEngine;
+
+    @Unique
+    private Thread anvil$ownerThread;
+
+    @Unique
+    private volatile AnvilBlockLightBridge anvil$lightBridge;
+
+    @Inject(method = "<init>", at = @At("RETURN"))
+    private void anvil$onInit(LightChunkGetter chunkSource, S storage, CallbackInfo ci) {
+        if ((Object) this instanceof BlockLightEngine) {
+            this.anvil$isBlockLightEngine = true;
+            this.anvil$ownerThread = Thread.currentThread();
+        }
+    }
+
+    @Override
+    public synchronized AnvilBlockLightBridge anvilEnsureLightBridge() {
+        if (!this.anvil$isBlockLightEngine || Thread.currentThread() != this.anvil$ownerThread) {
+            return null;
+        }
+        AnvilBootstrap.initializeRuntime();
+        if (!ModuleRegistry.global().isModuleNativeActive(AnvilModuleId.LIGHTING_REDSTONE)) {
+            return null;
+        }
+        AnvilBlockLightBridge existing = this.anvil$lightBridge;
+        if (existing != null && !existing.isClosed()) {
+            return existing;
+        }
+        SymbolLookup lookup = AnvilBootstrap.symbolLookup();
+        long engineAddr = AnvilBootstrap.engineHandle();
+        if (lookup == null || engineAddr == 0L) {
+            return null;
+        }
+        LightRedstoneNative bindings = LightRedstoneNative.bind(lookup);
+        AnvilBlockLightBridge created = new AnvilBlockLightBridge(
+            bindings,
+            MemorySegment.ofAddress(engineAddr),
+            this.anvil$ownerThread
+        );
+        this.anvil$lightBridge = created;
+        return created;
+    }
+
+    @Override
+    public synchronized void anvilCloseLightBridge() {
+        AnvilBlockLightBridge existing = this.anvil$lightBridge;
+        if (existing != null) {
+            this.anvil$lightBridge = null;
+            existing.close();
+        }
+    }
+
+    @Inject(method = "runLightUpdates()I", at = @At("HEAD"), cancellable = true)
+    private void anvil$onRunLightUpdates(CallbackInfoReturnable<Integer> cir) {
+        if (!this.anvil$isBlockLightEngine
+            || Thread.currentThread() != this.anvil$ownerThread
+            || !ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.LIGHTING_REDSTONE)) {
+            return;
+        }
+        if (this.blockNodesToCheck.isEmpty() || !this.decreaseQueue.isEmpty() || !this.increaseQueue.isEmpty()) {
+            return;
+        }
+        AnvilBlockLightBridge bridge = this.anvil$lightBridge;
+        if (bridge == null || bridge.isClosed()) {
+            bridge = anvilEnsureLightBridge();
+            if (bridge == null) {
+                return;
+            }
+        }
+        int workDone = bridge.tryRunLightUpdates((BlockLightEngine) (Object) this);
+        if (workDone >= 0) {
+            cir.setReturnValue(workDone);
+        }
+    }
+
+    @Override
+    public LightChunk anvilGetChunkForLight(int chunkX, int chunkZ) {
+        return this.getChunk(chunkX, chunkZ);
+    }
+
+    @Override
+    public void anvilClearLightChunkCache() {
+        this.clearChunkCache();
+    }
+
+    @Override
+    public LayerLightSectionStorage<?> anvilGetLightStorage() {
+        return this.storage;
+    }
+
+    @Override
+    public LongOpenHashSet anvilGetBlockNodesToCheck() {
+        return this.blockNodesToCheck;
+    }
+
+    @Override
+    public LongArrayFIFOQueue anvilGetDecreaseQueue() {
+        return this.decreaseQueue;
+    }
+
+    @Override
+    public LongArrayFIFOQueue anvilGetIncreaseQueue() {
+        return this.increaseQueue;
+    }
+}

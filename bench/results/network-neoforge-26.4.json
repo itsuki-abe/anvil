@@ -1,0 +1,20 @@
+{
+  "slice": "network",
+  "loader": "neoforge",
+  "packets_per_pass": 256,
+  "payload_bytes_per_pass": 1071168,
+  "measured_pairs": 7,
+  "error_count": 0,
+  "checksum_matched": true,
+  "payload_checksum_hex": "0xa749d5aaf637d2ef",
+  "fallback_java_ms": { "median": 24.266, "min": 23.756, "max": 24.509 },
+  "active_native_ms": { "median": 9.747, "min": 9.651, "max": 10.048 },
+  "speedup_ratio": 2.489,
+  "work_counters": {
+    "frames_decoded": 256,
+    "frames_prepended": 256,
+    "packets_compressed": 128,
+    "packets_decompressed": 128,
+    "payload_bytes_processed": 2648754
+  }
+}

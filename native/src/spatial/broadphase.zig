@@ -1,7 +1,10 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Alignment = std.mem.Alignment;
 const abi = @import("abi");
+const avx2_kernels = @import("avx2_kernels");
+const cpu_features = @import("cpu_features.zig");
 
 pub const BroadphaseError = error{
     InvalidArg,
@@ -766,6 +769,7 @@ pub const World = struct {
         const q_max_z: Vec4 = @splat(query.max_z);
 
         const buckets_slice = self.buckets.items;
+        const use_avx2 = (builtin.cpu.arch == .x86_64) and (cpu_features.activeSimdLevel() == .avx2);
 
         while (key_idx < active.len) : (key_idx += 1) {
             const entry = active[key_idx];
@@ -783,7 +787,28 @@ pub const World = struct {
             const n: usize = bucket.len;
             var i: usize = 0;
 
-            while (i + 4 <= n) : (i += 4) {
+            if (use_avx2 and n >= 4) {
+                const avx_res = avx2_kernels.scanSectionBucketAvx2(
+                    bucket.min_x,
+                    bucket.min_y,
+                    bucket.min_z,
+                    bucket.max_x,
+                    bucket.max_y,
+                    bucket.max_z,
+                    bucket.slots,
+                    bucket.type_masks,
+                    n,
+                    query,
+                    required_type_mask,
+                    fault_mode == .inclusive_max_x,
+                    out_slots,
+                    count,
+                    stats,
+                );
+                if (avx_res.buffer_too_small) return error.BufferTooSmall;
+                i = avx_res.next_index;
+                count = avx_res.count;
+            } else while (i + 4 <= n) : (i += 4) {
                 stats.simd_vectors_evaluated += 1;
                 stats.entities_tested += 4;
 

@@ -1,0 +1,20 @@
+{
+  "slice": "worldgen",
+  "loader": "neoforge",
+  "chunk_volumes_per_pass": 32,
+  "octaves_per_volume": 6,
+  "cells_per_pass": 2359296,
+  "warmup_pairs": 12,
+  "measured_pairs": 7,
+  "error_count": 0,
+  "checksum_matched": true,
+  "fallback_java_ms": { "median": 36.411, "min": 35.534, "max": 37.381 },
+  "active_native_ms": { "median": 12.859, "min": 12.764, "max": 13.463 },
+  "speedup_ratio": 2.832,
+  "work_counters": {
+    "volumes_evaluated": 1344,
+    "columns_evaluated": 344064,
+    "simd_lanes_evaluated": 16515072,
+    "cells_accumulated": 16515072
+  }
+}
