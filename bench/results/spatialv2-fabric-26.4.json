@@ -5,18 +5,18 @@
   "measured_pairs": 7,
   "error_count": 0,
   "checksum_matched": true,
-  "fallback_java_ms": { "median": 6.746, "min": 6.312, "max": 7.454 },
-  "active_native_ms": { "median": 2.129, "min": 1.598, "max": 2.753 },
-  "speedup_ratio": 3.169,
+  "fallback_java_ms": { "median": 8.109, "min": 6.576, "max": 9.422 },
+  "active_native_ms": { "median": 2.575, "min": 1.897, "max": 3.505 },
+  "speedup_ratio": 3.150,
   "end_to_end_collide_bounding_box_ms": {
     "sweeps_per_pass": 512,
-    "fallback_java_median": 5.499,
-    "fallback_java_min": 5.302,
-    "fallback_java_max": 5.567,
-    "active_native_median": 4.466,
-    "active_native_min": 4.300,
-    "active_native_max": 6.255,
-    "speedup_ratio": 1.231
+    "fallback_java_median": 5.368,
+    "fallback_java_min": 5.271,
+    "fallback_java_max": 8.881,
+    "active_native_median": 4.488,
+    "active_native_min": 4.314,
+    "active_native_max": 7.257,
+    "speedup_ratio": 1.196
   },
   "work_counters": {
     "movements_evaluated": 2048,

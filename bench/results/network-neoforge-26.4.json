@@ -7,9 +7,9 @@
   "error_count": 0,
   "checksum_matched": true,
   "payload_checksum_hex": "0xa749d5aaf637d2ef",
-  "fallback_java_ms": { "median": 30.325, "min": 25.146, "max": 36.149 },
-  "active_native_ms": { "median": 12.580, "min": 9.718, "max": 13.200 },
-  "speedup_ratio": 2.410,
+  "fallback_java_ms": { "median": 24.266, "min": 23.756, "max": 24.509 },
+  "active_native_ms": { "median": 9.747, "min": 9.651, "max": 10.048 },
+  "speedup_ratio": 2.489,
   "work_counters": {
     "frames_decoded": 256,
     "frames_prepended": 256,

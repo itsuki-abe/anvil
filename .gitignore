@@ -19,3 +19,4 @@ common/src/main/resources/natives/
 *.iml
 .DS_Store
 **/runs/
+**/logs/
