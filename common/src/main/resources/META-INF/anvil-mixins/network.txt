@@ -1,0 +1,4 @@
+network.CompressionEncoderMixin
+network.CompressionDecoderMixin
+network.Varint21FrameDecoderMixin
+network.Varint21LengthFieldPrependerMixin
