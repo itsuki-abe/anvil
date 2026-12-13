@@ -1,30 +1,79 @@
 package dev.itsuki.anvil.module;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.EnumMap;
+import java.util.Enumeration;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
 public final class ModuleRegistry {
-    private static final ModuleRegistry GLOBAL = new ModuleRegistry();
+    public static final String MIXIN_PACKAGE_PREFIX = "dev.itsuki.anvil.mixin.";
+    private static final String MIXIN_RESOURCE_DIR = "dev/itsuki/anvil/mixin/";
+    private static final String MANIFEST_RESOURCE_DIR = "META-INF/anvil-mixins/";
 
-    private static final Map<String, AnvilModuleId> MIXIN_OWNER_MAP = Map.of(
-        "EntityMixin", AnvilModuleId.ENTITY_SPATIAL,
-        "EntitySectionMixin", AnvilModuleId.ENTITY_SPATIAL,
-        "EntitySectionStorageMixin", AnvilModuleId.ENTITY_SPATIAL,
-        "LevelMixin", AnvilModuleId.ENTITY_SPATIAL,
-        "LevelEntityGetterAdapterMixin", AnvilModuleId.ENTITY_SPATIAL,
-        "PersistentEntitySectionManagerMixin", AnvilModuleId.ENTITY_SPATIAL
+    private static final List<String> SLICE_MANIFESTS = List.of(
+        "worldgen",
+        "lightredstone",
+        "asset",
+        "network",
+        "spatialv2",
+        "spatial"
     );
+
+    private static final List<String> CANDIDATE_MIXINS = List.of(
+        "worldgen.GradientNoiseAccessor",
+        "worldgen.PerlinNoiseMixin",
+        "worldgen.DensityBufferAccessor",
+        "worldgen.NormalNoiseMixin",
+        "worldgen.BlendedNoiseMixin",
+        "worldgen.NoiseChunkMixin",
+        "lightredstone.LightEngineAccessor",
+        "lightredstone.LayerLightSectionStorageAccessor",
+        "lightredstone.DataLayerStorageMapAccessor",
+        "lightredstone.BlockLightSectionStorageAccessor",
+        "lightredstone.BlockLightEngineMixin",
+        "lightredstone.LightEngineMixin",
+        "asset.StrictJsonParserMixin",
+        "asset.SimpleJsonResourceReloadListenerMixin",
+        "asset.TagLoaderMixin",
+        "asset.GsonHelperMixin",
+        "network.CompressionEncoderMixin",
+        "network.CompressionDecoderMixin",
+        "network.Varint21FrameDecoderMixin",
+        "network.Varint21LengthFieldPrependerMixin",
+        "network.Varint21FrameDecoderAccessor",
+        "network.CompressionEncoderAccessor",
+        "network.CompressionDecoderAccessor",
+        "spatial.EntityCollisionMixin",
+        "spatial.EntityMixin",
+        "spatial.ShapesCollisionMixin",
+        "spatial.ShapesMixin",
+        "spatial.VoxelShapeAccessor",
+        "spatial.ArrayVoxelShapeAccessor",
+        "spatial.DiscreteVoxelShapeAccessor",
+        "spatial.BitSetDiscreteVoxelShapeAccessor",
+        "spatial.EntityCollisionsMixin"
+    );
+
+    private static final ModuleRegistry GLOBAL = new ModuleRegistry();
 
     private final EnumMap<AnvilModuleId, AnvilModuleDescriptor> descriptors = new EnumMap<>(AnvilModuleId.class);
     private boolean earlyEvaluated;
+    private volatile int activeNativeMask;
+    private volatile int dispatchNativeMask;
     private volatile boolean entitySpatialNativeFastPath;
     private volatile boolean entitySpatialQueryNativeFastPath;
     private volatile boolean forceFallbackOverride;
-    private volatile boolean queryDispatchFallbackOverride;
+    private int dispatchFallbackOverrideMask;
     private volatile int syncEpoch;
 
     public ModuleRegistry() {
@@ -35,6 +84,129 @@ public final class ModuleRegistry {
 
     public static ModuleRegistry global() {
         return GLOBAL;
+    }
+
+    public static AnvilModuleId resolveMixinOwner(String mixinClassName) {
+        if (mixinClassName == null || mixinClassName.isBlank()) {
+            return null;
+        }
+        String rel = mixinClassName.startsWith(MIXIN_PACKAGE_PREFIX)
+            ? mixinClassName.substring(MIXIN_PACKAGE_PREFIX.length())
+            : mixinClassName;
+        if (rel.startsWith("worldgen.")) {
+            return AnvilModuleId.WORLDGEN_IO;
+        }
+        if (rel.startsWith("lightredstone.")) {
+            return AnvilModuleId.LIGHTING_REDSTONE;
+        }
+        if (rel.startsWith("asset.")) {
+            return AnvilModuleId.ASSET_STARTUP;
+        }
+        if (rel.startsWith("network.")) {
+            return AnvilModuleId.NETWORK_CODEC;
+        }
+        if (rel.startsWith("spatial.") || rel.startsWith("spatialv2.")) {
+            return AnvilModuleId.ENTITY_SPATIAL;
+        }
+        if (rel.startsWith("culling.")) {
+            return AnvilModuleId.CLIENT_CULLING;
+        }
+        if (rel.indexOf('.') < 0) {
+            if ("AnvilMixinPlugin".equals(rel)) {
+                return null;
+            }
+            return AnvilModuleId.ENTITY_SPATIAL;
+        }
+        return null;
+    }
+
+    public List<String> discoverDynamicMixins(ClassLoader classLoader, Class<?> moduleAnchor) {
+        ClassLoader effectiveLoader = classLoader != null ? classLoader : ModuleRegistry.class.getClassLoader();
+        Class<?> anchor = (moduleAnchor != null && effectiveLoader == moduleAnchor.getClassLoader()) ? moduleAnchor : null;
+        Set<String> discovered = new LinkedHashSet<>();
+
+        for (String slice : SLICE_MANIFESTS) {
+            String manifestPath = MANIFEST_RESOURCE_DIR + slice + ".txt";
+            Set<String> seenUrls = new LinkedHashSet<>();
+            if (anchor != null) {
+                URL moduleUrl = anchor.getResource("/" + manifestPath);
+                if (moduleUrl != null && seenUrls.add(moduleUrl.toExternalForm())) {
+                    readManifestUrl(moduleUrl, slice, effectiveLoader, anchor, discovered);
+                }
+            }
+            try {
+                Enumeration<URL> urls = effectiveLoader.getResources(manifestPath);
+                while (urls.hasMoreElements()) {
+                    URL url = urls.nextElement();
+                    if (seenUrls.add(url.toExternalForm())) {
+                        readManifestUrl(url, slice, effectiveLoader, anchor, discovered);
+                    }
+                }
+            } catch (IOException ignored) {
+            }
+        }
+
+        for (String candidate : CANDIDATE_MIXINS) {
+            maybeRegisterCandidate(candidate, effectiveLoader, anchor, discovered);
+        }
+
+        return discovered.isEmpty() ? null : List.copyOf(discovered);
+    }
+
+    private void readManifestUrl(
+        URL url,
+        String slice,
+        ClassLoader loader,
+        Class<?> anchor,
+        Set<String> discovered
+    ) {
+        try (InputStream in = url.openStream();
+             BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+            String rawLine;
+            while ((rawLine = reader.readLine()) != null) {
+                String entry = rawLine.trim();
+                if (entry.isEmpty()) {
+                    continue;
+                }
+                if (entry.startsWith(MIXIN_PACKAGE_PREFIX)) {
+                    entry = entry.substring(MIXIN_PACKAGE_PREFIX.length());
+                }
+                if (entry.indexOf('.') < 0) {
+                    if ("spatialv2".equals(slice)) {
+                        String spatialCandidate = "spatial." + entry;
+                        if (hasMixinClassResource(loader, anchor, spatialCandidate)) {
+                            maybeRegisterCandidate(spatialCandidate, loader, anchor, discovered);
+                            continue;
+                        }
+                    }
+                    entry = slice + "." + entry;
+                }
+                maybeRegisterCandidate(entry, loader, anchor, discovered);
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
+    private void maybeRegisterCandidate(
+        String relativeMixinName,
+        ClassLoader loader,
+        Class<?> anchor,
+        Set<String> discovered
+    ) {
+        if (!hasMixinClassResource(loader, anchor, relativeMixinName)) {
+            return;
+        }
+        if (shouldApplyMixin(MIXIN_PACKAGE_PREFIX + relativeMixinName)) {
+            discovered.add(relativeMixinName);
+        }
+    }
+
+    private static boolean hasMixinClassResource(ClassLoader loader, Class<?> anchor, String relativeMixinName) {
+        String relResource = MIXIN_RESOURCE_DIR + relativeMixinName.replace('.', '/') + ".class";
+        if (anchor != null && anchor.getResource("/" + relResource) != null) {
+            return true;
+        }
+        return loader != null && loader.getResource(relResource) != null;
     }
 
     public synchronized void evaluateEarly(
@@ -72,7 +244,7 @@ public final class ModuleRegistry {
             }
         }
         this.earlyEvaluated = true;
-        refreshFastPathFlag();
+        refreshFastPathFlags();
     }
 
     public synchronized void activateRuntime(boolean nativeAvailable, String nativeDetail) {
@@ -89,17 +261,19 @@ public final class ModuleRegistry {
             if (nativeAvailable && id.nativeKernelImplemented()) {
                 descriptors.put(id, new AnvilModuleDescriptor(id, ModuleState.ACTIVE_NATIVE, "zig native active"));
             } else if (!id.nativeKernelImplemented()) {
-                descriptors.put(id, new AnvilModuleDescriptor(id, ModuleState.FALLBACK_JAVA, "phase1 scheduled"));
+                String unimplementedDetail = id == AnvilModuleId.CLIENT_CULLING
+                    ? "gpu client required"
+                    : "phase1 scheduled";
+                descriptors.put(id, new AnvilModuleDescriptor(id, ModuleState.FALLBACK_JAVA, unimplementedDetail));
             } else {
                 descriptors.put(id, new AnvilModuleDescriptor(id, ModuleState.FALLBACK_JAVA, fallbackReason));
             }
         }
-        refreshFastPathFlag();
+        refreshFastPathFlags();
     }
 
     public synchronized boolean shouldApplyMixin(String mixinClassName) {
-        String simpleName = simpleClassName(mixinClassName);
-        AnvilModuleId owner = MIXIN_OWNER_MAP.get(simpleName);
+        AnvilModuleId owner = resolveMixinOwner(mixinClassName);
         if (owner == null) {
             return true;
         }
@@ -111,7 +285,9 @@ public final class ModuleRegistry {
     }
 
     public synchronized ModuleState state(AnvilModuleId id) {
-        if (id == AnvilModuleId.ENTITY_SPATIAL && (forceFallbackOverride || queryDispatchFallbackOverride)) {
+        Objects.requireNonNull(id, "id");
+        int bit = 1 << id.ordinal();
+        if (forceFallbackOverride || (dispatchFallbackOverrideMask & bit) != 0) {
             AnvilModuleDescriptor d = descriptors.get(id);
             if (d.state() == ModuleState.ACTIVE_NATIVE) {
                 return ModuleState.FALLBACK_JAVA;
@@ -122,6 +298,24 @@ public final class ModuleRegistry {
 
     public synchronized List<AnvilModuleDescriptor> snapshot() {
         return List.copyOf(descriptors.values());
+    }
+
+    public boolean isModuleNativeActive(AnvilModuleId id) {
+        return (activeNativeMask & (1 << id.ordinal())) != 0;
+    }
+
+    public boolean isModuleDispatchNativeActive(AnvilModuleId id) {
+        return (dispatchNativeMask & (1 << id.ordinal())) != 0;
+    }
+
+    public synchronized void setModuleDispatchFallbackOverride(AnvilModuleId id, boolean fallback) {
+        Objects.requireNonNull(id, "id");
+        int bit = 1 << id.ordinal();
+        int nextMask = fallback ? (dispatchFallbackOverrideMask | bit) : (dispatchFallbackOverrideMask & ~bit);
+        if (nextMask != dispatchFallbackOverrideMask) {
+            dispatchFallbackOverrideMask = nextMask;
+            refreshFastPathFlags();
+        }
     }
 
     public boolean isEntitySpatialNativeActive() {
@@ -136,26 +330,34 @@ public final class ModuleRegistry {
         if (this.forceFallbackOverride != forceFallback) {
             this.forceFallbackOverride = forceFallback;
             this.syncEpoch++;
-            refreshFastPathFlag();
+            refreshFastPathFlags();
         }
     }
 
     public synchronized void setQueryDispatchFallbackOverride(boolean queryFallback) {
-        if (this.queryDispatchFallbackOverride != queryFallback) {
-            this.queryDispatchFallbackOverride = queryFallback;
-            refreshFastPathFlag();
-        }
+        setModuleDispatchFallbackOverride(AnvilModuleId.ENTITY_SPATIAL, queryFallback);
     }
 
     public int syncEpoch() {
         return syncEpoch;
     }
 
-    private void refreshFastPathFlag() {
-        AnvilModuleDescriptor d = descriptors.get(AnvilModuleId.ENTITY_SPATIAL);
-        boolean mirrorActive = !forceFallbackOverride && d != null && d.state() == ModuleState.ACTIVE_NATIVE;
-        this.entitySpatialNativeFastPath = mirrorActive;
-        this.entitySpatialQueryNativeFastPath = mirrorActive && !queryDispatchFallbackOverride;
+    private void refreshFastPathFlags() {
+        int nextActive = 0;
+        if (!forceFallbackOverride) {
+            for (AnvilModuleId id : AnvilModuleId.values()) {
+                AnvilModuleDescriptor d = descriptors.get(id);
+                if (d != null && d.state() == ModuleState.ACTIVE_NATIVE) {
+                    nextActive |= (1 << id.ordinal());
+                }
+            }
+        }
+        int nextDispatch = nextActive & ~dispatchFallbackOverrideMask;
+        int spatialBit = 1 << AnvilModuleId.ENTITY_SPATIAL.ordinal();
+        this.activeNativeMask = nextActive;
+        this.dispatchNativeMask = nextDispatch;
+        this.entitySpatialNativeFastPath = (nextActive & spatialBit) != 0;
+        this.entitySpatialQueryNativeFastPath = (nextDispatch & spatialBit) != 0;
     }
 
     private static boolean isTrue(String value) {
@@ -164,10 +366,5 @@ public final class ModuleRegistry {
 
     private static boolean isFalse(String value) {
         return value != null && "false".equalsIgnoreCase(value.trim());
-    }
-
-    private static String simpleClassName(String fqcn) {
-        int idx = fqcn.lastIndexOf('.');
-        return idx >= 0 ? fqcn.substring(idx + 1) : fqcn;
     }
 }
