@@ -1,0 +1,19 @@
+{
+  "slice": "lightredstone",
+  "loader": "neoforge",
+  "lattice_nodes": 96,
+  "waves_per_pass": 6,
+  "measured_pairs": 7,
+  "error_count": 0,
+  "checksum_matched": true,
+  "fallback_java_ms": { "median": 5.537, "min": 5.478, "max": 5.638 },
+  "active_native_ms": { "median": 2.080, "min": 2.008, "max": 2.416 },
+  "speedup_ratio": 2.662,
+  "work_counters": {
+    "batches_executed": 6,
+    "nodes_checked": 288,
+    "decrease_steps": 11283,
+    "increase_steps": 44778,
+    "nibbles_written": 55043
+  }
+}
