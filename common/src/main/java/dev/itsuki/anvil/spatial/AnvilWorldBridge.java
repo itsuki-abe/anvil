@@ -14,12 +14,9 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Consumer;
 import net.minecraft.util.AbortableIterationConsumer;
-import net.minecraft.util.Continuation;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.entity.EntitySection;
-import net.minecraft.world.level.entity.EntitySectionStorage;
 import net.minecraft.world.level.entity.EntityTypeTest;
 import net.minecraft.world.phys.AABB;
 
@@ -28,6 +25,7 @@ public final class AnvilWorldBridge implements AutoCloseable {
     private static final int INITIAL_ENTITY_CAP = 256;
     private static final int INITIAL_SECTION_CAP = 64;
     private static final int INITIAL_SCRATCH_SLOTS = 256;
+    private static final int OWNER_FAST_STACK_MAX = 8;
 
     @FunctionalInterface
     public interface ShadowQueryObserver {
@@ -80,13 +78,15 @@ public final class AnvilWorldBridge implements AutoCloseable {
         final MemorySegment queryBox;
         final MemorySegment outCount;
         final MemorySegment outStats;
+        final boolean ownedByFastStack;
         MemorySegment outSlots;
         int slotCapacity;
 
-        QueryFrame(Arena scratchArena, int initialSlotCapacity) {
+        QueryFrame(Arena scratchArena, int initialSlotCapacity, boolean ownedByFastStack) {
             this.queryBox = scratchArena.allocate(AnvilLayouts.AABB_LAYOUT);
             this.outCount = scratchArena.allocate(ValueLayout.JAVA_INT);
             this.outStats = scratchArena.allocate(AnvilLayouts.QUERY_STATS_LAYOUT);
+            this.ownedByFastStack = ownedByFastStack;
             this.slotCapacity = initialSlotCapacity;
             this.outSlots = scratchArena.allocate((long) initialSlotCapacity * Integer.BYTES, Integer.BYTES);
         }
@@ -109,7 +109,11 @@ public final class AnvilWorldBridge implements AutoCloseable {
     private final Arena scratchArena;
     private final AtomicBoolean closed;
     private final Cleaner.Cleanable cleanable;
-    private final ConcurrentLinkedDeque<QueryFrame> scratchPool = new ConcurrentLinkedDeque<>();
+
+    private final Thread ownerThread;
+    private final QueryFrame[] ownerFastFrames = new QueryFrame[OWNER_FAST_STACK_MAX];
+    private int ownerDepth;
+    private final ConcurrentLinkedDeque<QueryFrame> fallbackScratchPool = new ConcurrentLinkedDeque<>();
 
     private Entity[] entitiesBySlot;
     private int[] freeSlots;
@@ -126,6 +130,9 @@ public final class AnvilWorldBridge implements AutoCloseable {
         this.scratchArena = Arena.ofShared();
         this.worldPtr = nativeBindings.createWorld(enginePtr, INITIAL_ENTITY_CAP, INITIAL_SECTION_CAP);
         this.nativeBindings.bindSoa(this.worldPtr, this.worldArena.soaViewSegment());
+
+        this.ownerThread = Thread.currentThread();
+        this.ownerFastFrames[0] = new QueryFrame(this.scratchArena, INITIAL_SCRATCH_SLOTS, true);
 
         this.entitiesBySlot = new Entity[this.worldArena.capacity()];
         this.freeSlots = new int[this.worldArena.capacity()];
@@ -160,10 +167,6 @@ public final class AnvilWorldBridge implements AutoCloseable {
 
     public AnvilQueryStatsSnapshot accumulatedStats() {
         return accumulatedStats;
-    }
-
-    public void resetAccumulatedStats() {
-        this.accumulatedStats = AnvilQueryStatsSnapshot.ZERO;
     }
 
     public void setFaultMode(int faultMode) {
@@ -268,18 +271,21 @@ public final class AnvilWorldBridge implements AutoCloseable {
             return QueryOutcome.FALLBACK_REQUIRED;
         }
         ShadowQueryObserver observer = this.shadowObserver;
+        boolean collectStats = this.accumulateStatsEnabled || observer != null;
         QueryFrame frame = acquireFrame();
         try {
-            int hitCount = executeNativeQuery(frame, box, 0L);
+            int hitCount = executeNativeQuery(frame, box, 0L, collectStats);
             if (hitCount < 0) {
                 return QueryOutcome.FALLBACK_REQUIRED;
             }
 
+            Entity[] slotsTable = this.entitiesBySlot;
+            MemorySegment outSlots = frame.outSlots;
+
             if (observer != null) {
                 List<Entity> shadowHits = new ArrayList<>(hitCount);
                 for (int i = 0; i < hitCount; i++) {
-                    int slotId = frame.outSlots.getAtIndex(ValueLayout.JAVA_INT, i);
-                    Entity e = entitiesBySlot[slotId];
+                    Entity e = slotsTable[outSlots.getAtIndex(ValueLayout.JAVA_INT, i)];
                     if (e != null) {
                         shadowHits.add(e);
                     }
@@ -287,13 +293,12 @@ public final class AnvilWorldBridge implements AutoCloseable {
                 observer.onQueryCompleted(box, null, shadowHits, AnvilNative.readStats(frame.outStats));
             }
 
-            if (accumulateStatsEnabled) {
+            if (this.accumulateStatsEnabled) {
                 accumulatedStats = accumulatedStats.add(AnvilNative.readStats(frame.outStats));
             }
 
             for (int i = 0; i < hitCount; i++) {
-                int slotId = frame.outSlots.getAtIndex(ValueLayout.JAVA_INT, i);
-                Entity entity = entitiesBySlot[slotId];
+                Entity entity = slotsTable[outSlots.getAtIndex(ValueLayout.JAVA_INT, i)];
                 if (entity != null && consumer.accept(entity).shouldAbort()) {
                     return QueryOutcome.COMPLETED;
                 }
@@ -314,18 +319,21 @@ public final class AnvilWorldBridge implements AutoCloseable {
         }
         long reqMask = EntityTypeClassifier.requiredMaskForBaseClass(typeTest.getBaseClass());
         ShadowQueryObserver observer = this.shadowObserver;
+        boolean collectStats = this.accumulateStatsEnabled || observer != null;
         QueryFrame frame = acquireFrame();
         try {
-            int hitCount = executeNativeQuery(frame, box, reqMask);
+            int hitCount = executeNativeQuery(frame, box, reqMask, collectStats);
             if (hitCount < 0) {
                 return QueryOutcome.FALLBACK_REQUIRED;
             }
 
+            Entity[] slotsTable = this.entitiesBySlot;
+            MemorySegment outSlots = frame.outSlots;
+
             if (observer != null) {
                 List<Entity> shadowHits = new ArrayList<>(hitCount);
                 for (int i = 0; i < hitCount; i++) {
-                    int slotId = frame.outSlots.getAtIndex(ValueLayout.JAVA_INT, i);
-                    Entity e = entitiesBySlot[slotId];
+                    Entity e = slotsTable[outSlots.getAtIndex(ValueLayout.JAVA_INT, i)];
                     if (e != null && typeTest.tryCast(e) != null) {
                         shadowHits.add(e);
                     }
@@ -333,13 +341,12 @@ public final class AnvilWorldBridge implements AutoCloseable {
                 observer.onQueryCompleted(box, typeTest, shadowHits, AnvilNative.readStats(frame.outStats));
             }
 
-            if (accumulateStatsEnabled) {
+            if (this.accumulateStatsEnabled) {
                 accumulatedStats = accumulatedStats.add(AnvilNative.readStats(frame.outStats));
             }
 
             for (int i = 0; i < hitCount; i++) {
-                int slotId = frame.outSlots.getAtIndex(ValueLayout.JAVA_INT, i);
-                Entity entity = entitiesBySlot[slotId];
+                Entity entity = slotsTable[outSlots.getAtIndex(ValueLayout.JAVA_INT, i)];
                 if (entity == null) {
                     continue;
                 }
@@ -354,23 +361,26 @@ public final class AnvilWorldBridge implements AutoCloseable {
         }
     }
 
-    private int executeNativeQuery(QueryFrame frame, AABB box, long requiredMask) {
-        frame.queryBox.set(ValueLayout.JAVA_DOUBLE, 0L, box.minX);
-        frame.queryBox.set(ValueLayout.JAVA_DOUBLE, 8L, box.minY);
-        frame.queryBox.set(ValueLayout.JAVA_DOUBLE, 16L, box.minZ);
-        frame.queryBox.set(ValueLayout.JAVA_DOUBLE, 24L, box.maxX);
-        frame.queryBox.set(ValueLayout.JAVA_DOUBLE, 32L, box.maxY);
-        frame.queryBox.set(ValueLayout.JAVA_DOUBLE, 40L, box.maxZ);
+    private int executeNativeQuery(QueryFrame frame, AABB box, long requiredMask, boolean collectStats) {
+        MemorySegment qSeg = frame.queryBox;
+        qSeg.set(ValueLayout.JAVA_DOUBLE, 0L, box.minX);
+        qSeg.set(ValueLayout.JAVA_DOUBLE, 8L, box.minY);
+        qSeg.set(ValueLayout.JAVA_DOUBLE, 16L, box.minZ);
+        qSeg.set(ValueLayout.JAVA_DOUBLE, 24L, box.maxX);
+        qSeg.set(ValueLayout.JAVA_DOUBLE, 32L, box.maxY);
+        qSeg.set(ValueLayout.JAVA_DOUBLE, 40L, box.maxZ);
+
+        MemorySegment statsSeg = collectStats ? frame.outStats : MemorySegment.NULL;
 
         while (true) {
             int rc = nativeBindings.queryAabbRaw(
                 worldPtr,
-                frame.queryBox,
+                qSeg,
                 requiredMask,
                 frame.outSlots,
                 frame.slotCapacity,
                 frame.outCount,
-                frame.outStats
+                statsSeg
             );
             if (rc == AnvilLayouts.ANVIL_OK) {
                 return frame.outCount.get(ValueLayout.JAVA_INT, 0L);
@@ -412,12 +422,25 @@ public final class AnvilWorldBridge implements AutoCloseable {
     }
 
     private QueryFrame acquireFrame() {
-        QueryFrame frame = scratchPool.pollFirst();
-        return frame != null ? frame : new QueryFrame(scratchArena, INITIAL_SCRATCH_SLOTS);
+        if (Thread.currentThread() == this.ownerThread && this.ownerDepth < OWNER_FAST_STACK_MAX) {
+            int d = this.ownerDepth++;
+            QueryFrame f = this.ownerFastFrames[d];
+            if (f == null) {
+                f = new QueryFrame(this.scratchArena, INITIAL_SCRATCH_SLOTS, true);
+                this.ownerFastFrames[d] = f;
+            }
+            return f;
+        }
+        QueryFrame pooled = fallbackScratchPool.pollFirst();
+        return pooled != null ? pooled : new QueryFrame(scratchArena, INITIAL_SCRATCH_SLOTS, false);
     }
 
     private void releaseFrame(QueryFrame frame) {
-        scratchPool.offerFirst(frame);
+        if (frame.ownedByFastStack) {
+            this.ownerDepth--;
+        } else {
+            fallbackScratchPool.offerFirst(frame);
+        }
     }
 
     @Override

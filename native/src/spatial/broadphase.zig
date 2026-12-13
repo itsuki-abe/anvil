@@ -209,6 +209,8 @@ pub const Engine = struct {
 };
 
 const SectionBucket = struct {
+    key: i64 = 0,
+    alive: bool = false,
     is_accessible: bool = false,
     union_type_mask: u64 = 0,
     len: u32 = 0,
@@ -305,6 +307,13 @@ const SectionBucket = struct {
     }
 };
 
+const ActiveSection = struct {
+    key: i64,
+    sy: i32,
+    sz: i32,
+    bucket_idx: u32,
+};
+
 const BoundSoa = struct {
     control: *abi.ControlHeader,
     dirty_words: [*]u64,
@@ -321,12 +330,14 @@ const BoundSoa = struct {
 
 pub const World = struct {
     engine: *Engine,
-    sections: std.AutoHashMapUnmanaged(i64, SectionBucket) = .empty,
-    active_keys: std.ArrayListUnmanaged(i64) = .empty,
+    section_map: std.AutoHashMapUnmanaged(i64, u32) = .empty,
+    buckets: std.ArrayListUnmanaged(SectionBucket) = .empty,
+    free_bucket_ids: std.ArrayListUnmanaged(u32) = .empty,
+    active_entries: std.ArrayListUnmanaged(ActiveSection) = .empty,
     soa: ?BoundSoa = null,
     slot_cap: u32 = 0,
     slot_in_section: []bool = &.{},
-    slot_section_key: []i64 = &.{},
+    slot_bucket_idx: []u32 = &.{},
     slot_local_idx: []u32 = &.{},
 
     pub fn create(engine: *Engine, cfg: abi.WorldConfig) BroadphaseError!*World {
@@ -336,8 +347,9 @@ pub const World = struct {
         self.* = .{ .engine = engine };
 
         if (cfg.initial_section_cap > 0) {
-            self.sections.ensureTotalCapacity(gpa, cfg.initial_section_cap) catch return error.OutOfMemory;
-            self.active_keys.ensureTotalCapacity(gpa, cfg.initial_section_cap) catch return error.OutOfMemory;
+            self.section_map.ensureTotalCapacity(gpa, cfg.initial_section_cap) catch return error.OutOfMemory;
+            self.buckets.ensureTotalCapacity(gpa, cfg.initial_section_cap) catch return error.OutOfMemory;
+            self.active_entries.ensureTotalCapacity(gpa, cfg.initial_section_cap) catch return error.OutOfMemory;
         }
         if (cfg.initial_entity_cap > 0) {
             self.ensureSlotTrackingCapacity(cfg.initial_entity_cap) catch return error.OutOfMemory;
@@ -347,15 +359,16 @@ pub const World = struct {
 
     pub fn destroy(self: *World) void {
         const gpa = self.engine.allocator();
-        var it = self.sections.valueIterator();
-        while (it.next()) |bucket| {
+        for (self.buckets.items) |*bucket| {
             bucket.deinit(gpa);
         }
-        self.sections.deinit(gpa);
-        self.active_keys.deinit(gpa);
+        self.buckets.deinit(gpa);
+        self.free_bucket_ids.deinit(gpa);
+        self.section_map.deinit(gpa);
+        self.active_entries.deinit(gpa);
         if (self.slot_cap > 0) {
             gpa.free(self.slot_in_section);
-            gpa.free(self.slot_section_key);
+            gpa.free(self.slot_bucket_idx);
             gpa.free(self.slot_local_idx);
         }
         gpa.destroy(self);
@@ -370,27 +383,27 @@ pub const World = struct {
 
         const new_in = try gpa.alloc(bool, nc);
         errdefer gpa.free(new_in);
-        const new_key = try gpa.alloc(i64, nc);
-        errdefer gpa.free(new_key);
+        const new_bidx = try gpa.alloc(u32, nc);
+        errdefer gpa.free(new_bidx);
         const new_idx = try gpa.alloc(u32, nc);
         errdefer gpa.free(new_idx);
 
         @memset(new_in, false);
-        @memset(new_key, 0);
+        @memset(new_bidx, 0);
         @memset(new_idx, 0);
 
         const old_cap: usize = self.slot_cap;
         if (old_cap > 0) {
             @memcpy(new_in[0..old_cap], self.slot_in_section);
-            @memcpy(new_key[0..old_cap], self.slot_section_key);
+            @memcpy(new_bidx[0..old_cap], self.slot_bucket_idx);
             @memcpy(new_idx[0..old_cap], self.slot_local_idx);
             gpa.free(self.slot_in_section);
-            gpa.free(self.slot_section_key);
+            gpa.free(self.slot_bucket_idx);
             gpa.free(self.slot_local_idx);
         }
 
         self.slot_in_section = new_in;
-        self.slot_section_key = new_key;
+        self.slot_bucket_idx = new_bidx;
         self.slot_local_idx = new_idx;
         self.slot_cap = next_cap;
     }
@@ -439,8 +452,8 @@ pub const World = struct {
         };
         self.soa = bound;
 
-        var it = self.sections.valueIterator();
-        while (it.next()) |bucket| {
+        for (self.buckets.items) |*bucket| {
+            if (!bucket.alive) continue;
             var mask_acc: u64 = 0;
             const n: usize = bucket.len;
             for (0..n) |i| {
@@ -461,12 +474,12 @@ pub const World = struct {
         }
     }
 
-    fn lowerBoundI64(items: []const i64, target: i64) usize {
+    fn lowerBoundActive(items: []const ActiveSection, target_key: i64) usize {
         var lo: usize = 0;
         var hi: usize = items.len;
         while (lo < hi) {
             const mid = lo + (hi - lo) / 2;
-            if (items[mid] < target) {
+            if (items[mid].key < target_key) {
                 lo = mid + 1;
             } else {
                 hi = mid;
@@ -475,40 +488,69 @@ pub const World = struct {
         return lo;
     }
 
-    fn syncActiveKey(self: *World, key: i64, should_be_active: bool) !void {
-        const items = self.active_keys.items;
-        const idx = lowerBoundI64(items, key);
-        const present = idx < items.len and items[idx] == key;
+    fn syncActiveEntry(self: *World, key: i64, bucket_idx: u32, should_be_active: bool) !void {
+        const items = self.active_entries.items;
+        const idx = lowerBoundActive(items, key);
+        const present = idx < items.len and items[idx].key == key;
         if (should_be_active and !present) {
-            try self.active_keys.insert(self.engine.allocator(), idx, key);
+            try self.active_entries.insert(self.engine.allocator(), idx, .{
+                .key = key,
+                .sy = unpackSectionY(key),
+                .sz = unpackSectionZ(key),
+                .bucket_idx = bucket_idx,
+            });
         } else if (!should_be_active and present) {
-            _ = self.active_keys.orderedRemove(idx);
+            _ = self.active_entries.orderedRemove(idx);
         }
+    }
+
+    fn getOrCreateBucket(self: *World, section_key: i64) !u32 {
+        const gpa = self.engine.allocator();
+        if (self.section_map.get(section_key)) |idx| {
+            return idx;
+        }
+        const bidx: u32 = if (self.free_bucket_ids.items.len > 0)
+            self.free_bucket_ids.pop().?
+        else blk: {
+            const next_id: u32 = @intCast(self.buckets.items.len);
+            try self.buckets.append(gpa, .{});
+            break :blk next_id;
+        };
+        self.buckets.items[bidx] = .{
+            .key = section_key,
+            .alive = true,
+        };
+        errdefer {
+            self.buckets.items[bidx].alive = false;
+            self.free_bucket_ids.append(gpa, bidx) catch {};
+        }
+        try self.section_map.put(gpa, section_key, bidx);
+        return bidx;
     }
 
     pub fn setSectionStatus(self: *World, section_key: i64, is_accessible: bool) BroadphaseError!void {
-        const gpa = self.engine.allocator();
-        const gop = self.sections.getOrPut(gpa, section_key) catch return error.OutOfMemory;
-        if (!gop.found_existing) {
-            gop.value_ptr.* = .{};
-        }
-        gop.value_ptr.is_accessible = is_accessible;
-        const active = is_accessible and gop.value_ptr.len > 0;
-        self.syncActiveKey(section_key, active) catch return error.OutOfMemory;
+        const bidx = self.getOrCreateBucket(section_key) catch return error.OutOfMemory;
+        const bucket = &self.buckets.items[bidx];
+        bucket.is_accessible = is_accessible;
+        const active = is_accessible and bucket.len > 0;
+        self.syncActiveEntry(section_key, bidx, active) catch return error.OutOfMemory;
     }
 
     pub fn removeSectionKey(self: *World, section_key: i64) BroadphaseError!void {
-        if (self.sections.fetchRemove(section_key)) |kv| {
-            var bucket = kv.value;
+        if (self.section_map.fetchRemove(section_key)) |kv| {
+            const bidx = kv.value;
+            var bucket = &self.buckets.items[bidx];
             const n: usize = bucket.len;
             for (0..n) |i| {
                 const slot = bucket.slots[i];
-                if (slot < self.slot_cap and self.slot_in_section[slot] and self.slot_section_key[slot] == section_key) {
+                if (slot < self.slot_cap and self.slot_in_section[slot] and self.slot_bucket_idx[slot] == bidx) {
                     self.slot_in_section[slot] = false;
                 }
             }
-            bucket.deinit(self.engine.allocator());
-            self.syncActiveKey(section_key, false) catch return error.OutOfMemory;
+            const gpa = self.engine.allocator();
+            bucket.deinit(gpa);
+            self.free_bucket_ids.append(gpa, bidx) catch return error.OutOfMemory;
+            self.syncActiveEntry(section_key, bidx, false) catch return error.OutOfMemory;
         }
     }
 
@@ -517,16 +559,15 @@ pub const World = struct {
         if (slot_id >= bound.capacity) return error.InvalidArg;
 
         if (self.slot_in_section[slot_id]) {
-            const prev_key = self.slot_section_key[slot_id];
-            try self.removeEntityFromSection(prev_key, slot_id);
+            const prev_bidx = self.slot_bucket_idx[slot_id];
+            if (prev_bidx < self.buckets.items.len and self.buckets.items[prev_bidx].alive) {
+                try self.removeEntityFromSection(self.buckets.items[prev_bidx].key, slot_id);
+            }
         }
 
+        const bidx = self.getOrCreateBucket(section_key) catch return error.OutOfMemory;
         const gpa = self.engine.allocator();
-        const gop = self.sections.getOrPut(gpa, section_key) catch return error.OutOfMemory;
-        if (!gop.found_existing) {
-            gop.value_ptr.* = .{};
-        }
-        const bucket = gop.value_ptr;
+        const bucket = &self.buckets.items[bidx];
         bucket.is_accessible = is_accessible;
         bucket.ensureCapacity(gpa, bucket.len + 1) catch return error.OutOfMemory;
 
@@ -544,17 +585,18 @@ pub const World = struct {
         bucket.len += 1;
 
         self.slot_in_section[slot_id] = true;
-        self.slot_section_key[slot_id] = section_key;
+        self.slot_bucket_idx[slot_id] = bidx;
         self.slot_local_idx[slot_id] = @intCast(idx);
 
-        self.syncActiveKey(section_key, bucket.is_accessible and bucket.len > 0) catch return error.OutOfMemory;
+        self.syncActiveEntry(section_key, bidx, bucket.is_accessible and bucket.len > 0) catch return error.OutOfMemory;
     }
 
     pub fn removeEntityFromSection(self: *World, section_key: i64, slot_id: u32) BroadphaseError!void {
         if (slot_id >= self.slot_cap) return error.InvalidArg;
-        const bucket = self.sections.getPtr(section_key) orelse return;
-        if (!self.slot_in_section[slot_id] or self.slot_section_key[slot_id] != section_key) return;
+        const bidx = self.section_map.get(section_key) orelse return;
+        if (!self.slot_in_section[slot_id] or self.slot_bucket_idx[slot_id] != bidx) return;
 
+        const bucket = &self.buckets.items[bidx];
         const idx: usize = self.slot_local_idx[slot_id];
         const cur_len: usize = bucket.len;
         if (idx >= cur_len or bucket.slots[idx] != slot_id) return;
@@ -576,7 +618,7 @@ pub const World = struct {
         bucket.recomputeUnionMask();
         self.slot_in_section[slot_id] = false;
 
-        self.syncActiveKey(section_key, bucket.is_accessible and bucket.len > 0) catch return error.OutOfMemory;
+        self.syncActiveEntry(section_key, bidx, bucket.is_accessible and bucket.len > 0) catch return error.OutOfMemory;
     }
 
     fn flushDirtySlots(self: *World, bound: BoundSoa) u64 {
@@ -593,10 +635,11 @@ pub const World = struct {
                 word &= word - 1;
                 const slot: u32 = @as(u32, @intCast(w)) * 64 + bit;
                 if (slot < self.slot_cap and self.slot_in_section[slot]) {
-                    const sec_key = self.slot_section_key[slot];
-                    if (self.sections.getPtr(sec_key)) |bucket| {
+                    const bidx = self.slot_bucket_idx[slot];
+                    if (bidx < self.buckets.items.len) {
+                        const bucket = &self.buckets.items[bidx];
                         const idx: usize = self.slot_local_idx[slot];
-                        if (idx < bucket.len and bucket.slots[idx] == slot) {
+                        if (bucket.alive and idx < bucket.len and bucket.slots[idx] == slot) {
                             const old_tm = bucket.type_masks[idx];
                             const new_tm = bound.type_mask[slot];
                             bucket.min_x[idx] = bound.min_x[slot];
@@ -640,13 +683,13 @@ pub const World = struct {
             return start_offset;
         }
 
-        const active = self.active_keys.items;
+        const active = self.active_entries.items;
         if (active.len == 0) return start_offset;
 
         const lower_key = packSectionPos(bounds.min_x, 0, 0);
         const upper_key = packSectionPos(bounds.max_x, -1, -1);
 
-        var key_idx = lowerBoundI64(active, lower_key);
+        var key_idx = lowerBoundActive(active, lower_key);
         var count: u32 = start_offset;
 
         const Vec4 = @Vector(4, f64);
@@ -657,18 +700,15 @@ pub const World = struct {
         const q_max_y: Vec4 = @splat(query.max_y);
         const q_max_z: Vec4 = @splat(query.max_z);
 
+        const buckets_slice = self.buckets.items;
+
         while (key_idx < active.len) : (key_idx += 1) {
-            const key = active[key_idx];
-            if (key > upper_key) break;
+            const entry = active[key_idx];
+            if (entry.key > upper_key) break;
+            if (entry.sy < bounds.min_y or entry.sy > bounds.max_y) continue;
+            if (entry.sz < bounds.min_z or entry.sz > bounds.max_z) continue;
 
-            const sy = unpackSectionY(key);
-            if (sy < bounds.min_y or sy > bounds.max_y) continue;
-            const sz = unpackSectionZ(key);
-            if (sz < bounds.min_z or sz > bounds.max_z) continue;
-
-            const bucket = self.sections.getPtr(key) orelse continue;
-            if (!bucket.is_accessible or bucket.len == 0) continue;
-
+            const bucket = &buckets_slice[entry.bucket_idx];
             stats.sections_visited += 1;
             if (required_type_mask != 0 and (bucket.union_type_mask & required_type_mask) == 0) {
                 continue;

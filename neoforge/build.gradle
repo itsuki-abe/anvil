@@ -28,7 +28,9 @@ neoForge {
     runs {
         configureEach {
             jvmArgument('--enable-native-access=ALL-UNNAMED')
+            jvmArgument('--enable-native-access=anvil')
             systemProperty('neoforge.enabledGameTestNamespaces', mod_id)
+            if (System.getenv('ANVIL_PROFILE_JFR')) { systemProperty('anvil.profile.jfr', System.getenv('ANVIL_PROFILE_JFR')) }
         }
         server {
             server()

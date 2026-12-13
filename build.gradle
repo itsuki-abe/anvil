@@ -56,4 +56,10 @@ subprojects {
         useJUnitPlatform()
         jvmArgs('--enable-native-access=ALL-UNNAMED')
     }
+
+    tasks.matching { it.name == 'downloadAssets' }.configureEach { task ->
+        if (task.hasProperty('javaExecutable')) {
+            task.javaExecutable = javaToolchains.launcherFor(java.toolchain).map { it.executablePath.asFile.absolutePath }
+        }
+    }
 }
