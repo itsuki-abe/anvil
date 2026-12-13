@@ -1,0 +1,20 @@
+{
+  "slice": "worldgen",
+  "loader": "fabric",
+  "chunk_volumes_per_pass": 32,
+  "octaves_per_volume": 6,
+  "cells_per_pass": 2359296,
+  "warmup_pairs": 12,
+  "measured_pairs": 7,
+  "error_count": 0,
+  "checksum_matched": true,
+  "fallback_java_ms": { "median": 46.133, "min": 38.867, "max": 50.218 },
+  "active_native_ms": { "median": 18.342, "min": 15.829, "max": 23.375 },
+  "speedup_ratio": 2.515,
+  "work_counters": {
+    "volumes_evaluated": 1344,
+    "columns_evaluated": 344064,
+    "simd_lanes_evaluated": 16515072,
+    "cells_accumulated": 16515072
+  }
+}
