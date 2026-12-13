@@ -1,0 +1,99 @@
+plugins {
+    id 'net.fabricmc.fabric-loom'
+}
+
+configurations {
+    commonJava {
+        canBeResolved = true
+    }
+    commonResources {
+        canBeResolved = true
+    }
+}
+
+dependencies {
+    minecraft("com.mojang:minecraft:${minecraft_version}")
+    implementation("net.fabricmc:fabric-loader:${fabric_loader_version}")
+    implementation("net.fabricmc.fabric-api:fabric-api:${fabric_api_version}")
+
+    compileOnly(project(':common')) {
+        def loaderAttribute = Attribute.of('io.github.mcgradleconventions.loader', String)
+        attributes {
+            attribute(loaderAttribute, 'common')
+        }
+    }
+    commonJava(project(path: ':common', configuration: 'commonJava'))
+    commonResources(project(path: ':common', configuration: 'commonResources'))
+}
+
+fabricApi {
+    configureTests {
+        createSourceSet = true
+        modId = 'anvil-gametest'
+        enableGameTests = true
+        enableClientGameTests = false
+    }
+}
+
+loom {
+    runs {
+        server {
+            server()
+            vmArg('--enable-native-access=ALL-UNNAMED')
+            runDir('runs/server')
+        }
+        named('gameTest') {
+            vmArg('--enable-native-access=ALL-UNNAMED')
+            runDir('runs/gametest')
+            property('fabric-api.gametest.report-file', "${layout.buildDirectory.get().asFile}/test-results/gametest/TEST-fabric-gametest.xml")
+        }
+    }
+}
+
+tasks.named('compileJava', JavaCompile) {
+    dependsOn(configurations.commonJava)
+    source(configurations.commonJava)
+}
+
+processResources {
+    dependsOn(configurations.commonResources)
+    from(configurations.commonResources)
+    dependsOn(rootProject.tasks.named('buildZigNatives'))
+    from(rootProject.layout.projectDirectory.dir('native/zig-out')) {
+        include('natives/**')
+    }
+
+    def props = [
+        version              : project.version,
+        mod_id               : mod_id,
+        mod_name             : mod_name,
+        mod_author           : mod_author,
+        license              : license,
+        description          : description,
+        minecraft_version    : minecraft_version,
+        fabric_loader_version: fabric_loader_version,
+        java_version         : java_version,
+    ]
+    inputs.properties(props)
+    filesMatching('fabric.mod.json') {
+        expand(props)
+    }
+}
+
+def loaderAttribute = Attribute.of('io.github.mcgradleconventions.loader', String)
+['apiElements', 'runtimeElements'].each { variant ->
+    configurations.named(variant) {
+        attributes {
+            attribute(loaderAttribute, 'fabric')
+        }
+    }
+}
+sourceSets.configureEach {
+    [it.compileClasspathConfigurationName, it.runtimeClasspathConfigurationName].each { variant ->
+        configurations.named(variant) {
+            attributes {
+                attribute(loaderAttribute, 'fabric')
+            }
+        }
+    }
+}

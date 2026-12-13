@@ -1,0 +1,97 @@
+plugins {
+    id 'net.neoforged.moddev'
+}
+
+configurations {
+    commonJava {
+        canBeResolved = true
+    }
+    commonResources {
+        canBeResolved = true
+    }
+}
+
+dependencies {
+    compileOnly(project(':common')) {
+        def loaderAttribute = Attribute.of('io.github.mcgradleconventions.loader', String)
+        attributes {
+            attribute(loaderAttribute, 'common')
+        }
+    }
+    commonJava(project(path: ':common', configuration: 'commonJava'))
+    commonResources(project(path: ':common', configuration: 'commonResources'))
+}
+
+neoForge {
+    version = neoforge_version
+
+    runs {
+        configureEach {
+            jvmArgument('--enable-native-access=ALL-UNNAMED')
+            systemProperty('neoforge.enabledGameTestNamespaces', mod_id)
+        }
+        server {
+            server()
+            programArgument('--nogui')
+            gameDirectory = project.file('runs/server')
+        }
+        gameTestServer {
+            type = 'gameTestServer'
+            gameDirectory = project.file('runs/gametest')
+        }
+    }
+
+    mods {
+        "${mod_id}" {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+tasks.named('compileJava', JavaCompile) {
+    dependsOn(configurations.commonJava)
+    source(configurations.commonJava)
+}
+
+processResources {
+    dependsOn(configurations.commonResources)
+    from(configurations.commonResources)
+    dependsOn(rootProject.tasks.named('buildZigNatives'))
+    from(rootProject.layout.projectDirectory.dir('native/zig-out')) {
+        include('natives/**')
+    }
+
+    def props = [
+        version                      : project.version,
+        mod_id                       : mod_id,
+        mod_name                     : mod_name,
+        mod_author                   : mod_author,
+        license                      : license,
+        description                  : description,
+        minecraft_version_range      : minecraft_version_range,
+        neoforge_version             : neoforge_version,
+        neoforge_loader_version_range: neoforge_loader_version_range,
+    ]
+    inputs.properties(props)
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand(props)
+    }
+}
+
+def loaderAttribute = Attribute.of('io.github.mcgradleconventions.loader', String)
+['apiElements', 'runtimeElements'].each { variant ->
+    configurations.named(variant) {
+        attributes {
+            attribute(loaderAttribute, 'neoforge')
+        }
+    }
+}
+sourceSets.configureEach {
+    [it.compileClasspathConfigurationName, it.runtimeClasspathConfigurationName, it.getTaskName(null, 'jarJar')].each { variant ->
+        configurations.named(variant) {
+            attributes {
+                attribute(loaderAttribute, 'neoforge')
+            }
+        }
+    }
+}
