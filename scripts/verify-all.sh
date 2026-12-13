@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${ROOT_DIR}"
+
+echo "[1/5] Running pure Zig 0.16.0 unit, boundary, fault-injection, and benchmark checks..."
+(
+	cd native
+	zig build test
+	zig build -Doptimize=ReleaseFast
+	zig build run-bench -Doptimize=ReleaseFast
+	zig build cross -Doptimize=ReleaseFast
+)
+
+echo "[2/5] Verifying 6 cross-compiled native targets and zero-libc dynamic headers..."
+python3 - << 'PY'
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+targets = {
+    "native/zig-out/natives/linux-x86_64/libanvil.so": (("ELF 64-bit",), ("x86-64",)),
+    "native/zig-out/natives/linux-aarch64/libanvil.so": (("ELF 64-bit",), ("ARM aarch64", "aarch64")),
+    "native/zig-out/natives/windows-x86_64/anvil.dll": (("PE32+",), ("x86-64",)),
+    "native/zig-out/natives/windows-aarch64/anvil.dll": (("PE32+",), ("ARM64", "Aarch64", "aarch64")),
+    "native/zig-out/natives/macos-x86_64/libanvil.dylib": (("Mach-O 64-bit",), ("x86_64",)),
+    "native/zig-out/natives/macos-aarch64/libanvil.dylib": (("Mach-O 64-bit",), ("arm64", "aarch64")),
+}
+
+def check_elf64_zero_needed(path: Path) -> None:
+    data = path.read_bytes()
+    if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+        raise AssertionError(f"{path}: expected 64-bit little-endian ELF")
+    e_phoff, = struct.unpack_from("<Q", data, 32)
+    e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+    PT_DYNAMIC = 2
+    DT_NULL = 0
+    DT_NEEDED = 1
+    for i in range(e_phnum):
+        off = e_phoff + i * e_phentsize
+        p_type, _p_flags, p_offset, _p_vaddr, _p_paddr, p_filesz, _p_memsz, _p_align = struct.unpack_from("<IIQQQQQQ", data, off)
+        if p_type == PT_DYNAMIC:
+            for pos in range(p_offset, p_offset + p_filesz, 16):
+                d_tag, d_val = struct.unpack_from("<qQ", data, pos)
+                if d_tag == DT_NULL:
+                    break
+                if d_tag == DT_NEEDED:
+                    raise AssertionError(f"{path}: unexpected DT_NEEDED entry (d_val={d_val}); link_libc must be false")
+
+for rel_path, expected_tokens in targets.items():
+    p = Path(rel_path)
+    if not p.is_file() or p.stat().st_size == 0:
+        raise AssertionError(f"missing or empty native binary: {rel_path}")
+    desc = subprocess.check_output(["file", "-b", str(p)], text=True).strip()
+    for token_group in expected_tokens:
+        if not any(tok in desc for tok in token_group):
+            raise AssertionError(f"{rel_path}: expected one of {token_group} in file output, got: {desc}")
+    if rel_path.endswith(".so"):
+        check_elf64_zero_needed(p)
+    print(f"  OK {rel_path} ({p.stat().st_size} bytes): {desc}")
+PY
+
+echo "[3/5] Verifying C-ABI struct layout and symbol linkage via zig cc..."
+TMP_BIN="$(mktemp "${TMPDIR:-/tmp}/verify-c-abi.XXXXXX")"
+trap 'rm -f "${TMP_BIN}"' EXIT
+HOST_LIB_DIR="${ROOT_DIR}/native/zig-out/lib"
+zig cc scripts/verify-c-abi.c \
+	-Inative/include \
+	-L"${HOST_LIB_DIR}" \
+	-lanvil \
+	-Wl,-rpath,"${HOST_LIB_DIR}" \
+	-o "${TMP_BIN}"
+"${TMP_BIN}"
+
+echo "[4/5] Running Gradle JUnit 6 FFM tests, headless Fabric + NeoForge 26.4 GameTestServers, and JAR builds..."
+rm -f fabric/runs/gametest/anvil-bench-fabric.json neoforge/runs/gametest/anvil-bench-neoforge.json
+./gradlew :common:test --rerun :fabric:runGameTest :neoforge:runGameTestServer :fabric:build :neoforge:build
+
+echo "[5/5] Verifying benchmark JSON reports and 6-target native bundling inside Fabric and NeoForge JARs..."
+python3 - << 'PY'
+import hashlib
+import json
+import zipfile
+from pathlib import Path
+
+expected_natives = [
+    "natives/linux-x86_64/libanvil.so",
+    "natives/linux-aarch64/libanvil.so",
+    "natives/windows-x86_64/anvil.dll",
+    "natives/windows-aarch64/anvil.dll",
+    "natives/macos-x86_64/libanvil.dylib",
+    "natives/macos-aarch64/libanvil.dylib",
+]
+
+native_digests = {}
+for rel in expected_natives:
+    src = Path("native/zig-out") / rel
+    native_digests[rel] = hashlib.sha256(src.read_bytes()).hexdigest()
+
+for bench_path in [
+    Path("fabric/runs/gametest/anvil-bench-fabric.json"),
+    Path("neoforge/runs/gametest/anvil-bench-neoforge.json"),
+]:
+    if not bench_path.is_file():
+        raise AssertionError(f"missing fresh benchmark report: {bench_path}")
+    report = json.loads(bench_path.read_text())
+    if report.get("error_count") != 0:
+        raise AssertionError(f"{bench_path}: non-zero error_count: {report}")
+    if report.get("checksum_matched") is not True:
+        raise AssertionError(f"{bench_path}: checksum_matched is not true: {report}")
+    if report.get("measured_pairs", 0) < 7:
+        raise AssertionError(f"{bench_path}: measured_pairs < 7: {report}")
+    if report.get("work_counters", {}).get("queries_executed", 0) <= 0:
+        raise AssertionError(f"{bench_path}: zero queries_executed: {report}")
+    print(
+        f"  OK {bench_path}: speedup={report['speedup_ratio']}x "
+        f"(Java {report['fallback_java_ms']['median']} ms -> Zig {report['active_native_ms']['median']} ms)"
+    )
+
+for loader, pattern in [
+    ("fabric", "fabric/build/libs/anvil-fabric-*.jar"),
+    ("neoforge", "neoforge/build/libs/anvil-neoforge-*.jar"),
+]:
+    jars = [
+        p for p in sorted(Path(".").glob(pattern))
+        if not p.name.endswith("-sources.jar") and not p.name.endswith("-dev.jar")
+    ]
+    if len(jars) != 1:
+        raise AssertionError(f"expected exactly 1 distributable {loader} JAR matching {pattern}, found: {jars}")
+    jar_path = jars[0]
+    with zipfile.ZipFile(jar_path, "r") as zf:
+        names = set(zf.namelist())
+        for rel in expected_natives:
+            if rel not in names:
+                raise AssertionError(f"{jar_path}: missing bundled native {rel}")
+            digest = hashlib.sha256(zf.read(rel)).hexdigest()
+            if digest != native_digests[rel]:
+                raise AssertionError(f"{jar_path}: SHA-256 mismatch for {rel}")
+    print(f"  OK {jar_path} ({jar_path.stat().st_size} bytes): all 6 target natives verified by SHA-256")
+PY
+
+echo "ALL ANVIL PHASE 0 VERIFICATION GATES PASSED."

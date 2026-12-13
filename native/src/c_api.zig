@@ -390,7 +390,7 @@ test "broadphase boundary cases: NaN, INFINITE fallback, buffer overflow, negati
         .min_x = 0.0,
         .min_y = 60.0,
         .min_z = 0.0,
-        .max_x = 5.0, // touches slot 10 min_x == 5.0
+        .max_x = 5.0,
         .max_y = 70.0,
         .max_z = 10.0,
     };
