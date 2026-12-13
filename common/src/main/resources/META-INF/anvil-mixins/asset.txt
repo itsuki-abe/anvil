@@ -1,0 +1,2 @@
+asset.StrictJsonParserMixin
+asset.ResourceMixin
