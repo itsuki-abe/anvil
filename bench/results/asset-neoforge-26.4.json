@@ -1,0 +1,20 @@
+{
+  "slice": "asset",
+  "loader": "neoforge",
+  "documents_per_pass": 3200,
+  "corpus_bytes_per_pass": 2117692,
+  "warmup_pairs": 12,
+  "measured_pairs": 7,
+  "error_count": 0,
+  "checksum_matched": true,
+  "structural_checksum_hex": "7236532c04e48ea4",
+  "fallback_java_ms": { "median": 21.992, "min": 14.279, "max": 49.971 },
+  "active_native_ms": { "median": 7.935, "min": 7.155, "max": 14.389 },
+  "speedup_ratio": 2.772,
+  "work_counters": {
+    "documents_parsed": 22400,
+    "bytes_scanned": 14823844,
+    "tokens_emitted": 999698,
+    "strings_unescaped": 0
+  }
+}
