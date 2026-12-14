@@ -352,7 +352,7 @@ public final class CullingNative {
         );
     }
 
-    public static void recordStats(MemorySegment statsSegment) {
+    private static void recordStats(MemorySegment statsSegment) {
         long[] buf = STATS_SCRATCH.get();
         MemorySegment.copy(statsSegment, ValueLayout.JAVA_LONG, 0L, buf, 0, 5);
         ACC_BATCHES.increment();

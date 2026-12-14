@@ -77,7 +77,7 @@ public final class AnvilShaderpackLoader {
 
     public record PreprocessOutcome(String glslSource, AnvilShaderDirectivesSnapshot directives) {}
 
-    public record PreprocessOutcomeV4(
+    record PreprocessOutcomeV4(
         String glslSource,
         AnvilShaderDirectivesSnapshot directives,
         AnvilShaderProgramLayoutV4Snapshot layout
@@ -378,7 +378,7 @@ public final class AnvilShaderpackLoader {
         );
     }
 
-    public static int defaultV4FlagsForStagePath(String path, int stageKind) {
+    static int defaultV4FlagsForStagePath(String path, int stageKind) {
         String lower = path.toLowerCase(Locale.ROOT);
         int slash = lower.lastIndexOf('/');
         String fileName = slash >= 0 ? lower.substring(slash + 1) : lower;
@@ -729,7 +729,7 @@ public final class AnvilShaderpackLoader {
         );
     }
 
-    public static PreprocessOutcomeV4 preprocessGlslV4Native(
+    static PreprocessOutcomeV4 preprocessGlslV4Native(
         ShaderNative api,
         AnvilShaderpackSource source,
         int entryFileIndex,
@@ -824,7 +824,7 @@ public final class AnvilShaderpackLoader {
         }
     }
 
-    public static PreprocessOutcomeV4 preprocessGlslV4Java(
+    static PreprocessOutcomeV4 preprocessGlslV4Java(
         AnvilShaderpackSource source,
         int entryFileIndex,
         int stageKind,

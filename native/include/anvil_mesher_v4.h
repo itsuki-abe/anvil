@@ -19,6 +19,7 @@ extern "C" {
 typedef enum AnvilMeshLighterMode {
     ANVIL_MESH_LIGHTER_VANILLA = 0,
     ANVIL_MESH_LIGHTER_NEOFORGE_ENHANCED = 1,
+    ANVIL_MESH_LIGHTER_FABRIC_INDIGO = 2,
 } AnvilMeshLighterMode;
 
 typedef enum AnvilMeshFaultMode {
@@ -31,6 +32,12 @@ typedef enum AnvilMeshFaultMode {
 #define ANVIL_QUAD_FLAG_HAS_CULL_DIR 2u
 #define ANVIL_QUAD_FLAG_PRECHECKED_VISIBLE 4u
 #define ANVIL_QUAD_FLAG_SKIP_FAST_CULL 8u
+
+#define ANVIL_MESH_CFG_FLAG_RAW_LIGHT_MSB 1u
+#define ANVIL_QUAD_EXT_FLAT_USE_CULL_POS 0x100u
+#define ANVIL_QUAD_EXT_HAS_SHADE_OVERRIDE 0x200u
+#define ANVIL_QUAD_EXT_NO_NOMINAL_DIR 0x400u
+#define ANVIL_QUAD_EXT2_PRELIT_FLUID 0x80000000u
 
 typedef struct AnvilMeshQuadInput {
     uint8_t local_x;

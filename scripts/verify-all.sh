@@ -122,7 +122,8 @@ echo "[4/6] Running Gradle JUnit 6 FFM tests, headless Fabric + NeoForge 26.4 Ga
 rm -rf fabric/runs/gametest/anvil-bench-*.json fabric/runs/gametest/world neoforge/runs/gametest/anvil-bench-*.json neoforge/runs/gametest/world
 ./gradlew :common:test --rerun :fabric:runGameTest :neoforge:runGameTestServer :fabric:build :neoforge:build
 
-echo "[5/6] Verifying benchmark JSON reports, JAR class hygiene, and 6-target native SHA-256 digests..."
+echo "[5/6] Verifying dual-loader Mixin bytecode targets, benchmark JSON reports, JAR class hygiene, and 6-target native SHA-256 digests..."
+python3 scripts/verify-mixin-targets.py --self-test
 python3 - << 'PY'
 import hashlib
 import json

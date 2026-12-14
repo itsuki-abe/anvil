@@ -5,6 +5,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+_Static_assert(ANVIL_GLSL_TYPE_UNKNOWN == 0, "ANVIL_GLSL_TYPE_UNKNOWN");
+_Static_assert(ANVIL_GLSL_TYPE_FLOAT == 1, "ANVIL_GLSL_TYPE_FLOAT");
+_Static_assert(ANVIL_GLSL_TYPE_MAT4 == 19, "ANVIL_GLSL_TYPE_MAT4");
+_Static_assert(ANVIL_SHADER_UNSUPPORTED_GEOMETRY == 1u, "ANVIL_SHADER_UNSUPPORTED_GEOMETRY");
+_Static_assert(ANVIL_SHADER_UNSUPPORTED_TESSELLATION == 2u, "ANVIL_SHADER_UNSUPPORTED_TESSELLATION");
+_Static_assert(ANVIL_SHADER_UNSUPPORTED_COMPUTE == 4u, "ANVIL_SHADER_UNSUPPORTED_COMPUTE");
+_Static_assert(ANVIL_SHADER_UNSUPPORTED_EXT == 8u, "ANVIL_SHADER_UNSUPPORTED_EXT");
+
 _Static_assert(sizeof(AnvilShaderUniformVar) == 24, "AnvilShaderUniformVar size");
 _Static_assert(_Alignof(AnvilShaderUniformVar) == 4, "AnvilShaderUniformVar align");
 _Static_assert(offsetof(AnvilShaderUniformVar, name_offset) == 0, "AnvilShaderUniformVar.name_offset");
@@ -28,6 +36,10 @@ static inline void verify_shader_v4_abi(void) {
     assert(ANVIL_SHADER_V4_FLAG_LOWER_SHADOW_SAMPLER == 512u);
     assert(ANVIL_SHADER_V4_FLAG_PULLED_TERRAIN_PASS == 1024u);
     assert(ANVIL_IRIS_BUILTINS_STD140_BYTES == 480u);
+    assert(ANVIL_GLSL_TYPE_FLOAT == 1);
+    assert(ANVIL_GLSL_TYPE_MAT4 == 19);
+    assert(ANVIL_SHADER_UNSUPPORTED_GEOMETRY == 1u);
+    assert(ANVIL_SHADER_UNSUPPORTED_EXT == 8u);
     assert(anvil_shader_preprocess_glsl_v4(NULL, 0u, NULL, 0u, NULL, NULL, 0u, NULL, NULL, NULL, NULL, 0u, NULL, 0u, NULL) == ANVIL_ERR_INVALID_ARG);
 }
 

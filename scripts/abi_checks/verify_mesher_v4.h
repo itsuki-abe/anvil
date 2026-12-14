@@ -5,6 +5,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
+_Static_assert(ANVIL_MESH_LIGHTER_VANILLA == 0, "ANVIL_MESH_LIGHTER_VANILLA");
+_Static_assert(ANVIL_MESH_LIGHTER_NEOFORGE_ENHANCED == 1, "ANVIL_MESH_LIGHTER_NEOFORGE_ENHANCED");
+_Static_assert(ANVIL_MESH_LIGHTER_FABRIC_INDIGO == 2, "ANVIL_MESH_LIGHTER_FABRIC_INDIGO");
+
+_Static_assert(ANVIL_MESH_CFG_FLAG_RAW_LIGHT_MSB == 1u, "ANVIL_MESH_CFG_FLAG_RAW_LIGHT_MSB");
+_Static_assert(ANVIL_QUAD_EXT_FLAT_USE_CULL_POS == 0x100u, "ANVIL_QUAD_EXT_FLAT_USE_CULL_POS");
+_Static_assert(ANVIL_QUAD_EXT_HAS_SHADE_OVERRIDE == 0x200u, "ANVIL_QUAD_EXT_HAS_SHADE_OVERRIDE");
+_Static_assert(ANVIL_QUAD_EXT_NO_NOMINAL_DIR == 0x400u, "ANVIL_QUAD_EXT_NO_NOMINAL_DIR");
+_Static_assert(ANVIL_QUAD_EXT2_PRELIT_FLUID == 0x80000000u, "ANVIL_QUAD_EXT2_PRELIT_FLUID");
+
 _Static_assert(sizeof(AnvilMeshQuadInput) == 88, "AnvilMeshQuadInput size");
 _Static_assert(_Alignof(AnvilMeshQuadInput) == 4, "AnvilMeshQuadInput align");
 _Static_assert(offsetof(AnvilMeshQuadInput, local_x) == 0, "AnvilMeshQuadInput.local_x");
@@ -54,6 +64,7 @@ static inline void verify_mesher_v4_abi(void) {
     assert(ANVIL_VOXEL_OPAQUE_FACE_SHIFT == 4u);
     assert(ANVIL_MESH_LIGHTER_VANILLA == 0);
     assert(ANVIL_MESH_LIGHTER_NEOFORGE_ENHANCED == 1);
+    assert(ANVIL_MESH_LIGHTER_FABRIC_INDIGO == 2);
     assert(ANVIL_MESH_FAULT_NONE == 0);
     assert(ANVIL_MESH_FAULT_FLAT_FULLBRIGHT_AO == 1);
     assert(ANVIL_MESH_FAULT_CULL_ALL_FACES == 2);
@@ -61,6 +72,11 @@ static inline void verify_mesher_v4_abi(void) {
     assert(ANVIL_QUAD_FLAG_HAS_CULL_DIR == 2u);
     assert(ANVIL_QUAD_FLAG_PRECHECKED_VISIBLE == 4u);
     assert(ANVIL_QUAD_FLAG_SKIP_FAST_CULL == 8u);
+    assert(ANVIL_MESH_CFG_FLAG_RAW_LIGHT_MSB == 1u);
+    assert(ANVIL_QUAD_EXT_FLAT_USE_CULL_POS == 0x100u);
+    assert(ANVIL_QUAD_EXT_HAS_SHADE_OVERRIDE == 0x200u);
+    assert(ANVIL_QUAD_EXT_NO_NOMINAL_DIR == 0x400u);
+    assert(ANVIL_QUAD_EXT2_PRELIT_FLUID == 0x80000000u);
     assert(anvil_mesh_compile_section_quads(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0u, NULL, NULL, NULL) == ANVIL_ERR_INVALID_ARG);
 }
 

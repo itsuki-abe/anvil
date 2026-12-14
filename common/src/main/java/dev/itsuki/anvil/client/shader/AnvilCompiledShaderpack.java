@@ -35,7 +35,7 @@ public record AnvilCompiledShaderpack(
         AnvilShaderDirectivesSnapshot directives
     ) {}
 
-    public int combinedUnsupportedFeatureFlags() {
+    int combinedUnsupportedFeatureFlags() {
         int mask = 0;
         for (PreprocessedStage stage : stages.values()) {
             if (stage.layoutV4() != null) {

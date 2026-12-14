@@ -20,7 +20,7 @@ import org.slf4j.LoggerFactory;
 
 public final class AnvilShaderPipelineController {
     private static final Logger LOGGER = LoggerFactory.getLogger("AnvilShaderPipeline");
-    public static final String SHADERPACK_PROPERTY = "anvil.shaderpack";
+    static final String SHADERPACK_PROPERTY = "anvil.shaderpack";
 
     public enum PipelineStatus {
         INACTIVE,
@@ -56,7 +56,7 @@ public final class AnvilShaderPipelineController {
         return lastFallbackReason;
     }
 
-    public static PipelineStatus evaluateRegistryStatus(ModuleRegistry registry) {
+    static PipelineStatus evaluateRegistryStatus(ModuleRegistry registry) {
         Objects.requireNonNull(registry, "registry");
         ModuleState st = registry.descriptor(AnvilModuleId.SHADER_PIPELINE).state();
         if (st == ModuleState.YIELDED_CONFLICT) {
@@ -73,7 +73,7 @@ public final class AnvilShaderPipelineController {
         shadowFaultMode = faultMode;
     }
 
-    public static int shadowFaultMode() {
+    static int shadowFaultMode() {
         return shadowFaultMode;
     }
 
@@ -146,7 +146,7 @@ public final class AnvilShaderPipelineController {
         return activateSource(source);
     }
 
-    public static PipelineStatus activateSource(AnvilShaderpackSource source) {
+    static PipelineStatus activateSource(AnvilShaderpackSource source) {
         Objects.requireNonNull(source, "source");
         synchronized (LOCK) {
             configuredPropertyChecked = true;

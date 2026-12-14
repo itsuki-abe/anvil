@@ -181,7 +181,7 @@ public final class ShaderNative {
         }
     }
 
-    public int preprocessGlslV4Raw(
+    int preprocessGlslV4Raw(
         MemorySegment blobUtf8Ptr,
         int blobUtf8Len,
         MemorySegment filesPtr,
@@ -305,7 +305,7 @@ public final class ShaderNative {
         );
     }
 
-    public static AnvilShaderProgramLayoutV4Snapshot readLayoutV4(
+    static AnvilShaderProgramLayoutV4Snapshot readLayoutV4(
         MemorySegment layoutSeg,
         MemorySegment uniformsSeg,
         MemorySegment namesSeg,

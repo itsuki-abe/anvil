@@ -1,6 +1,6 @@
 # Anvil
 
-Anvil is an optimization mod for Minecraft `26.4` on Fabric and NeoForge. It runs ten subsystems in a zero-libc Zig `0.16.0` shared library connected through the Java 25 Foreign Function and Memory API. Six server and shared modules accelerate entity broadphase queries, `VoxelShape` collisions, Perlin noise volumes, block light propagation, JSON data-pack parsing, and network packet codecs. Four client modules accelerate chunk visibility, translucent quad sorting, frustum and voxel DDA occlusion culling, immediate vertex packing, `NativeImage` spans, and shaderpack compilation.
+Anvil is an optimization mod for Minecraft `26.4` on Fabric and NeoForge. It runs ten subsystems in a zero-libc Zig `0.16.0` shared library connected through the Java 25 Foreign Function and Memory API. Six server and shared modules accelerate entity broadphase queries, `VoxelShape` collisions, Perlin noise volumes, block light propagation, JSON data-pack parsing, and network packet codecs. Four client modules accelerate SIMD terrain section meshing, chunk `VisGraph` flood-fill, translucent quad sorting, `SectionOcclusionGraph` Octree traversal, animated sprite upload culling, frustum and voxel DDA occlusion culling, immediate vertex packing, `NativeImage` spans, and multi-pass RenderPearl shaderpack execution.
 
 ## Build and verify
 
@@ -30,25 +30,25 @@ nix develop -c ./gradlew :fabric:build :neoforge:build
 
 The build writes two production JARs that bundle all six native targets and exclude test classes:
 
-- `fabric/build/libs/anvil-fabric-26.4-0.1.0.jar` is `1,076,187` bytes and targets Fabric Loader `0.20.1` or newer with Fabric API `0.169.3+26.4`.
-- `neoforge/build/libs/anvil-neoforge-26.4-0.1.0.jar` is `1,073,854` bytes and targets NeoForge `26.4.0.25-beta` or newer.
+- `fabric/build/libs/anvil-fabric-26.4-0.1.0.jar` is `1,434,990` bytes and targets Fabric Loader `0.20.1` or newer with Fabric API `0.169.3+26.4`.
+- `neoforge/build/libs/anvil-neoforge-26.4-0.1.0.jar` is `1,433,604` bytes and targets NeoForge `26.4.0.25-beta` or newer.
 
 ## Supported platforms
 
 Each mod JAR embeds six release binaries under `natives/<os>-<arch>/`:
 
-- `natives/linux-x86_64/libanvil.so` at `235,016` bytes
-- `natives/linux-aarch64/libanvil.so` at `185,224` bytes
-- `natives/windows-x86_64/anvil.dll` at `295,936` bytes
-- `natives/windows-aarch64/anvil.dll` at `177,664` bytes
-- `natives/macos-x86_64/libanvil.dylib` at `229,452` bytes
-- `natives/macos-aarch64/libanvil.dylib` at `217,824` bytes
+- `natives/linux-x86_64/libanvil.so` at `311,688` bytes
+- `natives/linux-aarch64/libanvil.so` at `242,440` bytes
+- `natives/windows-x86_64/anvil.dll` at `374,272` bytes
+- `natives/windows-aarch64/anvil.dll` at `234,496` bytes
+- `natives/macos-x86_64/libanvil.dylib` at `303,244` bytes
+- `natives/macos-aarch64/libanvil.dylib` at `267,072` bytes
 
-At startup, `NativeLoader` hashes the embedded binary with SHA-256 and extracts it into `<gameDir>/.anvil/natives/<targetId>/<sha256_prefix16>-<libFileName>` with an atomic rename. It then resolves all forty-six C-ABI v4 symbols through `SymbolLookup.libraryLookup`. On `x86_64` hosts with `AVX2` enabled in `CPUID` and `XGETBV`, `libanvil` dispatches 256-bit kernels containing `694` `%ymm` instructions isolated inside seven `avx2_*.zig` modules. Older `x86_64` hosts stay on baseline `SSE2` instructions. On unsupported operating systems, Anvil moves modules to `FALLBACK_JAVA` and runs Vanilla Java code.
+At startup, `NativeLoader` hashes the embedded binary with SHA-256 and extracts it into `<gameDir>/.anvil/natives/<targetId>/<sha256_prefix16>-<libFileName>` with an atomic rename. It then resolves all forty-six C-ABI v4 symbols through `SymbolLookup.libraryLookup`. On `x86_64` hosts with `AVX2` enabled in `CPUID` and `XGETBV`, `libanvil` dispatches 256-bit kernels containing `1,015` `%ymm` instructions isolated inside seven `avx2_*.zig` modules. Older `x86_64` hosts stay on baseline `SSE2` instructions. On unsupported operating systems, Anvil moves modules to `FALLBACK_JAVA` and runs Vanilla Java code.
 
 ## Configure modules and conflict yield
 
-`AnvilMixinPlugin` checks environment side, loaded mod IDs, and JVM properties before Mixin injection. Dedicated servers load only the six static Mixins and fifteen dynamic server Mixins while keeping all twenty dynamic client Mixins unloaded. When another installed mod owns a domain, Anvil sets that module to `YIELDED_CONFLICT` and skips its Mixins.
+`AnvilMixinPlugin` checks environment side, loaded mod IDs, and JVM properties before Mixin injection. Dedicated servers load only the six static Mixins and fifteen dynamic server Mixins while keeping all thirty-five dynamic client Mixins unloaded. When another installed mod owns a domain, Anvil sets that module to `YIELDED_CONFLICT` and skips its Mixins.
 
 | Module | Server state | GPU client state | Yield mod IDs | Accelerated subsystem |
 | --- | --- | --- | --- | --- |
@@ -58,16 +58,17 @@ At startup, `NativeLoader` hashes the embedded binary with SHA-256 and extracts 
 | `LIGHTING_REDSTONE` | `ACTIVE_NATIVE` | `ACTIVE_NATIVE` | `lithium` | Off-heap `BlockLightEngine` decrease and increase breadth-first queues |
 | `ASSET_STARTUP` | `ACTIVE_NATIVE` | `ACTIVE_NATIVE` | None | Direct UTF-8 SIMD `StrictJsonParser` tape scanner and `JsonElement` materializer |
 | `NETWORK_CODEC` | `ACTIVE_NATIVE` | `ACTIVE_NATIVE` | `krypton` | Zero-`Unsafe` Netty `Varint21` packet framing and RFC 1950 zlib compression |
-| `CHUNK_RENDER` | `FALLBACK_JAVA` | `ACTIVE_NATIVE` | `sodium`, `embeddium` | 4,096-bit `VisGraph` flood-fill and `AVX2` radix translucent quad depth sorting |
-| `CLIENT_CULLING` | `FALLBACK_JAVA` | `ACTIVE_NATIVE` | `entityculling`, `moreculling` | Eight-wide `AVX2` frustum test, nine-ray voxel DDA occlusion culler, Dynamic FPS, and FastQuit |
+| `CHUNK_RENDER` | `FALLBACK_JAVA` | `ACTIVE_NATIVE` | `sodium`, `embeddium` | SIMD `SectionCompiler` terrain mesher with Vanilla, Indigo, and NeoForge AO, 4,096-bit `VisGraph` BFS, and `AVX2` quad sort |
+| `CLIENT_CULLING` | `FALLBACK_JAVA` | `ACTIVE_NATIVE` | `entityculling`, `moreculling` | Native `SectionOcclusionGraph` BFS and `AVX2` Octree frustum walk, AOVT block sprite upload culler, nine-ray voxel DDA culler, Dynamic FPS, and FastQuit |
 | `BATCH_IMMEDIATE` | `FALLBACK_JAVA` | `ACTIVE_NATIVE` | `immediatelyfast` | `AVX2` `BakedQuad` pose transform and vertex packer plus `NativeImage` RGBA SIMD kernels |
-| `SHADER_PIPELINE` | `FALLBACK_JAVA` | `ACTIVE_NATIVE` | `iris`, `oculus`, `optifine` | Native `shaders.properties` parser, `#include` GLSL preprocessor with `shaderc` SPIR-V validation, and `AVX2` shadow cascade culler |
+| `SHADER_PIPELINE` | `FALLBACK_JAVA` | `ACTIVE_NATIVE` | `iris`, `oculus`, `optifine` | GLSL v4 `std140` reflection preprocessor, `shaderc` SPIR-V compiler, `AVX2` shadow cascade culler, and multi-pass RenderPearl shaderpack renderer |
 
 Set JVM system properties at launch to override module selection:
 
 - `-Danvil.disable=true` disables every Anvil module and skips every Mixin.
 - `-Danvil.module.chunk_render=false` disables one module by lowercase key.
 - `-Danvil.forceJavaFallback=true` keeps Mixins loaded for differential tests while routing execution to `FALLBACK_JAVA`.
+- `-Danvil.shaderpack=<path>` activates a zip or directory shaderpack in `AnvilShaderPipelineController` at client startup.
 
 ## Run parity tests and benchmarks
 
@@ -79,7 +80,7 @@ nix develop -c ./gradlew :neoforge:runGameTestServer
 nix develop -c ./scripts/verify-client.sh
 ```
 
-Server runs on Fabric and NeoForge activate six modules simultaneously and verify thirteen fault-injection negative controls. Headless Wayland Vulkan 1.4 and OpenGL 4.6 `ClientGameTest` runs on Fabric via `:fabric:runClientGameTest` activate all ten modules simultaneously, while NeoForge runs `:neoforge:runGameTestServer` plus NeoForge client bytecode and FFM parity verification. Each Fabric GPU backend verifies `854 x 480` screenshots at `0.0000` mean squared error on Intel UHD Graphics 730 and software `llvmpipe` plus ten negative controls.
+Server runs on Fabric and NeoForge activate six modules simultaneously and verify thirteen fault-injection negative controls. Headless Wayland Vulkan 1.4 and OpenGL 4.6 `ClientGameTest` runs on Fabric via `:fabric:runClientGameTest` activate all ten modules simultaneously, while NeoForge runs `:neoforge:runGameTestServer` plus dual-loader Mixin bytecode and FFM parity verification. Each Fabric GPU backend verifies `854 x 480` Vanilla screenshots at `0.0000` mean squared error on Intel UHD Graphics 730 and software `llvmpipe`, live multi-pass RenderPearl shaded world rendering at `910.3913` Vulkan and `910.3912` OpenGL mean squared error with `0.0000` frame-to-frame determinism, and fourteen negative controls.
 
 | Workload across `7` alternating pairs | Runtime | `FALLBACK_JAVA` median | `ACTIVE_NATIVE` median | Speedup or reduction |
 | --- | --- | --- | --- | --- |
@@ -87,25 +88,25 @@ Server runs on Fabric and NeoForge activate six modules simultaneously and verif
 | `ServerLevel.tick` with `1,024` entities | NeoForge `26.4.0.25-beta` server | `14.418 ms` | `10.301 ms` | `28.6%` tick time saved |
 | `ENTITY_SPATIAL` `1,024` broadphase queries | Fabric `26.4` server | `4.308 ms` | `2.544 ms` | `1.694x` |
 | `ENTITY_SPATIAL` `1,024` broadphase queries | NeoForge `26.4.0.25-beta` server | `3.880 ms` | `2.146 ms` | `1.808x` |
-| `ENTITY_SPATIAL` `2,048` `Entity.collideWithShapes` sweeps | Fabric `26.4` server | `6.585 ms` | `2.398 ms` | `2.746x` |
-| `ENTITY_SPATIAL` `2,048` `Entity.collideWithShapes` sweeps | NeoForge `26.4.0.25-beta` server | `6.681 ms` | `2.089 ms` | `3.199x` |
-| `ENTITY_SPATIAL` `512` `Entity.collideBoundingBox` sweeps | Fabric `26.4` server | `5.417 ms` | `4.482 ms` | `1.209x` |
-| `ENTITY_SPATIAL` `512` `Entity.collideBoundingBox` sweeps | NeoForge `26.4.0.25-beta` server | `5.494 ms` | `4.595 ms` | `1.195x` |
-| `WORLDGEN_IO` `32` chunk volumes across `6` octaves | Fabric `26.4` server | `37.329 ms` | `13.031 ms` | `2.865x` |
-| `WORLDGEN_IO` `32` chunk volumes across `6` octaves | NeoForge `26.4.0.25-beta` server | `37.566 ms` | `13.382 ms` | `2.807x` |
-| `LIGHTING_REDSTONE` `6` block-light BFS waves | Fabric `26.4` server | `5.601 ms` | `2.068 ms` | `2.708x` |
-| `LIGHTING_REDSTONE` `6` block-light BFS waves | NeoForge `26.4.0.25-beta` server | `5.550 ms` | `2.014 ms` | `2.757x` |
-| `ASSET_STARTUP` `3,200` data-pack JSON documents | Fabric `26.4` server | `16.285 ms` | `6.900 ms` | `2.360x` |
-| `ASSET_STARTUP` `3,200` data-pack JSON documents | NeoForge `26.4.0.25-beta` server | `15.934 ms` | `7.709 ms` | `2.067x` |
-| `NETWORK_CODEC` `256` packets and `1,071,168` payload bytes | Fabric `26.4` server | `24.476 ms` | `9.778 ms` | `2.503x` |
-| `NETWORK_CODEC` `256` packets and `1,071,168` payload bytes | NeoForge `26.4.0.25-beta` server | `23.562 ms` | `9.202 ms` | `2.561x` |
-| `CHUNK_RENDER` `VisGraph` BFS and translucent quad sort | Fabric `26.4` Vulkan 1.4 | `25.8724 ms` | `11.1708 ms` | `2.3161x` |
-| `CHUNK_RENDER` `VisGraph` BFS and translucent quad sort | Fabric `26.4` OpenGL 4.6 | `27.8309 ms` | `11.4677 ms` | `2.4269x` |
-| `CLIENT_CULLING` `200` entity and block-entity extract and submit passes | Fabric `26.4` Vulkan 1.4 | `25.8385 ms` | `8.1877 ms` | `3.1558x` |
-| `CLIENT_CULLING` `200` entity and block-entity extract and submit passes | Fabric `26.4` OpenGL 4.6 | `13.6988 ms` | `7.2751 ms` | `1.8830x` |
-| `BATCH_IMMEDIATE` `BakedQuad` vertex packing and `NativeImage` RGBA batch | Fabric `26.4` Vulkan 1.4 | `1.0838 ms` | `0.5406 ms` | `2.0048x` |
-| `BATCH_IMMEDIATE` `BakedQuad` vertex packing and `NativeImage` RGBA batch | Fabric `26.4` OpenGL 4.6 | `1.0857 ms` | `0.4717 ms` | `2.3017x` |
-| `SHADER_PIPELINE` GLSL `#include` preprocessing and shadow cascade cull | Fabric `26.4` Vulkan 1.4 | `10.3702 ms` | `2.6381 ms` | `3.9309x` |
-| `SHADER_PIPELINE` GLSL `#include` preprocessing and shadow cascade cull | Fabric `26.4` OpenGL 4.6 | `6.7325 ms` | `2.7556 ms` | `2.4432x` |
+| `ENTITY_SPATIAL` `2,048` `Entity.collideWithShapes` sweeps | Fabric `26.4` server | `8.861 ms` | `5.005 ms` | `1.771x` |
+| `ENTITY_SPATIAL` `2,048` `Entity.collideWithShapes` sweeps | NeoForge `26.4.0.25-beta` server | `6.655 ms` | `2.171 ms` | `3.065x` |
+| `ENTITY_SPATIAL` `512` `Entity.collideBoundingBox` sweeps | Fabric `26.4` server | `5.820 ms` | `5.244 ms` | `1.110x` |
+| `ENTITY_SPATIAL` `512` `Entity.collideBoundingBox` sweeps | NeoForge `26.4.0.25-beta` server | `5.837 ms` | `4.801 ms` | `1.216x` |
+| `WORLDGEN_IO` `32` chunk volumes across `6` octaves | Fabric `26.4` server | `40.928 ms` | `13.898 ms` | `2.945x` |
+| `WORLDGEN_IO` `32` chunk volumes across `6` octaves | NeoForge `26.4.0.25-beta` server | `38.104 ms` | `13.432 ms` | `2.837x` |
+| `LIGHTING_REDSTONE` `6` block-light BFS waves | Fabric `26.4` server | `6.719 ms` | `2.484 ms` | `2.705x` |
+| `LIGHTING_REDSTONE` `6` block-light BFS waves | NeoForge `26.4.0.25-beta` server | `5.564 ms` | `1.991 ms` | `2.794x` |
+| `ASSET_STARTUP` `3,200` data-pack JSON documents | Fabric `26.4` server | `17.102 ms` | `7.066 ms` | `2.420x` |
+| `ASSET_STARTUP` `3,200` data-pack JSON documents | NeoForge `26.4.0.25-beta` server | `15.072 ms` | `7.039 ms` | `2.141x` |
+| `NETWORK_CODEC` `256` packets and `1,071,168` payload bytes | Fabric `26.4` server | `25.164 ms` | `10.132 ms` | `2.484x` |
+| `NETWORK_CODEC` `256` packets and `1,071,168` payload bytes | NeoForge `26.4.0.25-beta` server | `24.382 ms` | `9.843 ms` | `2.477x` |
+| `CHUNK_RENDER` SIMD terrain section mesher, `VisGraph`, and quad sort | Fabric `26.4` Vulkan 1.4 | `37.1689 ms` | `15.9985 ms` | `2.3233x` |
+| `CHUNK_RENDER` SIMD terrain section mesher, `VisGraph`, and quad sort | Fabric `26.4` OpenGL 4.6 | `32.0197 ms` | `14.6628 ms` | `2.1837x` |
+| `CLIENT_CULLING` section-graph Octree, AOVT sprite cull, and entity DDA | Fabric `26.4` Vulkan 1.4 | `41.5772 ms` | `19.9679 ms` | `2.0822x` |
+| `CLIENT_CULLING` section-graph Octree, AOVT sprite cull, and entity DDA | Fabric `26.4` OpenGL 4.6 | `33.7659 ms` | `20.4368 ms` | `1.6522x` |
+| `BATCH_IMMEDIATE` `BakedQuad` vertex packing and `NativeImage` RGBA batch | Fabric `26.4` Vulkan 1.4 | `2.0181 ms` | `0.9029 ms` | `2.2351x` |
+| `BATCH_IMMEDIATE` `BakedQuad` vertex packing and `NativeImage` RGBA batch | Fabric `26.4` OpenGL 4.6 | `2.1036 ms` | `0.8834 ms` | `2.3811x` |
+| `SHADER_PIPELINE` GLSL v4 reflection, shadow cascade cull, and RenderPearl pipeline | Fabric `26.4` Vulkan 1.4 | `12.9018 ms` | `4.1135 ms` | `3.1364x` |
+| `SHADER_PIPELINE` GLSL v4 reflection, shadow cascade cull, and RenderPearl pipeline | Fabric `26.4` OpenGL 4.6 | `12.7722 ms` | `5.4348 ms` | `2.3501x` |
 
 Read the [Anvil architecture explanation](docs/architecture.md) for C-ABI v4 struct rules, memory ownership, server and client kernel algorithms, run ranges, and Java Flight Recorder limiter data.

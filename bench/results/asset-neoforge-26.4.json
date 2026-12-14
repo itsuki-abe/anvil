@@ -8,9 +8,9 @@
   "error_count": 0,
   "checksum_matched": true,
   "structural_checksum_hex": "7236532c04e48ea4",
-  "fallback_java_ms": { "median": 15.934, "min": 13.558, "max": 39.574 },
-  "active_native_ms": { "median": 7.709, "min": 6.596, "max": 9.957 },
-  "speedup_ratio": 2.067,
+  "fallback_java_ms": { "median": 15.072, "min": 13.870, "max": 20.511 },
+  "active_native_ms": { "median": 7.039, "min": 6.549, "max": 10.937 },
+  "speedup_ratio": 2.141,
   "work_counters": {
     "documents_parsed": 22400,
     "bytes_scanned": 14823844,

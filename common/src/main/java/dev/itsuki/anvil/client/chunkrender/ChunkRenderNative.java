@@ -185,7 +185,7 @@ public final class ChunkRenderNative {
         );
     }
 
-    public static int invokeRuntimeMeshCompileSectionQuads(
+    static int invokeRuntimeMeshCompileSectionQuads(
         MemorySegment voxelFlags8000,
         MemorySegment voxelShadeF32Bits8000,
         MemorySegment voxelLightU328000,
@@ -334,7 +334,7 @@ public final class ChunkRenderNative {
         }
     }
 
-    public int meshCompileSectionQuadsRaw(
+    int meshCompileSectionQuadsRaw(
         MemorySegment voxelFlags8000,
         MemorySegment voxelShadeF32Bits8000,
         MemorySegment voxelLightU328000,
