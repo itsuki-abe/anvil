@@ -49,10 +49,36 @@ import org.joml.Matrix4f;
 import org.joml.Vector3d;
 import org.joml.Vector3f;
 import org.joml.Vector4f;
+import dev.itsuki.anvil.AnvilBootstrap;
+import dev.itsuki.anvil.mixin.client.culling.FrustumAccessor;
 import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.module.ModuleRegistry;
+import java.io.InputStream;
+import java.lang.classfile.AccessFlags;
+import java.lang.classfile.ClassFile;
+import java.lang.classfile.ClassModel;
+import java.lang.classfile.ClassTransform;
+import java.lang.classfile.MethodModel;
+import java.lang.constant.ClassDesc;
+import java.lang.constant.ConstantDescs;
+import java.lang.constant.MethodTypeDesc;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.IdentityHashMap;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
+import net.minecraft.client.renderer.Octree;
+import net.minecraft.client.renderer.SectionOcclusionGraph;
+import net.minecraft.client.renderer.ViewArea;
+import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
+import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.state.level.ChunkLoadingRenderState;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -1053,5 +1079,706 @@ class SectionGraphAndSpriteCullTest {
         assertFalse(AnvilDynamicFpsController.shouldYieldToLoadedMod(id -> false));
         assertTrue(AnvilFastQuitManager.shouldYieldToLoadedMod("fastquit"::equals));
         assertFalse(AnvilFastQuitManager.shouldYieldToLoadedMod(id -> false));
+    }
+
+    private static final class TestAccessorFrustum extends Frustum implements FrustumAccessor {
+        private final Matrix4f capturedMatrix;
+        private final Vector4f capturedViewVec;
+
+        TestAccessorFrustum(Matrix4f modelView, Matrix4f projection) {
+            super(modelView, projection);
+            this.capturedMatrix = projection.mul(modelView, new Matrix4f());
+            this.capturedViewVec = this.capturedMatrix.transformTranspose(new Vector4f(0.0F, 0.0F, 1.0F, 0.0F));
+        }
+
+        @Override
+        public Matrix4f anvil$getMatrix() {
+            return this.capturedMatrix;
+        }
+
+        @Override
+        public Vector4f anvil$getViewVector() {
+            return this.capturedViewVec;
+        }
+    }
+
+    public static final class MixinShadowBridge {
+        private static final IdentityHashMap<Object, HarnessBinding> BINDINGS = new IdentityHashMap<>();
+        private static final IdentityHashMap<Object, Boolean> CANCELLED = new IdentityHashMap<>();
+        private static final IdentityHashMap<Object, Object> RETURN_VALUES = new IdentityHashMap<>();
+
+        private MixinShadowBridge() {}
+
+        static synchronized void register(Object mixinInstance, HarnessBinding binding) {
+            BINDINGS.put(mixinInstance, binding);
+        }
+
+        static synchronized void unregister(Object mixinInstance) {
+            BINDINGS.remove(mixinInstance);
+        }
+
+        public static synchronized void markCancelled(Object callback) {
+            CANCELLED.put(callback, Boolean.TRUE);
+        }
+
+        public static synchronized void recordReturnValue(Object callback, Object value) {
+            CANCELLED.put(callback, Boolean.TRUE);
+            RETURN_VALUES.put(callback, value);
+        }
+
+        static synchronized boolean consumeCancelled(Object callback) {
+            return Boolean.TRUE.equals(CANCELLED.remove(callback));
+        }
+
+        static synchronized Object consumeReturnValue(Object callback) {
+            return RETURN_VALUES.remove(callback);
+        }
+
+        private static synchronized HarnessBinding lookup(Object mixinInstance) {
+            HarnessBinding binding = BINDINGS.get(mixinInstance);
+            if (binding == null) {
+                throw new IllegalStateException("Unregistered SectionOcclusionGraphMixin test instance");
+            }
+            return binding;
+        }
+
+        public static void scheduleFullUpdate(Object self, CameraRenderState camera) {
+            lookup(self).onScheduleFullUpdate(camera);
+        }
+
+        public static void invalidateIfNeeded(Object self, CameraRenderState camera, int fov) {
+            lookup(self).onInvalidateIfNeeded(camera, fov);
+        }
+
+        public static void updateEmptySections(Object self, LongOpenHashSet added, LongOpenHashSet removed) {
+            lookup(self).onUpdateEmptySections(added, removed);
+        }
+
+        public static void updateLoadedChunks(Object self, LongOpenHashSet added, LongOpenHashSet removed) {
+            lookup(self).onUpdateLoadedChunks(added, removed);
+        }
+
+        public static void addSectionsInFrustum(
+            Object self,
+            Frustum frustum,
+            List<SectionRenderDispatcher.RenderSection> visible,
+            List<SectionRenderDispatcher.RenderSection> nearby
+        ) {
+            lookup(self).onAddSectionsInFrustum(frustum, visible, nearby);
+        }
+    }
+
+    private static final class HarnessBinding implements AutoCloseable {
+        private static final String MIXIN_BINARY_NAME = "dev.itsuki.anvil.mixin.client.culling.SectionOcclusionGraphMixin";
+        private static final String CI_NAME = "org.spongepowered.asm.mixin.injection.callback.CallbackInfo";
+        private static final String CIR_NAME = "org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable";
+
+        private final Object mixinInstance;
+        private final Class<?> ciClass;
+        private final Class<?> cirClass;
+        private final SectionOcclusionGraph vanillaGraph;
+        private final AtomicInteger syncRebuilds = new AtomicInteger();
+
+        private final Field mixinNeedsFullUpdate;
+        private final Field mixinFullUpdateTask;
+        private final Field mixinViewArea;
+        private final Field mixinNeedsFrustumUpdate;
+        private final Field mixinEmptySections;
+        private final Field mixinLoadedChunks;
+        private final Field mixinBridgeField;
+
+        private final Field vanillaNeedsFullUpdate;
+        private final Field vanillaEmptySections;
+        private final Field vanillaLoadedChunks;
+        private final Method vanillaFullUpdateLambda;
+
+        private final Method onWaitAndReset;
+        private final Method onConsumeFrustumUpdate;
+        private final Method onSchedulePropagationFrom;
+        private final Method onUpdate;
+        private final Method onAddSections;
+        private final Method onEnsureDebugNode;
+        private final Method onEnsureDebugOctree;
+
+        HarnessBinding(SectionOcclusionGraph vanillaGraph) throws Exception {
+            this.vanillaGraph = vanillaGraph;
+            MixinClasses loaded = loadConcreteMixinClasses();
+            Class<?> mixinClass = loaded.mixinClass();
+            this.ciClass = loaded.ciClass();
+            this.cirClass = loaded.cirClass();
+            this.mixinInstance = mixinClass.getDeclaredConstructor().newInstance();
+
+            this.mixinNeedsFullUpdate = field(mixinClass, "needsFullUpdate");
+            this.mixinFullUpdateTask = field(mixinClass, "fullUpdateTask");
+            this.mixinViewArea = field(mixinClass, "viewArea");
+            this.mixinNeedsFrustumUpdate = field(mixinClass, "needsFrustumUpdate");
+            this.mixinEmptySections = field(mixinClass, "emptySections");
+            this.mixinLoadedChunks = field(mixinClass, "loadedChunks");
+            this.mixinBridgeField = field(mixinClass, "anvil$graphBridge");
+
+            this.mixinNeedsFullUpdate.setBoolean(this.mixinInstance, true);
+            this.mixinNeedsFrustumUpdate.set(this.mixinInstance, new AtomicBoolean(false));
+            this.mixinEmptySections.set(this.mixinInstance, new LongOpenHashSet());
+            this.mixinLoadedChunks.set(this.mixinInstance, new LongOpenHashSet());
+
+            this.vanillaNeedsFullUpdate = field(SectionOcclusionGraph.class, "needsFullUpdate");
+            this.vanillaEmptySections = field(SectionOcclusionGraph.class, "emptySections");
+            this.vanillaLoadedChunks = field(SectionOcclusionGraph.class, "loadedChunks");
+            this.vanillaFullUpdateLambda = SectionOcclusionGraph.class.getDeclaredMethod(
+                "lambda$scheduleFullUpdate$0",
+                CameraRenderState.class,
+                LongOpenHashSet.class,
+                LongOpenHashSet.class
+            );
+            this.vanillaFullUpdateLambda.setAccessible(true);
+
+            this.onWaitAndReset = method(mixinClass, "anvil$onWaitAndReset", ViewArea.class, this.ciClass);
+            this.onConsumeFrustumUpdate = method(mixinClass, "anvil$consumeFrustumUpdate", this.cirClass);
+            this.onSchedulePropagationFrom = method(
+                mixinClass,
+                "anvil$schedulePropagationFrom",
+                SectionRenderDispatcher.RenderSection.class,
+                this.ciClass
+            );
+            this.onUpdate = method(
+                mixinClass,
+                "anvil$update",
+                CameraRenderState.class,
+                int.class,
+                ChunkLoadingRenderState.class,
+                this.ciClass
+            );
+            this.onAddSections = method(
+                mixinClass,
+                "anvil$addSectionsInFrustum",
+                Frustum.class,
+                List.class,
+                List.class,
+                this.ciClass
+            );
+            this.onEnsureDebugNode = method(
+                mixinClass,
+                "anvil$ensureDebugNodeState",
+                SectionRenderDispatcher.RenderSection.class,
+                this.cirClass
+            );
+            this.onEnsureDebugOctree = method(
+                mixinClass,
+                "anvil$ensureDebugOctreeState",
+                this.cirClass
+            );
+
+            MixinShadowBridge.register(this.mixinInstance, this);
+        }
+
+        private record MixinClasses(Class<?> mixinClass, Class<?> ciClass, Class<?> cirClass) {}
+
+        private static Field field(Class<?> owner, String name) throws Exception {
+            Field f = owner.getDeclaredField(name);
+            f.setAccessible(true);
+            return f;
+        }
+
+        private static Method method(Class<?> owner, String name, Class<?>... params) throws Exception {
+            Method m = owner.getDeclaredMethod(name, params);
+            m.setAccessible(true);
+            return m;
+        }
+
+        private static byte[] buildCallbackInfoBytes(ClassDesc selfDesc, ClassDesc superDesc, ClassDesc bridgeDesc, boolean withReturnVal) {
+            return ClassFile.of().build(selfDesc, cb -> {
+                cb.withFlags(ClassFile.ACC_PUBLIC);
+                cb.withSuperclass(superDesc);
+                cb.withMethodBody(ConstantDescs.INIT_NAME, ConstantDescs.MTD_void, ClassFile.ACC_PUBLIC, code -> {
+                    code.aload(0);
+                    code.invokespecial(superDesc, ConstantDescs.INIT_NAME, ConstantDescs.MTD_void);
+                    code.return_();
+                });
+                cb.withMethodBody("cancel", ConstantDescs.MTD_void, ClassFile.ACC_PUBLIC, code -> {
+                    code.aload(0);
+                    code.invokestatic(
+                        bridgeDesc,
+                        "markCancelled",
+                        MethodTypeDesc.of(ConstantDescs.CD_void, ConstantDescs.CD_Object)
+                    );
+                    code.return_();
+                });
+                if (withReturnVal) {
+                    cb.withMethodBody(
+                        "setReturnValue",
+                        MethodTypeDesc.of(ConstantDescs.CD_void, ConstantDescs.CD_Object),
+                        ClassFile.ACC_PUBLIC,
+                        code -> {
+                            code.aload(0);
+                            code.aload(1);
+                            code.invokestatic(
+                                bridgeDesc,
+                                "recordReturnValue",
+                                MethodTypeDesc.of(ConstantDescs.CD_void, ConstantDescs.CD_Object, ConstantDescs.CD_Object)
+                            );
+                            code.return_();
+                        }
+                    );
+                }
+            });
+        }
+
+        private static MixinClasses loadConcreteMixinClasses() throws Exception {
+            ClassLoader parent = SectionGraphAndSpriteCullTest.class.getClassLoader();
+            String resPath = MIXIN_BINARY_NAME.replace('.', '/') + ".class";
+            byte[] rawBytes;
+            try (InputStream in = parent.getResourceAsStream(resPath)) {
+                assertNotNull(in, "Missing SectionOcclusionGraphMixin class bytes");
+                rawBytes = in.readAllBytes();
+            }
+
+            ClassDesc bridgeDesc = ClassDesc.of(MixinShadowBridge.class.getName());
+            ClassDesc ciDesc = ClassDesc.of(CI_NAME);
+            ClassDesc cirDesc = ClassDesc.of(CIR_NAME);
+            ClassDesc camDesc = ClassDesc.of(CameraRenderState.class.getName());
+            ClassDesc setDesc = ClassDesc.of(LongOpenHashSet.class.getName());
+            ClassDesc frustumDesc = ClassDesc.of(Frustum.class.getName());
+            ClassDesc listDesc = ClassDesc.of(List.class.getName());
+
+            byte[] ciBytes = buildCallbackInfoBytes(ciDesc, ConstantDescs.CD_Object, bridgeDesc, false);
+            byte[] cirBytes = buildCallbackInfoBytes(cirDesc, ciDesc, bridgeDesc, true);
+
+            ClassFile cf = ClassFile.of();
+            ClassModel model = cf.parse(rawBytes);
+            byte[] transformed = cf.transformClass(model, ClassTransform.ofStateful(() -> (builder, element) -> {
+                if (element instanceof AccessFlags flags) {
+                    builder.withFlags(flags.flagsMask() & ~Modifier.ABSTRACT);
+                    return;
+                }
+                if (element instanceof MethodModel mm) {
+                    String mName = mm.methodName().stringValue();
+                    if ("scheduleFullUpdate".equals(mName)) {
+                        builder.withMethodBody(
+                            mName,
+                            mm.methodTypeSymbol(),
+                            mm.flags().flagsMask() & ~Modifier.ABSTRACT,
+                            code -> {
+                                code.aload(0);
+                                code.aload(1);
+                                code.invokestatic(
+                                    bridgeDesc,
+                                    "scheduleFullUpdate",
+                                    MethodTypeDesc.of(ConstantDescs.CD_void, ConstantDescs.CD_Object, camDesc)
+                                );
+                                code.return_();
+                            }
+                        );
+                        return;
+                    }
+                    if ("invalidateIfNeeded".equals(mName)) {
+                        builder.withMethodBody(
+                            mName,
+                            mm.methodTypeSymbol(),
+                            mm.flags().flagsMask() & ~Modifier.ABSTRACT,
+                            code -> {
+                                code.aload(0);
+                                code.aload(1);
+                                code.iload(2);
+                                code.invokestatic(
+                                    bridgeDesc,
+                                    "invalidateIfNeeded",
+                                    MethodTypeDesc.of(
+                                        ConstantDescs.CD_void,
+                                        ConstantDescs.CD_Object,
+                                        camDesc,
+                                        ConstantDescs.CD_int
+                                    )
+                                );
+                                code.return_();
+                            }
+                        );
+                        return;
+                    }
+                    if ("updateEmptySections".equals(mName) || "updateLoadedChunks".equals(mName)) {
+                        builder.withMethodBody(
+                            mName,
+                            mm.methodTypeSymbol(),
+                            mm.flags().flagsMask() & ~Modifier.ABSTRACT,
+                            code -> {
+                                code.aload(0);
+                                code.aload(1);
+                                code.aload(2);
+                                code.invokestatic(
+                                    bridgeDesc,
+                                    mName,
+                                    MethodTypeDesc.of(ConstantDescs.CD_void, ConstantDescs.CD_Object, setDesc, setDesc)
+                                );
+                                code.return_();
+                            }
+                        );
+                        return;
+                    }
+                    if ("addSectionsInFrustum".equals(mName)) {
+                        builder.withMethodBody(
+                            mName,
+                            mm.methodTypeSymbol(),
+                            mm.flags().flagsMask() & ~Modifier.ABSTRACT,
+                            code -> {
+                                code.aload(0);
+                                code.aload(1);
+                                code.aload(2);
+                                code.aload(3);
+                                code.invokestatic(
+                                    bridgeDesc,
+                                    "addSectionsInFrustum",
+                                    MethodTypeDesc.of(
+                                        ConstantDescs.CD_void,
+                                        ConstantDescs.CD_Object,
+                                        frustumDesc,
+                                        listDesc,
+                                        listDesc
+                                    )
+                                );
+                                code.return_();
+                            }
+                        );
+                        return;
+                    }
+                }
+                builder.with(element);
+            }));
+
+            final class InMemoryMixinLoader extends ClassLoader {
+                InMemoryMixinLoader(ClassLoader parentLoader) {
+                    super(parentLoader);
+                }
+
+                Class<?> define(String name, byte[] bytes) {
+                    return defineClass(name, bytes, 0, bytes.length);
+                }
+            }
+            InMemoryMixinLoader child = new InMemoryMixinLoader(parent);
+            Class<?> ciCls = child.define(CI_NAME, ciBytes);
+            Class<?> cirCls = child.define(CIR_NAME, cirBytes);
+            Class<?> mixinCls = child.define(MIXIN_BINARY_NAME, transformed);
+            return new MixinClasses(mixinCls, ciCls, cirCls);
+        }
+
+        private Object newCi() throws Exception {
+            return this.ciClass.getDeclaredConstructor().newInstance();
+        }
+
+        private Object newCir() throws Exception {
+            return this.cirClass.getDeclaredConstructor().newInstance();
+        }
+
+        void waitAndReset(ViewArea area) throws Exception {
+            this.vanillaGraph.waitAndReset(area);
+            this.mixinViewArea.set(this.mixinInstance, area);
+            if (area != null) {
+                this.mixinNeedsFullUpdate.setBoolean(this.mixinInstance, true);
+            } else {
+                ((LongOpenHashSet) this.mixinEmptySections.get(this.mixinInstance)).clear();
+                ((LongOpenHashSet) this.mixinLoadedChunks.get(this.mixinInstance)).clear();
+            }
+            Object ci = newCi();
+            this.onWaitAndReset.invoke(this.mixinInstance, area, ci);
+            MixinShadowBridge.consumeCancelled(ci);
+        }
+
+        void invalidate() throws Exception {
+            this.vanillaGraph.invalidate();
+            this.mixinNeedsFullUpdate.setBoolean(this.mixinInstance, true);
+        }
+
+        void update(CameraRenderState cam, int fov, ChunkLoadingRenderState loading) throws Exception {
+            Object ci = newCi();
+            this.onUpdate.invoke(this.mixinInstance, cam, fov, loading, ci);
+            if (!MixinShadowBridge.consumeCancelled(ci)) {
+                this.vanillaNeedsFullUpdate.setBoolean(
+                    this.vanillaGraph,
+                    this.mixinNeedsFullUpdate.getBoolean(this.mixinInstance)
+                );
+                this.vanillaGraph.update(cam, fov, loading);
+            }
+        }
+
+        boolean consumeFrustumUpdate() throws Exception {
+            Object cir = newCir();
+            this.onConsumeFrustumUpdate.invoke(this.mixinInstance, cir);
+            if (MixinShadowBridge.consumeCancelled(cir)) {
+                return Boolean.TRUE.equals(MixinShadowBridge.consumeReturnValue(cir));
+            }
+            AtomicBoolean flag = (AtomicBoolean) this.mixinNeedsFrustumUpdate.get(this.mixinInstance);
+            return flag.compareAndSet(true, false);
+        }
+
+        void addSectionsInFrustum(
+            Frustum frustum,
+            List<SectionRenderDispatcher.RenderSection> visible,
+            List<SectionRenderDispatcher.RenderSection> nearby
+        ) throws Exception {
+            Object ci = newCi();
+            this.onAddSections.invoke(this.mixinInstance, frustum, visible, nearby, ci);
+            if (!MixinShadowBridge.consumeCancelled(ci)) {
+                this.vanillaGraph.addSectionsInFrustum(frustum, visible, nearby);
+            }
+        }
+
+        void schedulePropagationFrom(SectionRenderDispatcher.RenderSection section) throws Exception {
+            Object ci = newCi();
+            this.onSchedulePropagationFrom.invoke(this.mixinInstance, section, ci);
+            if (!MixinShadowBridge.consumeCancelled(ci)) {
+                this.vanillaGraph.schedulePropagationFrom(section);
+            }
+        }
+
+        SectionOcclusionGraph.Node getNode(SectionRenderDispatcher.RenderSection section) throws Exception {
+            Object cir = newCir();
+            this.onEnsureDebugNode.invoke(this.mixinInstance, section, cir);
+            MixinShadowBridge.consumeCancelled(cir);
+            MixinShadowBridge.consumeReturnValue(cir);
+            return this.vanillaGraph.getNode(section);
+        }
+
+        Octree getOctree() throws Exception {
+            Object cir = newCir();
+            this.onEnsureDebugOctree.invoke(this.mixinInstance, cir);
+            MixinShadowBridge.consumeCancelled(cir);
+            MixinShadowBridge.consumeReturnValue(cir);
+            return this.vanillaGraph.getOctree();
+        }
+
+        int syncRebuilds() {
+            return this.syncRebuilds.get();
+        }
+
+        void onScheduleFullUpdate(CameraRenderState camera) {
+            try {
+                this.syncRebuilds.incrementAndGet();
+                this.mixinNeedsFullUpdate.setBoolean(this.mixinInstance, false);
+                LongOpenHashSet empClone = ((LongOpenHashSet) this.mixinEmptySections.get(this.mixinInstance)).clone();
+                LongOpenHashSet loadClone = ((LongOpenHashSet) this.mixinLoadedChunks.get(this.mixinInstance)).clone();
+                this.vanillaFullUpdateLambda.invoke(this.vanillaGraph, camera, empClone, loadClone);
+                ((AtomicBoolean) this.mixinNeedsFrustumUpdate.get(this.mixinInstance)).set(true);
+                this.mixinFullUpdateTask.set(this.mixinInstance, CompletableFuture.completedFuture(null));
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        void onInvalidateIfNeeded(CameraRenderState camera, int fov) {
+            try {
+                this.vanillaNeedsFullUpdate.setBoolean(
+                    this.vanillaGraph,
+                    this.mixinNeedsFullUpdate.getBoolean(this.mixinInstance)
+                );
+                this.vanillaGraph.invalidateIfNeeded(camera, fov);
+                if (this.vanillaNeedsFullUpdate.getBoolean(this.vanillaGraph)) {
+                    this.mixinNeedsFullUpdate.setBoolean(this.mixinInstance, true);
+                }
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        void onUpdateEmptySections(LongOpenHashSet added, LongOpenHashSet removed) {
+            try {
+                LongOpenHashSet mixinSet = (LongOpenHashSet) this.mixinEmptySections.get(this.mixinInstance);
+                mixinSet.addAll(added);
+                for (long sec : removed) {
+                    mixinSet.remove(sec);
+                }
+                LongOpenHashSet vanSet = (LongOpenHashSet) this.vanillaEmptySections.get(this.vanillaGraph);
+                vanSet.clear();
+                vanSet.addAll(mixinSet);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        void onUpdateLoadedChunks(LongOpenHashSet added, LongOpenHashSet removed) {
+            try {
+                LongOpenHashSet mixinSet = (LongOpenHashSet) this.mixinLoadedChunks.get(this.mixinInstance);
+                mixinSet.addAll(added);
+                mixinSet.removeAll(removed);
+                LongOpenHashSet vanSet = (LongOpenHashSet) this.vanillaLoadedChunks.get(this.vanillaGraph);
+                vanSet.clear();
+                vanSet.addAll(mixinSet);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        void onAddSectionsInFrustum(
+            Frustum frustum,
+            List<SectionRenderDispatcher.RenderSection> visible,
+            List<SectionRenderDispatcher.RenderSection> nearby
+        ) {
+            this.vanillaGraph.addSectionsInFrustum(frustum, visible, nearby);
+        }
+
+        @Override
+        public void close() throws Exception {
+            MixinShadowBridge.unregister(this.mixinInstance);
+            Object bridge = this.mixinBridgeField.get(this.mixinInstance);
+            if (bridge instanceof AutoCloseable closeable) {
+                closeable.close();
+            }
+        }
+    }
+
+    private static <T> T allocateWithoutConstructor(Class<T> target) throws Exception {
+        Class<?> rfClass = Class.forName("sun.reflect.ReflectionFactory");
+        Object rf = rfClass.getMethod("getReflectionFactory").invoke(null);
+        Method newCtor = rfClass.getMethod("newConstructorForSerialization", Class.class, Constructor.class);
+        Constructor<?> objCtor = Object.class.getDeclaredConstructor();
+        Constructor<?> serCtor = (Constructor<?>) newCtor.invoke(rf, target, objCtor);
+        serCtor.setAccessible(true);
+        return target.cast(serCtor.newInstance());
+    }
+
+    private static ViewArea buildHeadlessViewArea(
+        SectionOcclusionGraph graph,
+        int viewDistance,
+        int minSecY,
+        int maxSecY
+    ) throws Exception {
+        SectionRenderDispatcher dispatcherStub = allocateWithoutConstructor(SectionRenderDispatcher.class);
+        Field copyLockField = SectionRenderDispatcher.class.getDeclaredField("copyLock");
+        copyLockField.setAccessible(true);
+        copyLockField.set(dispatcherStub, new ReentrantLock());
+        Field uberField = SectionRenderDispatcher.class.getDeclaredField("chunkUberBuffers");
+        uberField.setAccessible(true);
+        uberField.set(dispatcherStub, Map.of());
+        ViewArea area = allocateWithoutConstructor(ViewArea.class);
+        Field graphField = ViewArea.class.getDeclaredField("sectionOcclusionGraph");
+        graphField.setAccessible(true);
+        graphField.set(area, graph);
+        Field minYField = ViewArea.class.getDeclaredField("minY");
+        minYField.setAccessible(true);
+        minYField.setInt(area, minSecY * 16);
+        Field maxYField = ViewArea.class.getDeclaredField("maxY");
+        maxYField.setAccessible(true);
+        maxYField.setInt(area, (maxSecY + 1) * 16);
+        RotatingSectionStorage<SectionRenderDispatcher.RenderSection> storage = new RotatingSectionStorage<>(
+            viewDistance,
+            minSecY,
+            maxSecY,
+            (idx, secNode) -> dispatcherStub.new RenderSection(idx, secNode)
+        );
+        Field sectionsField = ViewArea.class.getDeclaredField("sections");
+        sectionsField.setAccessible(true);
+        sectionsField.set(area, storage);
+        return area;
+    }
+
+    @Test
+    void sectionOcclusionGraphDebugGetNodeAndGetOctreeSyncOncePerDirtyStateWithoutFrustumThrash() throws Exception {
+        AnvilBootstrap.initializeRuntime();
+        ModuleRegistry globalReg = ModuleRegistry.global();
+        boolean prevClientActive = globalReg.isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING);
+        globalReg.activateRuntime(true, "loaded", true);
+        globalReg.setForceFallbackOverride(false);
+        globalReg.setModuleDispatchFallbackOverride(AnvilModuleId.CLIENT_CULLING, false);
+
+        SectionOcclusionGraph vanillaGraph = new SectionOcclusionGraph();
+        ViewArea viewArea = buildHeadlessViewArea(vanillaGraph, 8, -4, 19);
+
+        try (HarnessBinding harness = new HarnessBinding(vanillaGraph)) {
+            harness.waitAndReset(viewArea);
+            viewArea.repositionCamera(SectionPos.of(0, 4, 0));
+            harness.invalidate();
+            for (SectionRenderDispatcher.RenderSection sec : viewArea.getSections()) {
+                sec.sectionMesh.set(CompiledSectionMesh.EMPTY);
+            }
+
+            double camX = 8.0D;
+            double camY = 4 * 16.0D + 8.0D;
+            double camZ = 8.0D;
+            Matrix4f proj = new Matrix4f().ortho(-512.0F, 512.0F, -512.0F, 512.0F, -512.0F, 512.0F);
+            TestAccessorFrustum frustum = new TestAccessorFrustum(new Matrix4f(), proj);
+            frustum.prepare(camX, camY, camZ);
+
+            CameraRenderState cam = new CameraRenderState();
+            cam.pos = new Vec3(camX, camY, camZ);
+            cam.blockPos = new BlockPos(8, 4 * 16 + 8, 8);
+            cam.smartCull = true;
+            cam.cullFrustum = frustum;
+
+            ChunkLoadingRenderState initialLoading = new ChunkLoadingRenderState();
+            for (int cx = -8; cx <= 8; cx++) {
+                for (int cz = -8; cz <= 8; cz++) {
+                    initialLoading.addedLoadedChunks.add(ChunkPos.pack(cx, cz));
+                }
+            }
+
+            harness.update(cam, 90, initialLoading);
+            assertTrue(harness.consumeFrustumUpdate());
+
+            List<SectionRenderDispatcher.RenderSection> visible = new ArrayList<>(4096);
+            List<SectionRenderDispatcher.RenderSection> nearby = new ArrayList<>(256);
+            harness.addSectionsInFrustum(frustum, visible, nearby);
+            assertTrue(visible.size() >= 1500, "Expected >= 1500 visible sections, got " + visible.size());
+            List<SectionRenderDispatcher.RenderSection> debugVisible = List.copyOf(visible.subList(0, 1500));
+            assertEquals(1500, debugVisible.size());
+            assertEquals(0, harness.syncRebuilds());
+
+            for (SectionRenderDispatcher.RenderSection sec : debugVisible) {
+                assertNotNull(harness.getNode(sec));
+            }
+            assertEquals(1, harness.syncRebuilds());
+            assertNotNull(harness.getOctree());
+            assertEquals(1, harness.syncRebuilds());
+            assertFalse(harness.consumeFrustumUpdate());
+
+            harness.update(cam, 90, new ChunkLoadingRenderState());
+            assertFalse(harness.consumeFrustumUpdate());
+            int beforeStationaryDebug = harness.syncRebuilds();
+            for (SectionRenderDispatcher.RenderSection sec : debugVisible) {
+                assertNotNull(harness.getNode(sec));
+            }
+            assertNotNull(harness.getOctree());
+            assertEquals(0, harness.syncRebuilds() - beforeStationaryDebug);
+            assertFalse(harness.consumeFrustumUpdate());
+
+            harness.schedulePropagationFrom(debugVisible.get(0));
+            harness.update(cam, 90, new ChunkLoadingRenderState());
+            assertTrue(harness.consumeFrustumUpdate());
+            visible.clear();
+            nearby.clear();
+            harness.addSectionsInFrustum(frustum, visible, nearby);
+            assertTrue(visible.size() >= 1500);
+            debugVisible = List.copyOf(visible.subList(0, 1500));
+
+            int beforeDirtyDebug = harness.syncRebuilds();
+            for (SectionRenderDispatcher.RenderSection sec : debugVisible) {
+                assertNotNull(harness.getNode(sec));
+            }
+            assertNotNull(harness.getOctree());
+            assertEquals(1, harness.syncRebuilds() - beforeDirtyDebug);
+            assertFalse(harness.consumeFrustumUpdate());
+
+            CameraRenderState movedCam = new CameraRenderState();
+            movedCam.pos = new Vec3(camX + 1.0D, camY, camZ);
+            movedCam.blockPos = new BlockPos(9, 4 * 16 + 8, 8);
+            movedCam.smartCull = true;
+            movedCam.cullFrustum = frustum;
+
+            harness.update(movedCam, 90, new ChunkLoadingRenderState());
+            int beforeMovedDebug = harness.syncRebuilds();
+            for (SectionRenderDispatcher.RenderSection sec : debugVisible) {
+                assertNotNull(harness.getNode(sec));
+            }
+            assertNotNull(harness.getOctree());
+            assertEquals(1, harness.syncRebuilds() - beforeMovedDebug);
+            assertFalse(harness.consumeFrustumUpdate());
+
+            harness.update(movedCam, 90, new ChunkLoadingRenderState());
+            int beforePostMoveStationary = harness.syncRebuilds();
+            for (SectionRenderDispatcher.RenderSection sec : debugVisible) {
+                assertNotNull(harness.getNode(sec));
+            }
+            assertNotNull(harness.getOctree());
+            assertEquals(0, harness.syncRebuilds() - beforePostMoveStationary);
+            assertFalse(harness.consumeFrustumUpdate());
+        } finally {
+            globalReg.activateRuntime(true, "loaded", prevClientActive);
+        }
     }
 }

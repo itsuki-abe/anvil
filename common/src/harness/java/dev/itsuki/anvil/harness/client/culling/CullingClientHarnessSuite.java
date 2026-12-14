@@ -35,6 +35,7 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.client.renderer.state.level.ChunkLoadingRenderState;
 import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
 import net.minecraft.client.renderer.ViewArea;
+import net.minecraft.client.renderer.Octree;
 import net.minecraft.client.renderer.SectionOcclusionGraph;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
@@ -242,6 +243,7 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
             );
 
             context.runOnClient(CullingClientHarnessSuite::verifyLiveSectionGraphFallbackLifecycle);
+            context.runOnClient(CullingClientHarnessSuite::verifyLiveSectionGraphDebugGizmoSync);
 
             DeterministicClientScene.SceneInfo scene = context.scene();
             int expectedFgEntities = scene.foregroundArmorStandIds().size();
@@ -592,6 +594,147 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
                         + postResetVis.size() + " visible sections from " + fallbackFrame1Vis.size()
                         + ", got " + fallbackFrame2Vis.size()
                 );
+            }
+        } finally {
+            probe.waitAndReset(null);
+            probeArea.releaseAllBuffers();
+        }
+    }
+
+    private static void verifyLiveSectionGraphDebugGizmoSync(Minecraft mc) {
+        SectionOcclusionGraph liveGraph = mc.levelRenderer.sectionOcclusionGraph();
+        List<SectionRenderDispatcher.RenderSection> liveVisible = mc.levelRenderer.visibleSections();
+        if (liveVisible.size() < 16) {
+            throw new AssertionError("Expected at least 16 visible sections in live world, got " + liveVisible.size());
+        }
+        SectionOcclusionGraph.Node firstLiveNode = null;
+        for (int i = 0; i < liveVisible.size(); i++) {
+            SectionOcclusionGraph.Node node = liveGraph.getNode(liveVisible.get(i));
+            if (node == null) {
+                throw new AssertionError("Expected non-null live SectionOcclusionGraph.Node at index " + i);
+            }
+            if (i == 0) {
+                firstLiveNode = node;
+            }
+        }
+        Octree liveOctree = liveGraph.getOctree();
+        if (liveOctree == null) {
+            throw new AssertionError("Expected non-null live Octree during active native mode");
+        }
+        if (liveGraph.getNode(liveVisible.get(0)) != firstLiveNode) {
+            throw new AssertionError("Expected single live Vanilla debug sync across visibleSections getNode loop");
+        }
+        if (liveGraph.consumeFrustumUpdate()) {
+            throw new AssertionError("Expected debug getNode and getOctree reads not to dirty live needsFrustumUpdate");
+        }
+
+        SectionOcclusionGraph probe = new SectionOcclusionGraph();
+        ViewArea probeArea = new ViewArea(
+            mc.levelRenderer.sectionRenderDispatcher(),
+            mc.level.getMinY(),
+            mc.level.getMaxY(),
+            mc.level.getMinSectionY(),
+            mc.level.getMaxSectionY(),
+            2,
+            probe
+        );
+        try {
+            int centerSecY = 4;
+            Frustum baseFrustum = mc.gameRenderer.mainCamera().getCullFrustum();
+            Frustum originFrustum = new Frustum(baseFrustum);
+            originFrustum.prepare(8.0D, centerSecY * 16.0D + 6.0D, 8.0D);
+            CameraRenderState originCam = new CameraRenderState();
+            originCam.pos = new Vec3(8.0D, centerSecY * 16.0D + 6.0D, 8.0D);
+            originCam.blockPos = new BlockPos(8, centerSecY * 16 + 6, 8);
+            originCam.smartCull = true;
+            originCam.cullFrustum = originFrustum;
+
+            ChunkLoadingRenderState allNearLoaded = new ChunkLoadingRenderState();
+            for (int dx = -2; dx <= 2; dx++) {
+                for (int dz = -2; dz <= 2; dz++) {
+                    allNearLoaded.addedLoadedChunks.add(ChunkPos.pack(dx, dz));
+                }
+            }
+
+            probe.waitAndReset(probeArea);
+            probeArea.repositionCamera(SectionPos.of(0, centerSecY, 0));
+            for (SectionRenderDispatcher.RenderSection sec : probeArea.getSections()) {
+                sec.sectionMesh.set(CompiledSectionMesh.EMPTY);
+            }
+            probe.update(originCam, 90, allNearLoaded);
+            if (!probe.consumeFrustumUpdate()) {
+                throw new AssertionError("Expected initial update to mark needsFrustumUpdate true");
+            }
+
+            ObjectArrayList<SectionRenderDispatcher.RenderSection> nativeVis = new ObjectArrayList<>();
+            ObjectArrayList<SectionRenderDispatcher.RenderSection> nativeNear = new ObjectArrayList<>();
+            probe.addSectionsInFrustum(originFrustum, nativeVis, nativeNear);
+            if (nativeVis.size() < 16) {
+                throw new AssertionError("Expected >= 16 visible sections in probe ViewArea, got " + nativeVis.size());
+            }
+
+            SectionOcclusionGraph.Node frame1FirstNode = null;
+            for (int i = 0; i < nativeVis.size(); i++) {
+                SectionOcclusionGraph.Node node = probe.getNode(nativeVis.get(i));
+                if (node == null) {
+                    throw new AssertionError("Expected non-null probe Node on Frame 1 at index " + i);
+                }
+                if (i == 0) {
+                    frame1FirstNode = node;
+                }
+            }
+            Octree frame1Octree = probe.getOctree();
+            if (frame1Octree == null || probe.getNode(nativeVis.get(0)) != frame1FirstNode) {
+                throw new AssertionError("Expected Frame 1 debug loop to sync Vanilla graph at most once");
+            }
+            if (probe.consumeFrustumUpdate()) {
+                throw new AssertionError("Expected Frame 1 debug reads to leave needsFrustumUpdate false");
+            }
+
+            probe.update(originCam, 90, new ChunkLoadingRenderState());
+            if (probe.consumeFrustumUpdate()) {
+                throw new AssertionError("Expected stationary Frame 2 update to keep needsFrustumUpdate false");
+            }
+            for (int i = 0; i < nativeVis.size(); i++) {
+                if (probe.getNode(nativeVis.get(i)) == null) {
+                    throw new AssertionError("Expected non-null probe Node on stationary Frame 2 at index " + i);
+                }
+            }
+            if (probe.getOctree() != frame1Octree || probe.getNode(nativeVis.get(0)) != frame1FirstNode) {
+                throw new AssertionError("Expected 0 Vanilla debug syncs across stationary Frame 2");
+            }
+            if (probe.consumeFrustumUpdate()) {
+                throw new AssertionError("Expected stationary Frame 2 debug reads to keep needsFrustumUpdate false");
+            }
+
+            probe.schedulePropagationFrom(nativeVis.get(0));
+            probe.update(originCam, 90, new ChunkLoadingRenderState());
+            if (!probe.consumeFrustumUpdate()) {
+                throw new AssertionError("Expected schedulePropagationFrom to trigger Frame 3 frustum update");
+            }
+            nativeVis.clear();
+            nativeNear.clear();
+            probe.addSectionsInFrustum(originFrustum, nativeVis, nativeNear);
+
+            SectionOcclusionGraph.Node frame3FirstNode = null;
+            for (int i = 0; i < nativeVis.size(); i++) {
+                SectionOcclusionGraph.Node node = probe.getNode(nativeVis.get(i));
+                if (node == null) {
+                    throw new AssertionError("Expected non-null probe Node on Frame 3 at index " + i);
+                }
+                if (i == 0) {
+                    frame3FirstNode = node;
+                }
+            }
+            Octree frame3Octree = probe.getOctree();
+            if (frame3FirstNode == frame1FirstNode || frame3Octree == frame1Octree) {
+                throw new AssertionError("Expected Frame 3 after schedulePropagationFrom to trigger 1 fresh Vanilla sync");
+            }
+            if (probe.getNode(nativeVis.get(0)) != frame3FirstNode) {
+                throw new AssertionError("Expected Frame 3 debug loop to sync Vanilla graph only once across all visible sections");
+            }
+            if (probe.consumeFrustumUpdate()) {
+                throw new AssertionError("Expected Frame 3 debug reads to leave needsFrustumUpdate false");
             }
         } finally {
             probe.waitAndReset(null);
