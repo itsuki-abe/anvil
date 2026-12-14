@@ -54,6 +54,29 @@ static inline void verify_batch_abi(void) {
     assert(anvil_image_compute_transparency_rgba(NULL, 0, NULL, NULL, NULL) == ANVIL_ERR_INVALID_ARG);
     assert(anvil_image_abgr_to_argb_copy(NULL, NULL, 1, 0, NULL) == ANVIL_ERR_INVALID_ARG);
     assert(anvil_image_fill_rect_rgba(NULL, 0, NULL, NULL) == ANVIL_ERR_INVALID_ARG);
+
+    AnvilBatchPoseHeader pose = {0};
+    pose.matrix_props = 4u;
+    pose.format_kind = ANVIL_BATCH_FMT_ENTITY_36B;
+    pose.flags = ANVIL_BATCH_FLAG_TRUSTED_NORMALS;
+    AnvilBakedQuadInput quad = {0};
+    uint8_t vbuf[144];
+    vbuf[35] = 0xA5u;
+    AnvilBatchStats stats = {0};
+    assert(anvil_batch_pack_baked_quads(&pose, &quad, 1u, vbuf, sizeof(vbuf), &stats) == ANVIL_OK);
+    assert(stats.quads_packed == 1u);
+    assert(stats.vertices_emitted == 4u);
+    assert(vbuf[35] == 0xA5u);
+
+    uint8_t img[16] = {0};
+    AnvilImageOpConfig icfg = { 2u, 2u, 0u, 0u, 2u, 2u, 0x80112233u, ANVIL_BATCH_FAULT_NONE };
+    assert(anvil_image_fill_rect_rgba(img, sizeof(img), &icfg, &stats) == ANVIL_OK);
+    uint32_t mask = 0u;
+    assert(anvil_image_compute_transparency_rgba(img, sizeof(img), &icfg, &mask, &stats) == ANVIL_OK);
+    assert(mask == ANVIL_IMAGE_ALPHA_HAS_TRANSLUCENT);
+    uint32_t argb[4] = {0};
+    assert(anvil_image_abgr_to_argb_copy(img, argb, 4u, ANVIL_BATCH_FAULT_NONE, &stats) == ANVIL_OK);
+    assert(argb[0] == 0x80112233u);
 }
 
 #endif

@@ -1,0 +1,38 @@
+{
+  "slice": "batch",
+  "module": "batch_immediate",
+  "loader": "fabric",
+  "backend": "opengl",
+  "active_backend": "OpenGL",
+  "device_name": "Mesa Intel(R) UHD Graphics 730 (ADL-S GT1)",
+  "driver_info": "4.6 (Core Profile) Mesa 26.3.2",
+  "error_count": 0,
+  "checksum_matched": true,
+  "screenshot_width": 854,
+  "screenshot_height": 480,
+  "screenshot_mse": 0.0000,
+  "negative_control_mse": 380.3612,
+  "fault_controls_passed": 2,
+  "measured_pairs": 7,
+  "fallback_java_ms": {
+    "median": 1.5537,
+    "min": 1.2058,
+    "max": 2.9293,
+    "samples": [2.9293, 2.8012, 1.7463, 1.5537, 1.2156, 1.2058, 1.2083]
+  },
+  "active_native_ms": {
+    "median": 0.7402,
+    "min": 0.5588,
+    "max": 0.8306,
+    "samples": [0.8306, 0.7402, 0.8027, 0.7145, 0.7443, 0.5918, 0.5588]
+  },
+  "speedup_ratio": 2.0990,
+  "work_counters": {
+    "quads_packed": 89600,
+    "vertices_emitted": 358400,
+    "pixels_processed": 6459292,
+    "simd_vectors_evaluated": 922656,
+    "live_frame_quads_packed": 28512,
+    "pixels_verified": 409920
+  }
+}

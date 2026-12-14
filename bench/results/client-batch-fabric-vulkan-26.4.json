@@ -1,0 +1,38 @@
+{
+  "slice": "batch",
+  "module": "batch_immediate",
+  "loader": "fabric",
+  "backend": "vulkan",
+  "active_backend": "Vulkan",
+  "device_name": "Intel(R) UHD Graphics 730 (ADL-S GT1)",
+  "driver_info": "1.4.363 Intel open-source Mesa driver Mesa 26.3.2",
+  "error_count": 0,
+  "checksum_matched": true,
+  "screenshot_width": 854,
+  "screenshot_height": 480,
+  "screenshot_mse": 0.0000,
+  "negative_control_mse": 380.3612,
+  "fault_controls_passed": 2,
+  "measured_pairs": 7,
+  "fallback_java_ms": {
+    "median": 1.5765,
+    "min": 1.1241,
+    "max": 2.7699,
+    "samples": [2.7480, 2.7699, 1.6356, 1.5765, 1.5530, 1.5405, 1.1241]
+  },
+  "active_native_ms": {
+    "median": 0.6547,
+    "min": 0.5533,
+    "max": 0.7373,
+    "samples": [0.7373, 0.6934, 0.7307, 0.5915, 0.6547, 0.5533, 0.6039]
+  },
+  "speedup_ratio": 2.4079,
+  "work_counters": {
+    "quads_packed": 89600,
+    "vertices_emitted": 358400,
+    "pixels_processed": 6459292,
+    "simd_vectors_evaluated": 922656,
+    "live_frame_quads_packed": 33792,
+    "pixels_verified": 409920
+  }
+}
