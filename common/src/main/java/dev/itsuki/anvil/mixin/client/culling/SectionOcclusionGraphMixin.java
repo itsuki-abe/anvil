@@ -111,7 +111,7 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
 
     @Inject(method = "invalidate", at = @At("RETURN"))
     private void anvil$onInvalidate(CallbackInfo ci) {
-        if (this.anvil$graphBridge.isManagingNativeGraph()) {
+        if (this.anvil$graphBridge.isManagingNativeGraph() || this.anvil$graphBridge.isFrustumCaptured()) {
             this.anvil$graphBridge.markVanillaGraphDirty();
         }
     }
@@ -137,7 +137,7 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
     @Inject(method = "schedulePropagationFrom", at = @At("HEAD"), cancellable = true)
     private void anvil$schedulePropagationFrom(SectionRenderDispatcher.RenderSection section, CallbackInfo ci) {
         if (ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING)
-            && this.anvil$graphBridge.isManagingNativeGraph()) {
+            && (this.anvil$graphBridge.isManagingNativeGraph() || this.anvil$graphBridge.isFrustumCaptured())) {
             this.anvil$graphBridge.markPropagationDirty();
             Minecraft mc = Minecraft.getInstance();
             if (mc != null && mc.levelRenderer != null) {
@@ -158,6 +158,30 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
         CallbackInfo ci
     ) {
         boolean nativeActive = ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING);
+        boolean loadingChanged = !chunkLoadingRenderState.addedLoadedChunks.isEmpty()
+            || !chunkLoadingRenderState.removedLoadedChunks.isEmpty()
+            || !chunkLoadingRenderState.addedEmptySections.isEmpty()
+            || !chunkLoadingRenderState.removedEmptySections.isEmpty()
+            || !chunkLoadingRenderState.loadedExpectedChunks.isEmpty();
+        if (camera != null && camera.isFrustumCaptured) {
+            if (this.anvil$graphBridge.beginCapturedUpdate(
+                this.viewArea,
+                camera,
+                nativeActive,
+                loadingChanged || this.needsFullUpdate
+            )) {
+                this.updateLoadedChunks(
+                    chunkLoadingRenderState.addedLoadedChunks,
+                    chunkLoadingRenderState.removedLoadedChunks
+                );
+                this.updateEmptySections(
+                    chunkLoadingRenderState.addedEmptySections,
+                    chunkLoadingRenderState.removedEmptySections
+                );
+                ci.cancel();
+            }
+            return;
+        }
         if (!this.anvil$graphBridge.beginUpdate(this.viewArea, camera, nativeActive)) {
             if (this.anvil$graphBridge.isVanillaGraphSyncNeeded()) {
                 this.needsFullUpdate = true;
@@ -165,26 +189,16 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
             }
             return;
         }
-        boolean loadingChanged = !chunkLoadingRenderState.addedLoadedChunks.isEmpty()
-            || !chunkLoadingRenderState.removedLoadedChunks.isEmpty()
-            || !chunkLoadingRenderState.addedEmptySections.isEmpty()
-            || !chunkLoadingRenderState.removedEmptySections.isEmpty()
-            || !chunkLoadingRenderState.loadedExpectedChunks.isEmpty();
         this.updateLoadedChunks(chunkLoadingRenderState.addedLoadedChunks, chunkLoadingRenderState.removedLoadedChunks);
         this.updateEmptySections(chunkLoadingRenderState.addedEmptySections, chunkLoadingRenderState.removedEmptySections);
-        if (loadingChanged || this.needsFullUpdate) {
+        this.invalidateIfNeeded(camera, fov);
+        boolean changed = this.needsFullUpdate
+            || this.anvil$graphBridge.consumePropagationDirty()
+            || loadingChanged;
+        if (changed) {
             this.anvil$graphBridge.markVanillaGraphDirty();
-        }
-        if (!camera.isFrustumCaptured) {
-            this.invalidateIfNeeded(camera, fov);
-            boolean changed = this.needsFullUpdate
-                || this.anvil$graphBridge.consumePropagationDirty()
-                || loadingChanged;
-            if (changed) {
-                this.anvil$graphBridge.markVanillaGraphDirty();
-                this.needsFullUpdate = false;
-                this.needsFrustumUpdate.set(true);
-            }
+            this.needsFullUpdate = false;
+            this.needsFrustumUpdate.set(true);
         }
         ci.cancel();
     }
@@ -196,6 +210,10 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
         List<SectionRenderDispatcher.RenderSection> nearbyVisibleSection,
         CallbackInfo ci
     ) {
+        if (this.anvil$graphBridge.isFrustumCaptured()) {
+            this.anvil$syncVanillaGraphForDebug();
+            return;
+        }
         if (!ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING)) {
             if (this.anvil$graphBridge.consumeVanillaGraphSync()) {
                 this.anvil$syncRebuildVanillaGraph(this.anvil$graphBridge.buildFallbackCameraState());

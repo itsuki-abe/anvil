@@ -46,6 +46,8 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
     private volatile boolean managingNativeGraph;
     private volatile boolean vanillaGraphNeedsSync;
     private boolean hasLastVanillaSync;
+    private boolean frustumCaptured;
+    private boolean deferredDirtyWhileCaptured;
     private int lastVanillaSyncedCamBlockX;
     private int lastVanillaSyncedCamBlockY;
     private int lastVanillaSyncedCamBlockZ;
@@ -113,6 +115,8 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
         this.snapCullFrustum = null;
         this.managingNativeGraph = false;
         this.hasLastVanillaSync = false;
+        this.frustumCaptured = false;
+        this.deferredDirtyWhileCaptured = false;
         this.vanillaGraphNeedsSync = hasViewArea && nativeDispatchActive;
         this.lastDispatchNativeActive = nativeDispatchActive;
         this.lastObservedOcclusionFaultMode = CullingNative.occlusionFaultMode();
@@ -148,8 +152,70 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
         this.hasCameraSnapshot = true;
     }
 
+    private void exitFrustumCaptureIfNeeded() {
+        if (!this.frustumCaptured) {
+            return;
+        }
+        this.frustumCaptured = false;
+        if (this.deferredDirtyWhileCaptured) {
+            this.deferredDirtyWhileCaptured = false;
+            this.propagationDirty.set(true);
+            this.hasLastVanillaSync = false;
+            this.vanillaGraphNeedsSync = true;
+        }
+    }
+
+    public boolean beginCapturedUpdate(
+        ViewArea viewArea,
+        CameraRenderState camera,
+        boolean nativeDispatchActive,
+        boolean dirtyInput
+    ) {
+        if (viewArea == null) {
+            this.frustumCaptured = false;
+            this.deferredDirtyWhileCaptured = false;
+            recordCameraSnapshot(camera);
+            enterVanillaFallback();
+            return false;
+        }
+        if (!this.managingNativeGraph && !nativeDispatchActive) {
+            this.frustumCaptured = false;
+            this.deferredDirtyWhileCaptured = false;
+            recordCameraSnapshot(camera);
+            return false;
+        }
+        if (!this.hasCameraSnapshot) {
+            recordCameraSnapshot(camera);
+            if (!nativeDispatchActive
+                || !canManageViewAndCamera(
+                    viewArea.size(),
+                    viewArea.getViewDistance(),
+                    viewArea.sectionCount(),
+                    viewArea.minSectionY(),
+                    viewArea.maxSectionY(),
+                    viewArea.getCameraSectionPos(),
+                    camera
+                )) {
+                enterVanillaFallback();
+                return false;
+            }
+        } else if (camera != null && camera.blockPos != null
+            && (camera.blockPos.getX() != this.snapCamBlockX
+                || camera.blockPos.getY() != this.snapCamBlockY
+                || camera.blockPos.getZ() != this.snapCamBlockZ
+                || camera.smartCull != this.snapSmartCull)) {
+            this.deferredDirtyWhileCaptured = true;
+        }
+        this.frustumCaptured = true;
+        if (dirtyInput) {
+            this.deferredDirtyWhileCaptured = true;
+        }
+        return true;
+    }
+
     public boolean beginUpdate(ViewArea viewArea, CameraRenderState camera, boolean nativeDispatchActive) {
         if (viewArea == null) {
+            exitFrustumCaptureIfNeeded();
             recordCameraSnapshot(camera);
             enterVanillaFallback();
             return false;
@@ -176,6 +242,7 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
         CameraRenderState camera,
         boolean nativeDispatchActive
     ) {
+        exitFrustumCaptureIfNeeded();
         recordCameraSnapshot(camera);
         if (!nativeDispatchActive
             || !canManageViewAndCamera(
@@ -200,6 +267,16 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
     }
 
     private void noteNativeGraphCamera(int camBlockX, int camBlockY, int camBlockZ, boolean smartCull) {
+        if (this.frustumCaptured) {
+            if (this.hasLastVanillaSync
+                && (this.lastVanillaSyncedCamBlockX != camBlockX
+                    || this.lastVanillaSyncedCamBlockY != camBlockY
+                    || this.lastVanillaSyncedCamBlockZ != camBlockZ
+                    || this.lastVanillaSyncedSmartCull != smartCull)) {
+                this.deferredDirtyWhileCaptured = true;
+            }
+            return;
+        }
         if (!this.hasLastVanillaSync
             || this.lastVanillaSyncedCamBlockX != camBlockX
             || this.lastVanillaSyncedCamBlockY != camBlockY
@@ -233,12 +310,20 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
     }
 
     public void markVanillaGraphDirty() {
+        if (this.frustumCaptured) {
+            this.deferredDirtyWhileCaptured = true;
+            return;
+        }
         this.hasLastVanillaSync = false;
         this.vanillaGraphNeedsSync = true;
     }
 
     public void markPropagationDirty() {
         this.propagationDirty.set(true);
+        if (this.frustumCaptured) {
+            this.deferredDirtyWhileCaptured = true;
+            return;
+        }
         this.hasLastVanillaSync = false;
         this.vanillaGraphNeedsSync = true;
     }
@@ -249,6 +334,10 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
 
     public boolean isManagingNativeGraph() {
         return managingNativeGraph;
+    }
+
+    public boolean isFrustumCaptured() {
+        return frustumCaptured;
     }
 
     public boolean isVanillaGraphSyncNeeded() {
@@ -573,6 +662,9 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
         this.managingNativeGraph = false;
         this.vanillaGraphNeedsSync = false;
         this.hasLastVanillaSync = false;
+        this.hasCameraSnapshot = false;
+        this.frustumCaptured = false;
+        this.deferredDirtyWhileCaptured = false;
         this.snapCullFrustum = null;
         this.boundViewArea = null;
         this.sectionsByIndex = null;

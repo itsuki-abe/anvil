@@ -34,6 +34,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.client.renderer.state.level.ChunkLoadingRenderState;
 import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
+import net.minecraft.client.renderer.chunk.SectionMesh;
 import net.minecraft.client.renderer.ViewArea;
 import net.minecraft.client.renderer.Octree;
 import net.minecraft.client.renderer.SectionOcclusionGraph;
@@ -735,6 +736,82 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
             }
             if (probe.consumeFrustumUpdate()) {
                 throw new AssertionError("Expected Frame 3 debug reads to leave needsFrustumUpdate false");
+            }
+
+            SectionMesh sealedMesh = (d1, d2) -> false;
+            for (SectionRenderDispatcher.RenderSection sec : probeArea.getSections()) {
+                long node = sec.getSectionNode();
+                int dx = Math.abs(SectionPos.x(node));
+                int dy = Math.abs(SectionPos.y(node) - centerSecY);
+                int dz = Math.abs(SectionPos.z(node));
+                sec.sectionMesh.set((dx + dy + dz == 1) ? sealedMesh : CompiledSectionMesh.EMPTY);
+            }
+            SectionRenderDispatcher.RenderSection probeOutside = probeArea.getRenderSectionAt(
+                new BlockPos(40, centerSecY * 16 + 6, 8)
+            );
+            if (probeOutside == null) {
+                throw new AssertionError("Expected non-null outside section at (2, centerSecY, 0)");
+            }
+            probe.invalidate();
+            probe.update(originCam, 90, new ChunkLoadingRenderState());
+            if (!probe.consumeFrustumUpdate()) {
+                throw new AssertionError("Expected sealed-room invalidate to mark needsFrustumUpdate true");
+            }
+            nativeVis.clear();
+            nativeNear.clear();
+            probe.addSectionsInFrustum(originFrustum, nativeVis, nativeNear);
+            for (int i = 0; i < nativeVis.size(); i++) {
+                if (probe.getNode(nativeVis.get(i)) == null) {
+                    throw new AssertionError("Expected non-null sealed-room Node before capture");
+                }
+            }
+            Octree capturedOctree = probe.getOctree();
+            if (capturedOctree == null || probe.getNode(probeOutside) != null) {
+                throw new AssertionError("Expected sealed room to occlude outside section before F3+U capture");
+            }
+
+            CameraRenderState capturedMovedCam = new CameraRenderState();
+            capturedMovedCam.pos = new Vec3(15.0D, centerSecY * 16.0D + 6.0D, 8.0D);
+            capturedMovedCam.blockPos = new BlockPos(15, centerSecY * 16 + 6, 8);
+            capturedMovedCam.smartCull = false;
+            capturedMovedCam.isFrustumCaptured = true;
+            capturedMovedCam.cullFrustum = originFrustum;
+
+            probe.update(capturedMovedCam, 90, new ChunkLoadingRenderState());
+            probe.invalidate();
+            for (int frame = 0; frame < 10; frame++) {
+                probe.update(capturedMovedCam, 90, new ChunkLoadingRenderState());
+                for (int i = 0; i < nativeVis.size(); i++) {
+                    probe.getNode(nativeVis.get(i));
+                }
+                if (probe.getOctree() != capturedOctree || probe.getNode(probeOutside) != null) {
+                    throw new AssertionError("Expected F3+U frustum capture to preserve captured Octree and Node state");
+                }
+            }
+
+            Frustum uncapturedFrustum = new Frustum(baseFrustum);
+            uncapturedFrustum.prepare(15.0D, centerSecY * 16.0D + 6.0D, 8.0D);
+            CameraRenderState uncapturedMovedCam = new CameraRenderState();
+            uncapturedMovedCam.pos = new Vec3(15.0D, centerSecY * 16.0D + 6.0D, 8.0D);
+            uncapturedMovedCam.blockPos = new BlockPos(15, centerSecY * 16 + 6, 8);
+            uncapturedMovedCam.smartCull = false;
+            uncapturedMovedCam.isFrustumCaptured = false;
+            uncapturedMovedCam.cullFrustum = uncapturedFrustum;
+
+            probe.update(uncapturedMovedCam, 90, new ChunkLoadingRenderState());
+            if (!probe.consumeFrustumUpdate()) {
+                throw new AssertionError("Expected uncapture after observer move and invalidate to mark needsFrustumUpdate true");
+            }
+            nativeVis.clear();
+            nativeNear.clear();
+            probe.addSectionsInFrustum(uncapturedFrustum, nativeVis, nativeNear);
+            for (int i = 0; i < nativeVis.size(); i++) {
+                if (probe.getNode(nativeVis.get(i)) == null) {
+                    throw new AssertionError("Expected non-null Node after uncapture");
+                }
+            }
+            if (probe.getOctree() == capturedOctree || probe.getNode(probeOutside) == null) {
+                throw new AssertionError("Expected uncaptured smartCull=false observer graph to rebuild and reveal outside section");
             }
         } finally {
             probe.waitAndReset(null);

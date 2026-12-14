@@ -14,7 +14,7 @@ Run every build and test command inside `nix develop` so Zig `0.16.0`, OpenJDK `
 - `nix develop -c bash -c 'cd native && zig build test --summary all'` runs all sixty-nine Zig unit, boundary, ref-count, SIMD parity, and fault-injection tests.
 - `nix develop -c bash -c 'cd native && zig build cross -Doptimize=ReleaseFast'` cross-compiles all six native binaries into `native/zig-out/natives/`.
 - `nix develop -c bash -c 'cd native && zig build run-bench -Doptimize=ReleaseFast'` runs the seven-pair alternating Zig broadphase benchmark.
-- `nix develop -c ./gradlew :common:test` runs all fifty-six JUnit 6 FFM and parity tests across seventeen test classes.
+- `nix develop -c ./gradlew :common:test` runs all fifty-seven JUnit 6 FFM and parity tests across seventeen test classes.
 - `nix develop -c ./gradlew :fabric:runGameTest` runs `ParityOracle`, `AnvilBenchRunner`, and all five Phase 1 server suites on a headless Fabric `26.4` `GameTestServer`.
 - `nix develop -c ./gradlew :neoforge:runGameTestServer` runs `ParityOracle`, `AnvilBenchRunner`, and all five Phase 1 server suites on a headless NeoForge `26.4.0.25-beta` `GameTestServer`.
 - `nix develop -c ./gradlew :fabric:build :neoforge:build` builds production JARs in `fabric/build/libs/` and `neoforge/build/libs/` with zero test classes.

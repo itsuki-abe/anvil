@@ -30,8 +30,8 @@ nix develop -c ./gradlew :fabric:build :neoforge:build
 
 The build writes two production JARs that bundle all six native targets and exclude test classes:
 
-- `fabric/build/libs/anvil-fabric-26.4-0.1.0.jar` is `1,439,418` bytes and targets Fabric Loader `0.20.1` or newer with Fabric API `0.169.3+26.4`.
-- `neoforge/build/libs/anvil-neoforge-26.4-0.1.0.jar` is `1,438,016` bytes and targets NeoForge `26.4.0.25-beta` or newer.
+- `fabric/build/libs/anvil-fabric-26.4-0.1.0.jar` is `1,440,077` bytes and targets Fabric Loader `0.20.1` or newer with Fabric API `0.169.3+26.4`.
+- `neoforge/build/libs/anvil-neoforge-26.4-0.1.0.jar` is `1,438,675` bytes and targets NeoForge `26.4.0.25-beta` or newer.
 
 ## Supported platforms
 
