@@ -260,7 +260,6 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
         this.managingNativeGraph = false;
         this.vanillaGraphNeedsSync = false;
         this.hasLastVanillaSync = false;
-        this.hasLastVanillaSync = false;
         this.propagationDirty.set(false);
         this.expectedChunks.clear();
         return needed;
@@ -573,6 +572,7 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
     public void close() {
         this.managingNativeGraph = false;
         this.vanillaGraphNeedsSync = false;
+        this.hasLastVanillaSync = false;
         this.snapCullFrustum = null;
         this.boundViewArea = null;
         this.sectionsByIndex = null;
