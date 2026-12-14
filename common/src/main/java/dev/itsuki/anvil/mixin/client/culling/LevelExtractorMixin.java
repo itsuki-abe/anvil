@@ -7,6 +7,7 @@ import dev.itsuki.anvil.client.culling.AnvilEntityCullClassifier;
 import dev.itsuki.anvil.client.culling.AnvilLevelExtractorCullAccess;
 import dev.itsuki.anvil.client.culling.CullingLayouts;
 import dev.itsuki.anvil.client.culling.CullingNative;
+import dev.itsuki.anvil.client.platform.ClientPlatformHooks;
 import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.module.ModuleRegistry;
 import dev.itsuki.anvil.nativebridge.AnvilLayouts;
@@ -199,6 +200,7 @@ public abstract class LevelExtractorMixin implements AnvilLevelExtractorCullAcce
         boolean cameraDetached = camera.isDetached();
         LocalPlayer localPlayer = this.minecraft.player;
         EntityRenderDispatcher dispatcher = this.levelRenderer.entityRenderDispatcher();
+        ClientPlatformHooks platformHooks = ClientPlatformHooks.current();
 
         int candidateCount = 0;
         int batchCount = 0;
@@ -212,7 +214,9 @@ public abstract class LevelExtractorMixin implements AnvilLevelExtractorCullAcce
                         continue;
                     }
                 }
-                if (entity instanceof LocalPlayer && cameraEntity != entity) {
+                if (entity instanceof LocalPlayer
+                    && cameraEntity != entity
+                    && !platformHooks.shouldRenderDetachedLocalPlayer(entity, localPlayer)) {
                     continue;
                 }
 
@@ -285,24 +289,31 @@ public abstract class LevelExtractorMixin implements AnvilLevelExtractorCullAcce
                 double maxX = box.maxX;
                 double maxY = box.maxY;
                 double maxZ = box.maxZ;
-                double ix0 = minX - ANVIL_ENTITY_INFLATE_MARGIN;
-                double iy0 = minY - ANVIL_ENTITY_INFLATE_MARGIN;
-                double iz0 = minZ - ANVIL_ENTITY_INFLATE_MARGIN;
-                double ix1 = maxX + ANVIL_ENTITY_INFLATE_MARGIN;
-                double iy1 = maxY + ANVIL_ENTITY_INFLATE_MARGIN;
-                double iz1 = maxZ + ANVIL_ENTITY_INFLATE_MARGIN;
-                if (Double.isNaN(ix0) || Double.isNaN(iy0) || Double.isNaN(iz0)
-                    || Double.isNaN(ix1) || Double.isNaN(iy1) || Double.isNaN(iz1)
-                    || ((ix1 - ix0) + (iy1 - iy0) + (iz1 - iz0)) / 3.0D == 0.0D) {
-                    double ex = entity.getX();
-                    double ey = entity.getY();
-                    double ez = entity.getZ();
-                    minX = ex - 1.5D;
-                    minY = ey - 1.5D;
-                    minZ = ez - 1.5D;
-                    maxX = ex + 1.5D;
-                    maxY = ey + 1.5D;
-                    maxZ = ez + 1.5D;
+                boolean hasNaN = Double.isNaN(minX) || Double.isNaN(minY) || Double.isNaN(minZ)
+                    || Double.isNaN(maxX) || Double.isNaN(maxY) || Double.isNaN(maxZ);
+                boolean hasInf = !hasNaN && (Double.isInfinite(minX) || Double.isInfinite(minY) || Double.isInfinite(minZ)
+                    || Double.isInfinite(maxX) || Double.isInfinite(maxY) || Double.isInfinite(maxZ));
+                if (!hasInf) {
+                    double ix0 = minX - ANVIL_ENTITY_INFLATE_MARGIN;
+                    double iy0 = minY - ANVIL_ENTITY_INFLATE_MARGIN;
+                    double iz0 = minZ - ANVIL_ENTITY_INFLATE_MARGIN;
+                    double ix1 = maxX + ANVIL_ENTITY_INFLATE_MARGIN;
+                    double iy1 = maxY + ANVIL_ENTITY_INFLATE_MARGIN;
+                    double iz1 = maxZ + ANVIL_ENTITY_INFLATE_MARGIN;
+                    if (hasNaN
+                        || Double.isNaN(ix0) || Double.isNaN(iy0) || Double.isNaN(iz0)
+                        || Double.isNaN(ix1) || Double.isNaN(iy1) || Double.isNaN(iz1)
+                        || ((ix1 - ix0) + (iy1 - iy0) + (iz1 - iz0)) / 3.0D == 0.0D) {
+                        double ex = entity.getX();
+                        double ey = entity.getY();
+                        double ez = entity.getZ();
+                        minX = ex - 1.5D;
+                        minY = ey - 1.5D;
+                        minZ = ez - 1.5D;
+                        maxX = ex + 1.5D;
+                        maxY = ey + 1.5D;
+                        maxZ = ez + 1.5D;
+                    }
                 }
 
                 this.anvil$cullBuffer.ensureCapacity(batchCount + 1);
@@ -437,6 +448,7 @@ public abstract class LevelExtractorMixin implements AnvilLevelExtractorCullAcce
         long fadeDurationMs = Util.toMillis(this.minecraft.options.chunkSectionFadeInTime().get());
         BlockEntityRenderDispatcher dispatcher = this.levelRenderer.blockEntityRenderDispatcher();
         ObjectArrayList<SectionRenderDispatcher.RenderSection> visibleSections = this.levelRenderer.visibleSections();
+        ClientPlatformHooks platformHooks = ClientPlatformHooks.current();
 
         long nowMs = Util.getMillis();
         int batchCount = 0;
@@ -466,13 +478,18 @@ public abstract class LevelExtractorMixin implements AnvilLevelExtractorCullAcce
                         continue;
                     }
 
-                    BlockPos pos = be.getBlockPos();
-                    double bx = pos.getX();
-                    double by = pos.getY();
-                    double bz = pos.getZ();
+                    AABB renderBounds = platformHooks.getBlockEntityRenderBounds(renderer, be);
 
                     this.anvil$cullBuffer.ensureCapacity(batchCount + 1);
-                    this.anvil$cullBuffer.stageBox(batchCount, bx, by, bz, bx + 1.0D, by + 1.0D, bz + 1.0D);
+                    this.anvil$cullBuffer.stageBox(
+                        batchCount,
+                        renderBounds.minX,
+                        renderBounds.minY,
+                        renderBounds.minZ,
+                        renderBounds.maxX,
+                        renderBounds.maxY,
+                        renderBounds.maxZ
+                    );
 
                     anvil$ensureBlockEntityStagingCapacity(batchCount + 1);
                     this.anvil$blockEntityCandidates[batchCount] = be;
@@ -572,7 +589,7 @@ public abstract class LevelExtractorMixin implements AnvilLevelExtractorCullAcce
                     globalIt.remove();
                     continue;
                 }
-                BlockEntityRenderState state = dispatcher.tryExtractRenderState(globalBe, partialTick, null, true);
+                BlockEntityRenderState state = platformHooks.tryExtractGlobalBlockEntity(dispatcher, globalBe, partialTick, true, frustum);
                 if (state != null) {
                     levelRenderState.blockEntityRenderStates.add(state);
                 }

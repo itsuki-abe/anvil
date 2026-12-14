@@ -136,7 +136,7 @@ public final class AnvilBatchCullBuffer implements AutoCloseable {
         }
     }
 
-    public void flushStagedBoxes() {
+    private void flushStagedBoxes() {
         int n = this.stagedHighWater;
         if (n <= 0) {
             return;

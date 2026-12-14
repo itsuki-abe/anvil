@@ -30,10 +30,6 @@ public record AnvilShaderDirectivesSnapshot(
         return (directiveFlags & ShaderLayouts.ANVIL_SHADER_FLAG_DIRECTIVE_RENDERTARGETS) != 0;
     }
 
-    public boolean hasDrawbuffersDirective() {
-        return (directiveFlags & ShaderLayouts.ANVIL_SHADER_FLAG_DIRECTIVE_DRAWBUFFERS) != 0;
-    }
-
     public boolean shadowHardwareFiltering() {
         return (directiveFlags & ShaderLayouts.ANVIL_SHADER_FLAG_SHADOW_HW_FILTERING) != 0;
     }

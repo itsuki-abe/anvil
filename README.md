@@ -30,25 +30,25 @@ nix develop -c ./gradlew :fabric:build :neoforge:build
 
 The build writes two production JARs that bundle all six native targets and exclude test classes:
 
-- `fabric/build/libs/anvil-fabric-26.4-0.1.0.jar` is `1,066,571` bytes and targets Fabric Loader `0.20.1` or newer with Fabric API `0.169.3+26.4`.
-- `neoforge/build/libs/anvil-neoforge-26.4-0.1.0.jar` is `1,063,105` bytes and targets NeoForge `26.4.0.25-beta` or newer.
+- `fabric/build/libs/anvil-fabric-26.4-0.1.0.jar` is `1,073,230` bytes and targets Fabric Loader `0.20.1` or newer with Fabric API `0.169.3+26.4`.
+- `neoforge/build/libs/anvil-neoforge-26.4-0.1.0.jar` is `1,070,897` bytes and targets NeoForge `26.4.0.25-beta` or newer.
 
 ## Supported platforms
 
 Each mod JAR embeds six release binaries under `natives/<os>-<arch>/`:
 
-- `natives/linux-x86_64/libanvil.so` at `232,712` bytes
-- `natives/linux-aarch64/libanvil.so` at `183,816` bytes
-- `natives/windows-x86_64/anvil.dll` at `293,888` bytes
-- `natives/windows-aarch64/anvil.dll` at `176,640` bytes
+- `natives/linux-x86_64/libanvil.so` at `233,736` bytes
+- `natives/linux-aarch64/libanvil.so` at `184,200` bytes
+- `natives/windows-x86_64/anvil.dll` at `294,400` bytes
+- `natives/windows-aarch64/anvil.dll` at `177,152` bytes
 - `natives/macos-x86_64/libanvil.dylib` at `225,048` bytes
 - `natives/macos-aarch64/libanvil.dylib` at `217,504` bytes
 
-At startup, `NativeLoader` hashes the embedded binary with SHA-256 and extracts it into `<gameDir>/.anvil/natives/<targetId>/<sha256_prefix16>-<libFileName>` with an atomic rename. It then binds all forty-two C-ABI v3 symbols through `SymbolLookup.libraryLookup`. On `x86_64` hosts with `AVX2` enabled in `CPUID` and `XGETBV`, `libanvil` dispatches 256-bit kernels containing `678` `%ymm` instructions isolated inside five `avx2_*.zig` modules. Older `x86_64` hosts stay on baseline `SSE2` instructions. On unsupported operating systems, Anvil moves modules to `FALLBACK_JAVA` and runs Vanilla Java code.
+At startup, `NativeLoader` hashes the embedded binary with SHA-256 and extracts it into `<gameDir>/.anvil/natives/<targetId>/<sha256_prefix16>-<libFileName>` with an atomic rename. It then binds all forty-two C-ABI v3 symbols through `SymbolLookup.libraryLookup`. On `x86_64` hosts with `AVX2` enabled in `CPUID` and `XGETBV`, `libanvil` dispatches 256-bit kernels containing `694` `%ymm` instructions isolated inside five `avx2_*.zig` modules. Older `x86_64` hosts stay on baseline `SSE2` instructions. On unsupported operating systems, Anvil moves modules to `FALLBACK_JAVA` and runs Vanilla Java code.
 
 ## Configure modules and conflict yield
 
-`AnvilMixinPlugin` checks environment side, loaded mod IDs, and JVM properties before Mixin injection. Dedicated servers load only the six static Mixins and fifteen dynamic server Mixins while keeping all nineteen dynamic client Mixins unloaded. When another installed mod owns a domain, Anvil sets that module to `YIELDED_CONFLICT` and skips its Mixins.
+`AnvilMixinPlugin` checks environment side, loaded mod IDs, and JVM properties before Mixin injection. Dedicated servers load only the six static Mixins and fifteen dynamic server Mixins while keeping all twenty dynamic client Mixins unloaded. When another installed mod owns a domain, Anvil sets that module to `YIELDED_CONFLICT` and skips its Mixins.
 
 | Module | Server state | GPU client state | Yield mod IDs | Accelerated subsystem |
 | --- | --- | --- | --- | --- |
@@ -79,7 +79,7 @@ nix develop -c ./gradlew :neoforge:runGameTestServer
 nix develop -c ./scripts/verify-client.sh
 ```
 
-Server runs activate six modules simultaneously and verify thirteen fault-injection negative controls. Client runs under headless Weston activate all ten modules simultaneously on Vulkan 1.4 and OpenGL 4.6 Core. Each backend verifies `854 x 480` screenshots at `0.0000` mean squared error on Intel UHD Graphics 730 and software `llvmpipe` plus ten negative controls.
+Server runs on Fabric and NeoForge activate six modules simultaneously and verify thirteen fault-injection negative controls. Headless Wayland Vulkan 1.4 and OpenGL 4.6 `ClientGameTest` runs on Fabric via `:fabric:runClientGameTest` activate all ten modules simultaneously, while NeoForge runs `:neoforge:runGameTestServer` plus NeoForge client bytecode and FFM parity verification. Each Fabric GPU backend verifies `854 x 480` screenshots at `0.0000` mean squared error on Intel UHD Graphics 730 and software `llvmpipe` plus ten negative controls.
 
 | Workload across `7` alternating pairs | Runtime | `FALLBACK_JAVA` median | `ACTIVE_NATIVE` median | Speedup or reduction |
 | --- | --- | --- | --- | --- |

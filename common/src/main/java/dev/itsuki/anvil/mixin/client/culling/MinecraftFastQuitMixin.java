@@ -1,6 +1,7 @@
 package dev.itsuki.anvil.mixin.client.culling;
 
 import dev.itsuki.anvil.client.culling.AnvilFastQuitManager;
+import dev.itsuki.anvil.client.platform.ClientPlatformHooks;
 import java.util.Optional;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.server.IntegratedServer;
@@ -24,7 +25,7 @@ public abstract class MinecraftFastQuitMixin {
         )
     )
     private boolean anvil$skipBlockingIntegratedServerWait(IntegratedServer server) {
-        if (AnvilFastQuitManager.isBypassed()) {
+        if (!ClientPlatformHooks.current().supportsAsyncFastQuit() || AnvilFastQuitManager.isBypassed()) {
             return server.isShutdown();
         }
         AnvilFastQuitManager.global().registerSavingServer(server);
@@ -40,7 +41,12 @@ public abstract class MinecraftFastQuitMixin {
         boolean newWorld,
         CallbackInfo ci
     ) {
-        AnvilFastQuitManager.global().awaitAccessReady(access);
+        AnvilFastQuitManager.global().awaitAll();
+    }
+
+    @Inject(method = "prepareForMultiplayer()V", at = @At("HEAD"))
+    private void anvil$awaitAllSavesBeforeMultiplayer(CallbackInfo ci) {
+        AnvilFastQuitManager.global().awaitAll();
     }
 
     @Inject(method = "stop()V", at = @At("HEAD"))

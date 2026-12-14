@@ -2,7 +2,10 @@ package dev.itsuki.anvil.harness.client.culling;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.vertex.PoseStack;
+import dev.itsuki.anvil.client.culling.AnvilFastQuitManager;
 import dev.itsuki.anvil.client.culling.AnvilLevelExtractorCullAccess;
+import java.util.concurrent.atomic.AtomicBoolean;
+import net.minecraft.util.DirectoryLock;
 import dev.itsuki.anvil.client.culling.CullingLayouts;
 import dev.itsuki.anvil.client.culling.CullingNative;
 import dev.itsuki.anvil.client.culling.CullingStatsSnapshot;
@@ -60,6 +63,36 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
         long submittedObjects,
         CullingStatsSnapshot statsDelta
     ) {}
+
+    private static void verifyLiveDirectoryLockMixin() throws IOException {
+        Path tempWorldDir = Files.createTempDirectory("anvil-live-dirlock");
+        AtomicBoolean done = new AtomicBoolean(false);
+        DirectoryLock heldLock = DirectoryLock.create(tempWorldDir);
+        try {
+            AnvilFastQuitManager.global().registerSavingTask(tempWorldDir, done::get, () -> {
+                try {
+                    heldLock.close();
+                } catch (IOException e) {
+                    throw new RuntimeException(e);
+                }
+                done.set(true);
+            });
+            if (DirectoryLock.isLocked(tempWorldDir)) {
+                throw new AssertionError("Expected DirectoryLockMixin to report false while AnvilFastQuitManager is saving");
+            }
+            AnvilFastQuitManager.global().awaitAll();
+            if (!done.get() || DirectoryLock.isLocked(tempWorldDir)) {
+                throw new AssertionError("Expected DirectoryLock to be unlocked after AnvilFastQuitManager.awaitAll()");
+            }
+        } finally {
+            AnvilFastQuitManager.global().awaitAll();
+            if (!done.get()) {
+                heldLock.close();
+            }
+            Files.deleteIfExists(tempWorldDir.resolve("session.lock"));
+            Files.deleteIfExists(tempWorldDir);
+        }
+    }
 
     @Override
     public String sliceName() {
@@ -178,6 +211,8 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
                     "Expected ANVIL_CULL_FAULT_INVERT_FRUSTUM to cull in-frustum foreground cohort, got " + invertFaultDigest
                 );
             }
+
+            verifyLiveDirectoryLockMixin();
 
             double[] fallbackSamples = new double[MEASURED_PAIRS];
             double[] nativeSamples = new double[MEASURED_PAIRS];

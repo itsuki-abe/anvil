@@ -148,7 +148,9 @@ class ShaderFfmParityTest {
         assertTrue(terrainFsh.directives().shadowHardwareFiltering());
         assertTrue(terrainFsh.directives().hasRenderTargetsDirective());
         assertTrue(terrainFsh.directives().legacyLowered());
+        assertEquals(120, terrainFsh.directives().detectedSourceVersion());
         assertEquals(2, terrainFsh.directives().includesResolved());
+        assertEquals(zipSource.sourcePath(), nativeZip.sourcePath());
 
         AnvilCompiledShaderpack javaDir = AnvilShaderpackLoader.compileSourceWithApi(
             dirSource,

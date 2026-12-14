@@ -261,12 +261,4 @@ public final class ChunkRenderNative {
         }
     }
 
-    public static ChunkRenderStatsSnapshot readStats(MemorySegment statsSegment) {
-        return new ChunkRenderStatsSnapshot(
-            statsSegment.get(ValueLayout.JAVA_LONG, 0L),
-            statsSegment.get(ValueLayout.JAVA_LONG, 8L),
-            statsSegment.get(ValueLayout.JAVA_LONG, 16L),
-            statsSegment.get(ValueLayout.JAVA_LONG, 24L)
-        );
-    }
 }

@@ -4,16 +4,16 @@ import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.module.ModuleRegistry;
 
 public final class AnvilDynamicFpsController {
-    public static final int DEFAULT_MINIMIZED_FPS = 1;
-    public static final int DEFAULT_UNFOCUSED_FPS = 15;
+    private static final int DEFAULT_MINIMIZED_FPS = 1;
+    private static final int DEFAULT_UNFOCUSED_FPS = 15;
 
     private AnvilDynamicFpsController() {}
 
-    public static int configuredMinimizedFps() {
+    private static int configuredMinimizedFps() {
         return Math.max(1, Integer.getInteger("anvil.client.minimizedFps", DEFAULT_MINIMIZED_FPS));
     }
 
-    public static int configuredUnfocusedFps() {
+    private static int configuredUnfocusedFps() {
         return Math.max(1, Integer.getInteger("anvil.client.unfocusedFps", DEFAULT_UNFOCUSED_FPS));
     }
 
@@ -29,14 +29,17 @@ public final class AnvilDynamicFpsController {
         boolean iconified,
         boolean focused
     ) {
+        if (isBypassed()) {
+            return vanillaLimit;
+        }
         return evaluateLimit(
             userFramerateLimit,
             vanillaLimit,
             iconified,
             focused,
-            ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING),
-            Boolean.getBoolean("anvil.client.disableDynamicFps"),
-            System.getProperty("fabric.client.gametest") != null,
+            true,
+            false,
+            false,
             configuredMinimizedFps(),
             configuredUnfocusedFps()
         );

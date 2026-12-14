@@ -1,7 +1,5 @@
 package dev.itsuki.anvil.client.shader;
 
-import dev.itsuki.anvil.module.AnvilModuleId;
-import dev.itsuki.anvil.module.ModuleRegistry;
 import dev.itsuki.anvil.nativebridge.AnvilLayouts;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -12,7 +10,6 @@ import java.util.concurrent.atomic.LongAdder;
 public final class AnvilShadowCullBridge {
     private static final LongAdder TOTAL_CANDIDATES_TESTED = new LongAdder();
     private static final LongAdder TOTAL_CASTERS_EMITTED = new LongAdder();
-    private static volatile int faultModeOverride = ShaderLayouts.ANVIL_SHADER_FAULT_NONE;
 
     private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
 
@@ -51,14 +48,6 @@ public final class AnvilShadowCullBridge {
 
     private AnvilShadowCullBridge() {}
 
-    public static void setFaultMode(int faultMode) {
-        faultModeOverride = faultMode;
-    }
-
-    public static int faultMode() {
-        return faultModeOverride;
-    }
-
     public static void resetStats() {
         TOTAL_CANDIDATES_TESTED.reset();
         TOTAL_CASTERS_EMITTED.reset();
@@ -70,77 +59,6 @@ public final class AnvilShadowCullBridge {
 
     public static long totalCastersEmitted() {
         return TOTAL_CASTERS_EMITTED.sum();
-    }
-
-    public static int cullShadowCascade(
-        double camX,
-        double camY,
-        double camZ,
-        double maxShadowDistSq,
-        float[] planes,
-        int planeCount,
-        double[] minX,
-        double[] minY,
-        double[] minZ,
-        double[] maxX,
-        double[] maxY,
-        double[] maxZ,
-        int count,
-        byte[] outCasterFlags
-    ) {
-        int activeFault = faultModeOverride;
-        if (ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.SHADER_PIPELINE)) {
-            ShaderNative api = ShaderNative.globalOrNull();
-            if (api != null) {
-                int rc = cullShadowCascadeNative(
-                    api,
-                    camX,
-                    camY,
-                    camZ,
-                    maxShadowDistSq,
-                    planes,
-                    planeCount,
-                    activeFault,
-                    minX,
-                    minY,
-                    minZ,
-                    maxX,
-                    maxY,
-                    maxZ,
-                    count,
-                    outCasterFlags
-                );
-                if (rc == AnvilLayouts.ANVIL_OK) {
-                    int emitted = 0;
-                    for (int i = 0; i < count; i++) {
-                        if (outCasterFlags[i] != 0) {
-                            emitted++;
-                        }
-                    }
-                    return emitted;
-                }
-                if (rc != AnvilLayouts.ANVIL_ERR_FALLBACK_REQUIRED) {
-                    throw new IllegalArgumentException("anvil_cull_shadow_cascade failed with rc=" + rc);
-                }
-            }
-        }
-        return cullShadowCascadeJava(
-            camX,
-            camY,
-            camZ,
-            maxShadowDistSq,
-            planes,
-            planeCount,
-            activeFault,
-            minX,
-            minY,
-            minZ,
-            maxX,
-            maxY,
-            maxZ,
-            count,
-            outCasterFlags
-        );
     }
 
     public static int cullShadowCascadeNative(

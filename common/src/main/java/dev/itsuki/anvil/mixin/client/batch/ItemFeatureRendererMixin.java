@@ -5,6 +5,7 @@ import com.mojang.blaze3d.vertex.QuadInstance;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import dev.itsuki.anvil.client.batch.AnvilBatchBufferBuilder;
 import dev.itsuki.anvil.client.batch.AnvilBatchPacker;
+import dev.itsuki.anvil.client.platform.ClientPlatformHooks;
 import java.util.List;
 import net.minecraft.client.renderer.feature.ItemFeatureRenderer;
 import net.minecraft.client.renderer.feature.RenderTypeFeatureRenderer;
@@ -44,15 +45,22 @@ public abstract class ItemFeatureRendererMixin extends RenderTypeFeatureRenderer
         boolean standardFoil = foilType == ItemStackRenderState.FoilType.STANDARD;
         PoseStack.Pose pose = submit.pose();
         int[] tintLayers = submit.tintLayers();
+        ClientPlatformHooks platformHooks = ClientPlatformHooks.current();
 
         int idx = 0;
         while (idx < size) {
-            BakedQuad.MaterialInfo firstMat = quads.get(idx).materialInfo();
+            BakedQuad firstQuad = quads.get(idx);
+            boolean firstStandard = platformHooks.isStandardVanillaQuad(firstQuad);
+            BakedQuad.MaterialInfo firstMat = firstQuad.materialInfo();
             RenderType rt = standardFoil ? firstMat.itemGlintRenderType() : firstMat.itemRenderType();
             int runEnd = idx + 1;
-            if (rt.canConsolidateConsecutiveGeometry()) {
+            if (firstStandard && rt.canConsolidateConsecutiveGeometry()) {
                 while (runEnd < size) {
-                    BakedQuad.MaterialInfo nextMat = quads.get(runEnd).materialInfo();
+                    BakedQuad nextQuad = quads.get(runEnd);
+                    if (!platformHooks.isStandardVanillaQuad(nextQuad)) {
+                        break;
+                    }
+                    BakedQuad.MaterialInfo nextMat = nextQuad.materialInfo();
                     RenderType nextRt = standardFoil ? nextMat.itemGlintRenderType() : nextMat.itemRenderType();
                     if (nextRt != rt) {
                         break;
@@ -62,7 +70,7 @@ public abstract class ItemFeatureRendererMixin extends RenderTypeFeatureRenderer
             }
             VertexConsumer vc = this.getVertexBuilder(rt);
             boolean packed = false;
-            if (vc instanceof AnvilBatchBufferBuilder bb) {
+            if (firstStandard && vc instanceof AnvilBatchBufferBuilder bb) {
                 int fmt = bb.anvil$batchFormatKind();
                 if (fmt >= 0) {
                     packed = AnvilBatchPacker.tryPackItemQuadRun(
@@ -112,18 +120,25 @@ public abstract class ItemFeatureRendererMixin extends RenderTypeFeatureRenderer
         }
         PoseStack.Pose pose = submit.pose();
         int outlineColor = submit.outlineColor();
+        ClientPlatformHooks platformHooks = ClientPlatformHooks.current();
 
         int idx = 0;
         while (idx < size) {
-            RenderType outlineRt = quads.get(idx).materialInfo().itemRenderType().outline().orElse(null);
+            BakedQuad firstQuad = quads.get(idx);
+            RenderType outlineRt = firstQuad.materialInfo().itemRenderType().outline().orElse(null);
             if (outlineRt == null) {
                 idx++;
                 continue;
             }
+            boolean firstStandard = platformHooks.isStandardVanillaQuad(firstQuad);
             int runEnd = idx + 1;
-            if (outlineRt.canConsolidateConsecutiveGeometry()) {
+            if (firstStandard && outlineRt.canConsolidateConsecutiveGeometry()) {
                 while (runEnd < size) {
-                    RenderType nextRt = quads.get(runEnd).materialInfo().itemRenderType().outline().orElse(null);
+                    BakedQuad nextQuad = quads.get(runEnd);
+                    if (!platformHooks.isStandardVanillaQuad(nextQuad)) {
+                        break;
+                    }
+                    RenderType nextRt = nextQuad.materialInfo().itemRenderType().outline().orElse(null);
                     if (nextRt != outlineRt) {
                         break;
                     }
@@ -133,7 +148,7 @@ public abstract class ItemFeatureRendererMixin extends RenderTypeFeatureRenderer
             this.quadInstance.setColor(outlineColor);
             VertexConsumer vc = this.getVertexBuilder(outlineRt);
             boolean packed = false;
-            if (vc instanceof AnvilBatchBufferBuilder bb) {
+            if (firstStandard && vc instanceof AnvilBatchBufferBuilder bb) {
                 int fmt = bb.anvil$batchFormatKind();
                 if (fmt >= 0) {
                     packed = AnvilBatchPacker.tryPackItemQuadRun(

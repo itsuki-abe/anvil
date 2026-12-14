@@ -64,16 +64,13 @@ public final class AnvilShaderpackLoader {
     private static final LongAdder TOTAL_SHADERS_PREPROCESSED = new LongAdder();
     private static final LongAdder TOTAL_BYTES_SCANNED = new LongAdder();
     private static final LongAdder TOTAL_INCLUDES_EXPANDED = new LongAdder();
-    private static final LongAdder TOTAL_SPV_MODULES_COMPILED = new LongAdder();
-    private static final LongAdder TOTAL_SPV_BYTES_EMITTED = new LongAdder();
     private static final LongAdder TOTAL_COMPILER_INVOCATIONS = new LongAdder();
     private static final ThreadLocal<BoundPackContext> BOUND_PACK_CONTEXT = new ThreadLocal<>();
 
-    public record BoundPackContext(AnvilShaderpackSource source, int entryFileIndex, int stageKind, int faultMode) {}
+    private record BoundPackContext(AnvilShaderpackSource source, int entryFileIndex, int stageKind, int faultMode) {}
 
     private static volatile int faultModeOverride = ShaderLayouts.ANVIL_SHADER_FAULT_NONE;
     private static final Map<Path, CachedPackEntry> DISCOVERED_CACHE = new ConcurrentHashMap<>();
-    private static volatile List<AnvilCompiledShaderpack> lastDiscoveredPacks = List.of();
 
     private record CachedPackEntry(long lastModifiedMillis, boolean nativeUsed, AnvilCompiledShaderpack pack) {}
 
@@ -144,30 +141,12 @@ public final class AnvilShaderpackLoader {
         TOTAL_SHADERS_PREPROCESSED.reset();
         TOTAL_BYTES_SCANNED.reset();
         TOTAL_INCLUDES_EXPANDED.reset();
-        TOTAL_SPV_MODULES_COMPILED.reset();
-        TOTAL_SPV_BYTES_EMITTED.reset();
         TOTAL_COMPILER_INVOCATIONS.reset();
         AnvilShadowCullBridge.resetStats();
     }
 
-    public static void recordSpvCompilation(int byteCount) {
-        TOTAL_SPV_MODULES_COMPILED.increment();
-        TOTAL_SPV_BYTES_EMITTED.add(Math.max(0, byteCount));
-    }
-
-    public static long totalSpvModulesCompiled() {
-        return TOTAL_SPV_MODULES_COMPILED.sum();
-    }
-
-    public static long totalSpvBytesEmitted() {
-        return TOTAL_SPV_BYTES_EMITTED.sum();
-    }
-
-    public static void recordCompilerInvocation(int byteCount) {
+    public static void recordCompilerInvocation() {
         TOTAL_COMPILER_INVOCATIONS.increment();
-        if (byteCount > 0) {
-            TOTAL_SPV_BYTES_EMITTED.add(byteCount);
-        }
     }
 
     public static long totalCompilerInvocations() {
@@ -234,16 +213,10 @@ public final class AnvilShaderpackLoader {
 
     public static void clearCache() {
         DISCOVERED_CACHE.clear();
-        lastDiscoveredPacks = List.of();
-    }
-
-    public static List<AnvilCompiledShaderpack> lastDiscoveredPacks() {
-        return lastDiscoveredPacks;
     }
 
     public static List<AnvilCompiledShaderpack> discoverAndRefreshCache(Path shaderpacksDir) {
         if (shaderpacksDir == null || !Files.isDirectory(shaderpacksDir)) {
-            lastDiscoveredPacks = List.of();
             return List.of();
         }
         boolean nativeActive = ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.SHADER_PIPELINE)
@@ -255,7 +228,7 @@ public final class AnvilShaderpackLoader {
                 .sorted(Comparator.comparing(p -> p.getFileName().toString()))
                 .toList();
         } catch (IOException e) {
-            return lastDiscoveredPacks;
+            return List.of();
         }
 
         List<AnvilCompiledShaderpack> loaded = new ArrayList<>(candidates.size());
@@ -274,9 +247,7 @@ public final class AnvilShaderpackLoader {
             } catch (IOException | RuntimeException ignored) {
             }
         }
-        List<AnvilCompiledShaderpack> immutable = Collections.unmodifiableList(loaded);
-        lastDiscoveredPacks = immutable;
-        return immutable;
+        return Collections.unmodifiableList(loaded);
     }
 
     private static boolean isCandidatePackPath(Path p) {
@@ -289,12 +260,12 @@ public final class AnvilShaderpackLoader {
         return false;
     }
 
-    public static AnvilCompiledShaderpack loadPack(Path packPath, boolean forceJavaFallback) throws IOException {
+    private static AnvilCompiledShaderpack loadPack(Path packPath, boolean forceJavaFallback) throws IOException {
         AnvilShaderpackSource source = AnvilShaderpackSource.load(packPath);
         return compileSource(source, forceJavaFallback, faultModeOverride);
     }
 
-    public static AnvilCompiledShaderpack compileSource(
+    private static AnvilCompiledShaderpack compileSource(
         AnvilShaderpackSource source,
         boolean forceJavaFallback,
         int faultMode
@@ -424,7 +395,6 @@ public final class AnvilShaderpackLoader {
                     "Invalid SPIR-V magic for " + stageName + ": 0x" + Integer.toHexString(magic)
                 );
             }
-            recordSpvCompilation(rem);
             return new SpvStageArtifact(stageName, stageKind, rem, magic, directives);
         } finally {
             MemoryUtil.memFree(spv);
@@ -657,7 +627,7 @@ public final class AnvilShaderpackLoader {
         );
     }
 
-    public static PreprocessOutcome preprocessGlslJava(
+    private static PreprocessOutcome preprocessGlslJava(
         AnvilShaderpackSource source,
         int entryFileIndex,
         int stageKind,

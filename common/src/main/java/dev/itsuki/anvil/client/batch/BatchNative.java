@@ -97,13 +97,6 @@ public final class BatchNative {
         return AnvilBootstrap.symbolLookup() != null;
     }
 
-    public static BatchNative tryResolveRuntime() {
-        if (AnvilBootstrap.symbolLookup() == null) {
-            return null;
-        }
-        return RuntimeHolder.INSTANCE;
-    }
-
     public static int runtimePackBakedQuadsAddr(
         long poseHdrAddr,
         long quadsAddr,
@@ -212,28 +205,6 @@ public final class BatchNative {
                 dstVertexBytesPtr,
                 dstCapBytes,
                 outStatsPtr
-            );
-        } catch (Throwable t) {
-            throw new RuntimeException(t);
-        }
-    }
-
-    public int packBakedQuadsAddr(
-        long poseHdrAddr,
-        long quadsAddr,
-        int quadCount,
-        long dstVertexBytesAddr,
-        int dstCapBytes,
-        long outStatsAddr
-    ) {
-        try {
-            return (int) packBakedQuadsAddr.invokeExact(
-                poseHdrAddr,
-                quadsAddr,
-                quadCount,
-                dstVertexBytesAddr,
-                dstCapBytes,
-                outStatsAddr
             );
         } catch (Throwable t) {
             throw new RuntimeException(t);
@@ -356,12 +327,4 @@ public final class BatchNative {
         }
     }
 
-    public static BatchStatsSnapshot readStats(MemorySegment statsSegment) {
-        return new BatchStatsSnapshot(
-            statsSegment.get(ValueLayout.JAVA_LONG, 0L),
-            statsSegment.get(ValueLayout.JAVA_LONG, 8L),
-            statsSegment.get(ValueLayout.JAVA_LONG, 16L),
-            statsSegment.get(ValueLayout.JAVA_LONG, 24L)
-        );
-    }
 }

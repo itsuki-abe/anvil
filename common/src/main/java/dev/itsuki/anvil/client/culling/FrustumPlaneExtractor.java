@@ -1,19 +1,9 @@
 package dev.itsuki.anvil.client.culling;
 
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import org.joml.Matrix4fc;
 
 public final class FrustumPlaneExtractor {
-    private static final long PLANES_BYTE_OFFSET = 40L;
-
     private FrustumPlaneExtractor() {}
-
-    public static void writeNormalizedPlanes(Matrix4fc m, MemorySegment paramsSegment) {
-        int[] tmp = new int[24];
-        writeNormalizedPlanesToInts(m, tmp, 0);
-        MemorySegment.copy(tmp, 0, paramsSegment, ValueLayout.JAVA_INT, PLANES_BYTE_OFFSET, 24);
-    }
 
     public static void writeNormalizedPlanesToInts(Matrix4fc m, int[] dst, int baseOffset) {
         float m00 = m.m00();

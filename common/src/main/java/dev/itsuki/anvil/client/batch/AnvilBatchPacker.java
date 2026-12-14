@@ -4,6 +4,7 @@ import com.mojang.blaze3d.platform.Transparency;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.QuadInstance;
 import dev.itsuki.anvil.mixin.client.batch.PoseAccessor;
+import dev.itsuki.anvil.client.platform.ClientPlatformHooks;
 import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.module.ModuleRegistry;
 import dev.itsuki.anvil.nativebridge.AnvilLayouts;
@@ -44,10 +45,6 @@ public final class AnvilBatchPacker {
 
     public static boolean isBatchImmediateActive() {
         return IS_LITTLE_ENDIAN && ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.BATCH_IMMEDIATE);
-    }
-
-    public static int currentFaultMode() {
-        return faultMode;
     }
 
     public static void setFaultMode(int mode) {
@@ -96,49 +93,6 @@ public final class AnvilBatchPacker {
         return flags;
     }
 
-    public static void writePoseHeader(
-        MemorySegment poseHdrSeg,
-        PoseStack.Pose pose,
-        int formatKind,
-        int flags,
-        int fault
-    ) {
-        Matrix4f m = pose.pose();
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 0L, m.m00());
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 4L, m.m01());
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 8L, m.m02());
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 12L, m.m03());
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 16L, m.m10());
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 20L, m.m11());
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 24L, m.m12());
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 28L, m.m13());
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 32L, m.m20());
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 36L, m.m21());
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 40L, m.m22());
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 44L, m.m23());
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 48L, m.m30());
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 52L, m.m31());
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 56L, m.m32());
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 60L, m.m33());
-
-        Matrix3f n = pose.normal();
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 64L, n.m00());
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 68L, n.m01());
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 72L, n.m02());
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 76L, n.m10());
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 80L, n.m11());
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 84L, n.m12());
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 88L, n.m20());
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 92L, n.m21());
-        poseHdrSeg.set(ValueLayout.JAVA_FLOAT, 96L, n.m22());
-
-        poseHdrSeg.set(ValueLayout.JAVA_INT, 100L, m.properties());
-        poseHdrSeg.set(ValueLayout.JAVA_INT, 104L, formatKind);
-        poseHdrSeg.set(ValueLayout.JAVA_INT, 108L, flags);
-        poseHdrSeg.set(ValueLayout.JAVA_INT, 112L, fault);
-        poseHdrSeg.set(ValueLayout.JAVA_INT, 116L, 0);
-    }
-
     private static void writePoseHeaderBuf(
         ByteBuffer buf,
         PoseStack.Pose pose,
@@ -182,84 +136,6 @@ public final class AnvilBatchPacker {
         buf.putInt(108, flags);
         buf.putInt(112, fault);
         buf.putInt(116, 0);
-    }
-
-    public static void stageQuad(
-        MemorySegment quadsSeg,
-        int index,
-        BakedQuad quad,
-        QuadInstance quadInstance
-    ) {
-        stageQuadExplicit(
-            quadsSeg,
-            index,
-            quad,
-            quadInstance.getLightCoords(0),
-            quadInstance.getLightCoords(1),
-            quadInstance.getLightCoords(2),
-            quadInstance.getLightCoords(3),
-            quadInstance.getBrightness(0),
-            quadInstance.getBrightness(1),
-            quadInstance.getBrightness(2),
-            quadInstance.getBrightness(3),
-            quadInstance.getColor(),
-            quadInstance.overlayCoords()
-        );
-    }
-
-    public static void stageQuadExplicit(
-        MemorySegment quadsSeg,
-        int index,
-        BakedQuad quad,
-        int light0,
-        int light1,
-        int light2,
-        int light3,
-        short b0,
-        short b1,
-        short b2,
-        short b3,
-        int colorArgb,
-        int overlayCoords
-    ) {
-        long base = (long) index * 128L;
-        Vector3fc p0 = quad.position0();
-        Vector3fc p1 = quad.position1();
-        Vector3fc p2 = quad.position2();
-        Vector3fc p3 = quad.position3();
-
-        quadsSeg.set(ValueLayout.JAVA_FLOAT, base, p0.x());
-        quadsSeg.set(ValueLayout.JAVA_FLOAT, base + 4L, p0.y());
-        quadsSeg.set(ValueLayout.JAVA_FLOAT, base + 8L, p0.z());
-        quadsSeg.set(ValueLayout.JAVA_FLOAT, base + 12L, p1.x());
-        quadsSeg.set(ValueLayout.JAVA_FLOAT, base + 16L, p1.y());
-        quadsSeg.set(ValueLayout.JAVA_FLOAT, base + 20L, p1.z());
-        quadsSeg.set(ValueLayout.JAVA_FLOAT, base + 24L, p2.x());
-        quadsSeg.set(ValueLayout.JAVA_FLOAT, base + 28L, p2.y());
-        quadsSeg.set(ValueLayout.JAVA_FLOAT, base + 32L, p2.z());
-        quadsSeg.set(ValueLayout.JAVA_FLOAT, base + 36L, p3.x());
-        quadsSeg.set(ValueLayout.JAVA_FLOAT, base + 40L, p3.y());
-        quadsSeg.set(ValueLayout.JAVA_FLOAT, base + 44L, p3.z());
-
-        quadsSeg.set(ValueLayout.JAVA_LONG, base + 48L, quad.packedUV0());
-        quadsSeg.set(ValueLayout.JAVA_LONG, base + 56L, quad.packedUV1());
-        quadsSeg.set(ValueLayout.JAVA_LONG, base + 64L, quad.packedUV2());
-        quadsSeg.set(ValueLayout.JAVA_LONG, base + 72L, quad.packedUV3());
-
-        quadsSeg.set(ValueLayout.JAVA_INT, base + 80L, light0);
-        quadsSeg.set(ValueLayout.JAVA_INT, base + 84L, light1);
-        quadsSeg.set(ValueLayout.JAVA_INT, base + 88L, light2);
-        quadsSeg.set(ValueLayout.JAVA_INT, base + 92L, light3);
-
-        quadsSeg.set(ValueLayout.JAVA_INT, base + 96L, (int) b0);
-        quadsSeg.set(ValueLayout.JAVA_INT, base + 100L, (int) b1);
-        quadsSeg.set(ValueLayout.JAVA_INT, base + 104L, (int) b2);
-        quadsSeg.set(ValueLayout.JAVA_INT, base + 108L, (int) b3);
-
-        quadsSeg.set(ValueLayout.JAVA_INT, base + 112L, colorArgb);
-        quadsSeg.set(ValueLayout.JAVA_INT, base + 116L, overlayCoords);
-        quadsSeg.set(ValueLayout.JAVA_INT, base + 120L, quad.materialInfo().lightEmission());
-        quadsSeg.set(ValueLayout.JAVA_INT, base + 124L, quad.direction().ordinal());
     }
 
     private static void stageQuadBuf(
@@ -331,6 +207,12 @@ public final class AnvilBatchPacker {
             throw new IllegalArgumentException("quads and quadInstances size mismatch");
         }
         int count = quads.size();
+        ClientPlatformHooks hooks = ClientPlatformHooks.current();
+        for (int i = 0; i < count; i++) {
+            if (!hooks.isStandardVanillaQuad(quads.get(i))) {
+                return AnvilLayouts.ANVIL_ERR_FALLBACK_REQUIRED;
+            }
+        }
         Scratch scratch = acquireScratch();
         try {
             writePoseHeaderBuf(scratch.poseHdrBuf, pose, formatKind, flags, fault);
@@ -377,7 +259,7 @@ public final class AnvilBatchPacker {
         BakedQuad quad,
         QuadInstance quadInstance
     ) {
-        if (!BatchNative.isRuntimeAvailable()) {
+        if (!BatchNative.isRuntimeAvailable() || !ClientPlatformHooks.current().isStandardVanillaQuad(quad)) {
             return false;
         }
         int quadBytes = formatKind == BatchLayouts.ANVIL_BATCH_FMT_ENTITY_36B
@@ -441,6 +323,12 @@ public final class AnvilBatchPacker {
         }
         if (!BatchNative.isRuntimeAvailable()) {
             return false;
+        }
+        ClientPlatformHooks hooks = ClientPlatformHooks.current();
+        for (int i = startIdx; i < endIdx; i++) {
+            if (!hooks.isStandardVanillaQuad(quads.get(i))) {
+                return false;
+            }
         }
         int quadBytes = formatKind == BatchLayouts.ANVIL_BATCH_FMT_ENTITY_36B
             ? BatchLayouts.ENTITY_QUAD_BYTES
@@ -520,13 +408,26 @@ public final class AnvilBatchPacker {
         if (!BatchNative.isRuntimeAvailable()) {
             return false;
         }
+        ClientPlatformHooks hooks = ClientPlatformHooks.current();
         int totalQuads = 0;
         for (int p = 0, pLen = modelParts.size(); p < pLen; p++) {
             BlockStateModelPart part = modelParts.get(p);
             for (Direction dir : BLOCK_DIRECTIONS) {
-                totalQuads += part.getQuads(dir).size();
+                List<BakedQuad> dirQuads = part.getQuads(dir);
+                for (int q = 0, qLen = dirQuads.size(); q < qLen; q++) {
+                    if (!hooks.isStandardVanillaQuad(dirQuads.get(q))) {
+                        return false;
+                    }
+                }
+                totalQuads += dirQuads.size();
             }
-            totalQuads += part.getQuads(null).size();
+            List<BakedQuad> unculled = part.getQuads(null);
+            for (int q = 0, qLen = unculled.size(); q < qLen; q++) {
+                if (!hooks.isStandardVanillaQuad(unculled.get(q))) {
+                    return false;
+                }
+            }
+            totalQuads += unculled.size();
         }
         if (totalQuads == 0) {
             return true;

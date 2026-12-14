@@ -4,3 +4,4 @@ LevelExtractorMixin
 FramerateLimitTrackerMixin
 MinecraftFastQuitMixin
 LevelStorageSourceMixin
+DirectoryLockMixin

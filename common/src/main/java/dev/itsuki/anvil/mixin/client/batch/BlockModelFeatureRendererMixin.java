@@ -6,6 +6,10 @@ import com.mojang.blaze3d.vertex.SheetedDecalTextureGenerator;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import dev.itsuki.anvil.client.batch.AnvilBatchBufferBuilder;
 import dev.itsuki.anvil.client.batch.AnvilBatchPacker;
+import dev.itsuki.anvil.client.platform.ClientPlatformHooks;
+import net.minecraft.client.resources.model.geometry.BakedQuad;
+import net.minecraft.core.Direction;
+import org.spongepowered.asm.mixin.Unique;
 import java.util.List;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
 import net.minecraft.client.renderer.feature.BlockModelFeatureRenderer;
@@ -53,7 +57,9 @@ public abstract class BlockModelFeatureRendererMixin extends RenderTypeFeatureRe
             this.quadInstance.setOverlayCoords(submit.overlayCoords());
             List<BlockStateModelPart> parts = submit.modelParts();
             boolean packed = false;
-            if (submit.sheetedDecalPose() == null && targetVc instanceof AnvilBatchBufferBuilder bb) {
+            if (submit.sheetedDecalPose() == null
+                && targetVc instanceof AnvilBatchBufferBuilder bb
+                && anvil$allStandardVanillaQuads(parts)) {
                 int fmt = bb.anvil$batchFormatKind();
                 if (fmt >= 0) {
                     packed = AnvilBatchPacker.tryPackBlockModelSubmit(
@@ -81,5 +87,31 @@ public abstract class BlockModelFeatureRendererMixin extends RenderTypeFeatureRe
             }
         }
         ci.cancel();
+    }
+
+    @Unique
+    private static final Direction[] ANVIL_BLOCK_DIRECTIONS = Direction.values();
+
+    @Unique
+    private static boolean anvil$allStandardVanillaQuads(List<BlockStateModelPart> parts) {
+        ClientPlatformHooks hooks = ClientPlatformHooks.current();
+        for (int p = 0, pLen = parts.size(); p < pLen; p++) {
+            BlockStateModelPart part = parts.get(p);
+            for (Direction dir : ANVIL_BLOCK_DIRECTIONS) {
+                List<BakedQuad> dirQuads = part.getQuads(dir);
+                for (int q = 0, qLen = dirQuads.size(); q < qLen; q++) {
+                    if (!hooks.isStandardVanillaQuad(dirQuads.get(q))) {
+                        return false;
+                    }
+                }
+            }
+            List<BakedQuad> unculled = part.getQuads(null);
+            for (int q = 0, qLen = unculled.size(); q < qLen; q++) {
+                if (!hooks.isStandardVanillaQuad(unculled.get(q))) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 }

@@ -2,11 +2,39 @@ package dev.itsuki.anvil.client.culling;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.itsuki.anvil.client.platform.ClientPlatformHooks;
 import dev.itsuki.anvil.nativebridge.AnvilLayouts;
+import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BannerBlockEntity;
+import net.minecraft.world.level.block.entity.BeaconBlockEntity;
+import net.minecraft.world.level.block.entity.BellBlockEntity;
+import net.minecraft.world.level.block.entity.BrushableBlockEntity;
+import net.minecraft.world.level.block.entity.CampfireBlockEntity;
+import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.minecraft.world.level.block.entity.DecoratedPotBlockEntity;
+import net.minecraft.world.level.block.entity.EnchantingTableBlockEntity;
+import net.minecraft.world.level.block.entity.EnderChestBlockEntity;
+import net.minecraft.world.level.block.entity.FurnaceBlockEntity;
+import net.minecraft.world.level.block.entity.LecternBlockEntity;
+import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity;
+import net.minecraft.world.level.block.entity.SignBlockEntity;
+import net.minecraft.world.level.block.entity.StructureBlockEntity;
+import net.minecraft.world.level.block.entity.TestInstanceBlockEntity;
+import net.minecraft.world.level.block.entity.TheEndGatewayBlockEntity;
+import net.minecraft.world.level.block.piston.PistonMovingBlockEntity;
 import dev.itsuki.anvil.nativebridge.NativeLoadResult;
 import dev.itsuki.anvil.nativebridge.NativeLoader;
+import dev.itsuki.anvil.spatial.v2.SpatialV2Layouts;
+import dev.itsuki.anvil.spatial.v2.SpatialV2Native;
+import java.nio.channels.OverlappingFileLockException;
+import net.minecraft.util.DirectoryLock;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -474,5 +502,198 @@ class CullingFfmParityTest {
         assertTrue(AnvilEntityCullClassifier.hasCustomShouldRender(FishingHookRenderer.class));
         assertFalse(AnvilEntityCullClassifier.hasCustomShouldRender(ArmorStandRenderer.class));
         assertFalse(AnvilEntityCullClassifier.hasCustomShouldRender(ZombieRenderer.class));
+    }
+
+    @Test
+    void infiniteBoundsCardinalYawParityMultiBlockParapetAndDirectoryLockFastQuit(@TempDir Path tempDir) throws Exception {
+        NativeLoadResult loaded = NativeLoader.load(tempDir, CullingFfmParityTest.class.getClassLoader());
+        assertTrue(loaded.available(), loaded::reason);
+
+        CullingNative bindings = CullingNative.bind(loaded.lookup());
+        SpatialV2Native simdCtl = SpatialV2Native.bind(loaded.lookup());
+
+        Matrix4f proj = new Matrix4f().setPerspective((float) Math.toRadians(70.0), 16.0f / 9.0f, 0.05f, 256.0f);
+        Matrix4f view = new Matrix4f().lookAt(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f);
+        Matrix4f frustumMatrix = new Matrix4f(proj).mul(view);
+
+        try (Arena arena = Arena.ofConfined(); AnvilBatchCullBuffer buffer = new AnvilBatchCullBuffer()) {
+            MemorySegment floorWords = arena.allocate(CullingLayouts.OPAQUE_WORDS_BYTE_SIZE, 64L);
+            floorWords.fill((byte) 0);
+            for (int x = 0; x <= 15; x++) {
+                for (int z = 0; z <= 15; z++) {
+                    AnvilClientOcclusionCache.setOpaqueVoxelBit(floorWords, x, 15, z);
+                }
+            }
+            MemorySegment parapetWords = arena.allocate(CullingLayouts.OPAQUE_WORDS_BYTE_SIZE, 64L);
+            parapetWords.fill((byte) 0);
+            for (int x = 0; x <= 15; x++) {
+                AnvilClientOcclusionCache.setOpaqueVoxelBit(parapetWords, x, 0, 9);
+            }
+            AnvilClientOcclusionCache.setOpaqueVoxelBit(parapetWords, 7, 1, 10);
+
+            MemorySegment sortedSections = buildSortedSectionsTable(
+                arena,
+                new KeyedSection(SectionPos.asLong(0, 3, 0), floorWords),
+                new KeyedSection(SectionPos.asLong(0, 4, 0), parapetWords)
+            );
+
+            buffer.ensureCapacity(2);
+            int flags = CullingLayouts.ANVIL_CULL_FLAG_ENABLE_OCCLUSION
+                | CullingLayouts.ANVIL_CULL_FLAG_EXCLUDE_TARGET_VOXEL;
+
+            try {
+                for (int simdMode : new int[] {
+                    SpatialV2Layouts.ANVIL_SIMD_OVERRIDE_AUTO,
+                    SpatialV2Layouts.ANVIL_SIMD_OVERRIDE_FORCE_BASELINE
+                }) {
+                    assertEquals(AnvilLayouts.ANVIL_OK, simdCtl.setSimdOverrideRaw(simdMode));
+                    buffer.stageBox(
+                        0,
+                        Double.NEGATIVE_INFINITY,
+                        Double.NEGATIVE_INFINITY,
+                        Double.NEGATIVE_INFINITY,
+                        Double.POSITIVE_INFINITY,
+                        Double.POSITIVE_INFINITY,
+                        Double.POSITIVE_INFINITY
+                    );
+                    buffer.stageBox(1, 7.0D, 64.0D, 10.0D, 8.0D, 66.0D, 11.0D);
+                    buffer.writeParams(7.5D, 63.62D, 5.5D, 1.0D, 16.0D, frustumMatrix, 128, flags, CullingLayouts.ANVIL_CULL_FAULT_NONE);
+                    int rc = bindings.cullAabbsRaw(
+                        buffer.paramsSegment(),
+                        buffer.minX(),
+                        buffer.minY(),
+                        buffer.minZ(),
+                        buffer.maxX(),
+                        buffer.maxY(),
+                        buffer.maxZ(),
+                        2,
+                        sortedSections,
+                        2,
+                        buffer.visibleFlags(),
+                        buffer.statsSegment()
+                    );
+                    assertEquals(AnvilLayouts.ANVIL_OK, rc);
+                    assertEquals(1, buffer.isVisible(0) ? 1 : 0, "infinite AABB at yaw 0 simdMode=" + simdMode);
+                    assertEquals(1, buffer.isVisible(1) ? 1 : 0, "2-block banner over parapet simdMode=" + simdMode);
+                }
+            } finally {
+                simdCtl.setSimdOverrideRaw(SpatialV2Layouts.ANVIL_SIMD_OVERRIDE_AUTO);
+            }
+
+            for (int fault : new int[] {
+                CullingLayouts.ANVIL_CULL_FAULT_INVERT_FRUSTUM,
+                CullingLayouts.ANVIL_CULL_FAULT_FORCE_OCCLUDED
+            }) {
+                buffer.stageBox(
+                    0,
+                    Double.NEGATIVE_INFINITY,
+                    Double.NEGATIVE_INFINITY,
+                    Double.NEGATIVE_INFINITY,
+                    Double.POSITIVE_INFINITY,
+                    Double.POSITIVE_INFINITY,
+                    Double.POSITIVE_INFINITY
+                );
+                buffer.writeParams(7.5D, 63.62D, 5.5D, 1.0D, 16.0D, frustumMatrix, 128, flags, fault);
+                int faultRc = bindings.cullAabbsRaw(
+                    buffer.paramsSegment(),
+                    buffer.minX(),
+                    buffer.minY(),
+                    buffer.minZ(),
+                    buffer.maxX(),
+                    buffer.maxY(),
+                    buffer.maxZ(),
+                    1,
+                    sortedSections,
+                    2,
+                    buffer.visibleFlags(),
+                    buffer.statsSegment()
+                );
+                assertEquals(AnvilLayouts.ANVIL_OK, faultRc);
+                assertEquals(0, buffer.isVisible(0) ? 1 : 0);
+            }
+        }
+
+        Path lockWorldDir = tempDir.resolve("saves/fastquit-locked-world");
+        AtomicBoolean lockDone = new AtomicBoolean(false);
+        DirectoryLock heldLock = DirectoryLock.create(lockWorldDir);
+        try {
+            assertThrows(OverlappingFileLockException.class, () -> DirectoryLock.isLocked(lockWorldDir));
+            AnvilFastQuitManager.global().registerSavingTask(lockWorldDir, lockDone::get, () -> {
+                try {
+                    heldLock.close();
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+                lockDone.set(true);
+            });
+            boolean reportedLocked = !AnvilFastQuitManager.global().isSaving(lockWorldDir)
+                && DirectoryLock.isLocked(lockWorldDir);
+            assertFalse(reportedLocked);
+            AnvilFastQuitManager.global().awaitAll();
+            assertTrue(lockDone.get());
+            assertFalse(DirectoryLock.isLocked(lockWorldDir));
+        } finally {
+            AnvilFastQuitManager.global().awaitAll();
+            if (!lockDone.get()) {
+                heldLock.close();
+            }
+        }
+
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        ClientPlatformHooks hooks = ClientPlatformHooks.current();
+        assertTrue(hooks.supportsAsyncFastQuit());
+        assertFalse(hooks.shouldRenderDetachedLocalPlayer(null, null));
+        assertTrue(hooks.isStandardVanillaQuad(null));
+
+        BlockPos p = new BlockPos(7, 64, 10);
+        assertEquals(
+            ClientPlatformHooks.INFINITE_BOUNDS,
+            hooks.getBlockEntityRenderBounds(null, new TheEndGatewayBlockEntity(p, Blocks.END_GATEWAY.defaultBlockState()))
+        );
+        assertEquals(
+            ClientPlatformHooks.INFINITE_BOUNDS,
+            hooks.getBlockEntityRenderBounds(null, new BeaconBlockEntity(p, Blocks.BEACON.defaultBlockState()))
+        );
+        assertEquals(
+            ClientPlatformHooks.INFINITE_BOUNDS,
+            hooks.getBlockEntityRenderBounds(null, new StructureBlockEntity(p, Blocks.STRUCTURE_BLOCK.defaultBlockState()))
+        );
+        assertEquals(
+            ClientPlatformHooks.INFINITE_BOUNDS,
+            hooks.getBlockEntityRenderBounds(null, new TestInstanceBlockEntity(p, Blocks.TEST_INSTANCE_BLOCK.defaultBlockState()))
+        );
+        assertEquals(
+            new AABB(7.0D, 63.0D, 10.0D, 8.0D, 66.0D, 11.0D),
+            hooks.getBlockEntityRenderBounds(null, new BannerBlockEntity(p, Blocks.BANNER.white().defaultBlockState()))
+        );
+        assertEquals(
+            new AABB(6.0D, 63.0D, 9.0D, 9.0D, 66.0D, 12.0D),
+            hooks.getBlockEntityRenderBounds(
+                null,
+                new PistonMovingBlockEntity(p, Blocks.MOVING_PISTON.defaultBlockState(), Blocks.STONE.defaultBlockState(), Direction.UP, true, false)
+            )
+        );
+        assertEquals(
+            new AABB(6.0D, 64.0D, 9.0D, 9.0D, 65.5D, 12.0D),
+            hooks.getBlockEntityRenderBounds(null, new ChestBlockEntity(p, Blocks.CHEST.defaultBlockState()))
+        );
+        assertEquals(
+            new AABB(6.0D, 64.0D, 9.0D, 9.0D, 65.5D, 12.0D),
+            hooks.getBlockEntityRenderBounds(null, new EnderChestBlockEntity(p, Blocks.ENDER_CHEST.defaultBlockState()))
+        );
+        AABB expandedHalf = new AABB(6.5D, 63.5D, 9.5D, 8.5D, 65.5D, 11.5D);
+        assertEquals(expandedHalf, hooks.getBlockEntityRenderBounds(null, new ShulkerBoxBlockEntity(p, Blocks.SHULKER_BOX.defaultBlockState())));
+        assertEquals(expandedHalf, hooks.getBlockEntityRenderBounds(null, new BellBlockEntity(p, Blocks.BELL.defaultBlockState())));
+        assertEquals(expandedHalf, hooks.getBlockEntityRenderBounds(null, new CampfireBlockEntity(p, Blocks.CAMPFIRE.defaultBlockState())));
+        assertEquals(expandedHalf, hooks.getBlockEntityRenderBounds(null, new BrushableBlockEntity(p, Blocks.SUSPICIOUS_SAND.defaultBlockState())));
+        assertEquals(expandedHalf, hooks.getBlockEntityRenderBounds(null, new DecoratedPotBlockEntity(p, Blocks.DECORATED_POT.defaultBlockState())));
+        assertEquals(expandedHalf, hooks.getBlockEntityRenderBounds(null, new EnchantingTableBlockEntity(p, Blocks.ENCHANTING_TABLE.defaultBlockState())));
+        assertEquals(expandedHalf, hooks.getBlockEntityRenderBounds(null, new LecternBlockEntity(p, Blocks.LECTERN.defaultBlockState())));
+        assertEquals(expandedHalf, hooks.getBlockEntityRenderBounds(null, new SignBlockEntity(p, Blocks.OAK_SIGN.defaultBlockState())));
+        assertEquals(
+            new AABB(7.0D, 64.0D, 10.0D, 8.0D, 65.0D, 11.0D),
+            hooks.getBlockEntityRenderBounds(null, new FurnaceBlockEntity(p, Blocks.FURNACE.defaultBlockState()))
+        );
     }
 }

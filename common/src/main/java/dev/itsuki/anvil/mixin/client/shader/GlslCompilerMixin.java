@@ -23,7 +23,7 @@ public abstract class GlslCompilerMixin {
         if (ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.SHADER_PIPELINE)) {
             ByteBuffer spv = cir.getReturnValue();
             if (spv != null) {
-                AnvilShaderpackLoader.recordCompilerInvocation(spv.remaining());
+                AnvilShaderpackLoader.recordCompilerInvocation();
             }
         }
     }

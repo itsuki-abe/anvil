@@ -1,5 +1,6 @@
 package dev.itsuki.anvil.client.culling;
 
+import dev.itsuki.anvil.client.platform.ClientPlatformHooks;
 import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.module.ModuleRegistry;
 import java.nio.file.Path;
@@ -12,7 +13,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.world.level.storage.LevelResource;
-import net.minecraft.world.level.storage.LevelStorageSource;
 
 public final class AnvilFastQuitManager {
     private static final AnvilFastQuitManager GLOBAL = new AnvilFastQuitManager();
@@ -28,11 +28,12 @@ public final class AnvilFastQuitManager {
     }
 
     public static boolean isBypassed() {
-        return isBypassed(
-            ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING),
-            Boolean.getBoolean("anvil.client.disableFastQuit"),
-            System.getProperty("fabric.client.gametest") != null
-        );
+        return !ClientPlatformHooks.current().supportsAsyncFastQuit()
+            || isBypassed(
+                ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING),
+                Boolean.getBoolean("anvil.client.disableFastQuit"),
+                System.getProperty("fabric.client.gametest") != null
+            );
     }
 
     public static boolean isBypassed(
@@ -85,13 +86,6 @@ public final class AnvilFastQuitManager {
     public int activeSavingCount() {
         pruneCompleted();
         return savingWorlds.size();
-    }
-
-    public void awaitAccessReady(LevelStorageSource.LevelStorageAccess access) {
-        if (access == null) {
-            return;
-        }
-        awaitWorldDirectory(access.getLevelDirectory().path());
     }
 
     public void awaitWorldDirectory(Path worldDir) {

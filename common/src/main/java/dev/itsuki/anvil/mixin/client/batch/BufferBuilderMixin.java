@@ -9,6 +9,7 @@ import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import dev.itsuki.anvil.client.batch.AnvilBatchBufferBuilder;
 import dev.itsuki.anvil.client.batch.AnvilBatchPacker;
 import dev.itsuki.anvil.client.batch.BatchLayouts;
+import dev.itsuki.anvil.client.platform.ClientPlatformHooks;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -84,7 +85,7 @@ public abstract class BufferBuilderMixin implements VertexConsumer, AnvilBatchBu
 
     @Override
     public void putBakedQuad(PoseStack.Pose pose, BakedQuad quad, QuadInstance quadInstance) {
-        if (AnvilBatchPacker.isBatchImmediateActive()) {
+        if (AnvilBatchPacker.isBatchImmediateActive() && ClientPlatformHooks.current().isStandardVanillaQuad(quad)) {
             int fmt = this.anvil$batchFormatKind();
             if (fmt >= 0 && AnvilBatchPacker.tryPackSingleQuad(this, fmt, pose, quad, quadInstance)) {
                 return;

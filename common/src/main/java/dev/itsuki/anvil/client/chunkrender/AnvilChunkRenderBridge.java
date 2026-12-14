@@ -33,10 +33,6 @@ public final class AnvilChunkRenderBridge {
         recordStats = enabled;
     }
 
-    public static boolean isRecordStats() {
-        return recordStats;
-    }
-
     public static void resetRecordedStats() {
         VISGRAPHS_RESOLVED.reset();
         BFS_VOXELS_VISITED.reset();
@@ -53,16 +49,8 @@ public final class AnvilChunkRenderBridge {
         );
     }
 
-    public static int currentFaultMode() {
-        return faultModeOverride;
-    }
-
     public static void setFaultModeOverride(int faultMode) {
         faultModeOverride = faultMode;
-    }
-
-    public static int defaultSortFlags() {
-        return DEFAULT_SORT_FLAGS;
     }
 
     public static void writeVisGraphConfig(MemorySegment cfgSeg, int faultMode, int flags) {
@@ -70,7 +58,7 @@ public final class AnvilChunkRenderBridge {
         cfgSeg.set(ValueLayout.JAVA_INT, 4L, flags);
     }
 
-    public static void writeQuadSortConfig(
+    private static void writeQuadSortConfig(
         MemorySegment cfgSeg,
         int quadCount,
         int sortMode,

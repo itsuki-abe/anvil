@@ -68,14 +68,6 @@ public final class ChunkRenderScratchPool {
             return statsSegment;
         }
 
-        public int centroidsFloatCapacity() {
-            return centroidsFloatCapacity;
-        }
-
-        public int scratchKeyU64Capacity() {
-            return scratchKeyU64Capacity;
-        }
-
         public MemorySegment ensureCentroidsFloatCapacity(int requiredFloats) {
             if (requiredFloats <= centroidsFloatCapacity) {
                 return centroidsSegment;

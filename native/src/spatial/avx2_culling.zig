@@ -23,6 +23,10 @@ pub noinline fn evaluateFrustum8Avx2(
     const v_max_y: Vec8f = max_y.*;
     const v_max_z: Vec8f = max_z.*;
 
+    const pos_inf: Vec8f = @splat(std.math.inf(f32));
+    const is_inf = (@abs(v_min_x) == pos_inf) | (@abs(v_min_y) == pos_inf) | (@abs(v_min_z) == pos_inf) |
+        (@abs(v_max_x) == pos_inf) | (@abs(v_max_y) == pos_inf) | (@abs(v_max_z) == pos_inf);
+
     var alive: @Vector(8, bool) = @splat(true);
 
     inline for (0..6) |p| {
@@ -44,7 +48,7 @@ pub noinline fn evaluateFrustum8Avx2(
         alive = alive & (dot >= neg_w);
     }
 
-    return @bitCast(alive);
+    return @bitCast(alive | is_inf);
 }
 
 pub noinline fn evaluateRayPlaneSlab8Avx2(

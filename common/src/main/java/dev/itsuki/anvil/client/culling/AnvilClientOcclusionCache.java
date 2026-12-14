@@ -148,7 +148,7 @@ public final class AnvilClientOcclusionCache implements AutoCloseable {
         }
     }
 
-    public static int voxelBitIndex(int vx, int vy, int vz) {
+    private static int voxelBitIndex(int vx, int vy, int vz) {
         return (vx & 15) | ((vz & 15) << 4) | ((vy & 15) << 8);
     }
 
@@ -157,13 +157,6 @@ public final class AnvilClientOcclusionCache implements AutoCloseable {
         long off = (long) (bit >>> 6) * Long.BYTES;
         long cur = words64.get(ValueLayout.JAVA_LONG, off);
         words64.set(ValueLayout.JAVA_LONG, off, cur | (1L << (bit & 63)));
-    }
-
-    public static boolean testOpaqueVoxelBit(MemorySegment words64, int vx, int vy, int vz) {
-        int bit = voxelBitIndex(vx, vy, vz);
-        long off = (long) (bit >>> 6) * Long.BYTES;
-        long cur = words64.get(ValueLayout.JAVA_LONG, off);
-        return ((cur >>> (bit & 63)) & 1L) != 0L;
     }
 
     public synchronized void setLevel(ClientLevel newLevel) {
@@ -207,17 +200,6 @@ public final class AnvilClientOcclusionCache implements AutoCloseable {
         dirtySections.add(key);
     }
 
-    public synchronized void markBlockDirty(BlockPos pos) {
-        if (pos == null) {
-            return;
-        }
-        markSectionDirty(
-            SectionPos.blockToSectionCoord(pos.getX()),
-            SectionPos.blockToSectionCoord(pos.getY()),
-            SectionPos.blockToSectionCoord(pos.getZ())
-        );
-    }
-
     public int prepareForCameraFast(
         ClientLevel level,
         int camSectionX,
@@ -246,7 +228,7 @@ public final class AnvilClientOcclusionCache implements AutoCloseable {
         return seg != null ? seg : sortedSectionsSegment();
     }
 
-    public synchronized int prepareForCamera(
+    private synchronized int prepareForCamera(
         ClientLevel level,
         int camSectionX,
         int camSectionY,
@@ -548,12 +530,8 @@ public final class AnvilClientOcclusionCache implements AutoCloseable {
         section.wordsPtr = zeroWords;
     }
 
-    public synchronized MemorySegment sortedSectionsSegment() {
+    private synchronized MemorySegment sortedSectionsSegment() {
         return sortedEntriesSegment != null ? sortedEntriesSegment : MemorySegment.NULL;
-    }
-
-    public synchronized int sortedSectionCount() {
-        return sortedSectionCount;
     }
 
     @Override

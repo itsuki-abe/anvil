@@ -16,8 +16,6 @@ public final class BatchLayouts {
     public static final int ANVIL_BATCH_FMT_ENTITY_36B = 0;
     public static final int ANVIL_BATCH_FMT_BLOCK_28B = 1;
 
-    public static final int ENTITY_VERTEX_BYTES = 36;
-    public static final int BLOCK_VERTEX_BYTES = 28;
     public static final int ENTITY_QUAD_BYTES = 144;
     public static final int BLOCK_QUAD_BYTES = 112;
 

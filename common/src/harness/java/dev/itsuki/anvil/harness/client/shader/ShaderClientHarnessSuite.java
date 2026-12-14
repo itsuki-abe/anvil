@@ -71,7 +71,6 @@ public final class ShaderClientHarnessSuite implements ClientSliceSuite {
         registry.setForceFallbackOverride(false);
         registry.setModuleDispatchFallbackOverride(AnvilModuleId.SHADER_PIPELINE, false);
         AnvilShaderpackLoader.setFaultMode(ShaderLayouts.ANVIL_SHADER_FAULT_NONE);
-        AnvilShadowCullBridge.setFaultMode(ShaderLayouts.ANVIL_SHADER_FAULT_NONE);
 
         if (!registry.isModuleDispatchNativeActive(AnvilModuleId.SHADER_PIPELINE)) {
             throw new AssertionError("Expected SHADER_PIPELINE to be ACTIVE_NATIVE");
@@ -315,8 +314,7 @@ public final class ShaderClientHarnessSuite implements ClientSliceSuite {
                 return new LiveVerificationOutcome(spvCompiled, faultsPassed, liveShadowCorpus);
             } finally {
                 AnvilShaderpackLoader.setFaultMode(ShaderLayouts.ANVIL_SHADER_FAULT_NONE);
-                AnvilShadowCullBridge.setFaultMode(ShaderLayouts.ANVIL_SHADER_FAULT_NONE);
-            }
+                    }
         });
 
         AnvilShaderpackSource benchPack = buildBenchmarkPackCorpus();
@@ -357,7 +355,6 @@ public final class ShaderClientHarnessSuite implements ClientSliceSuite {
         registry.setForceFallbackOverride(false);
         registry.setModuleDispatchFallbackOverride(AnvilModuleId.SHADER_PIPELINE, false);
         AnvilShaderpackLoader.setFaultMode(ShaderLayouts.ANVIL_SHADER_FAULT_NONE);
-        AnvilShadowCullBridge.setFaultMode(ShaderLayouts.ANVIL_SHADER_FAULT_NONE);
 
         AnvilShaderStatsSnapshot measuredStats = AnvilShaderpackLoader.snapshotStats();
         if (errorCount != 0 || !checksumMatched) {

@@ -67,6 +67,16 @@ inline fn prepareRelativeFrustumBox(
     raw_max_y: f64,
     raw_max_z: f64,
 ) [6]f32 {
+    const raw_has_nan = std.math.isNan(raw_min_x) or std.math.isNan(raw_min_y) or std.math.isNan(raw_min_z) or
+        std.math.isNan(raw_max_x) or std.math.isNan(raw_max_y) or std.math.isNan(raw_max_z);
+    if (!raw_has_nan and (std.math.isInf(raw_min_x) or std.math.isInf(raw_min_y) or std.math.isInf(raw_min_z) or
+        std.math.isInf(raw_max_x) or std.math.isInf(raw_max_y) or std.math.isInf(raw_max_z)))
+    {
+        const neg_inf32 = -std.math.inf(f32);
+        const pos_inf32 = std.math.inf(f32);
+        return .{ neg_inf32, neg_inf32, neg_inf32, pos_inf32, pos_inf32, pos_inf32 };
+    }
+
     var ix0 = raw_min_x - inflate_margin;
     var iy0 = raw_min_y - inflate_margin;
     var iz0 = raw_min_z - inflate_margin;
@@ -74,31 +84,31 @@ inline fn prepareRelativeFrustumBox(
     var iy1 = raw_max_y + inflate_margin;
     var iz1 = raw_max_z + inflate_margin;
 
-    const has_nan = std.math.isNan(ix0) or std.math.isNan(iy0) or std.math.isNan(iz0) or
+    const has_nan = raw_has_nan or std.math.isNan(ix0) or std.math.isNan(iy0) or std.math.isNan(iz0) or
         std.math.isNan(ix1) or std.math.isNan(iy1) or std.math.isNan(iz1);
     const size_zero = !has_nan and (((ix1 - ix0) + (iy1 - iy0) + (iz1 - iz0)) / 3.0 == 0.0);
     if (has_nan or size_zero) {
-        const cx = if (!std.math.isNan(raw_min_x) and !std.math.isNan(raw_max_x))
+        const cx = if (std.math.isFinite(raw_min_x) and std.math.isFinite(raw_max_x))
             0.5 * (raw_min_x + raw_max_x)
-        else if (!std.math.isNan(raw_min_x))
+        else if (std.math.isFinite(raw_min_x))
             raw_min_x
-        else if (!std.math.isNan(raw_max_x))
+        else if (std.math.isFinite(raw_max_x))
             raw_max_x
         else
             cam_x;
-        const cy = if (!std.math.isNan(raw_min_y) and !std.math.isNan(raw_max_y))
+        const cy = if (std.math.isFinite(raw_min_y) and std.math.isFinite(raw_max_y))
             0.5 * (raw_min_y + raw_max_y)
-        else if (!std.math.isNan(raw_min_y))
+        else if (std.math.isFinite(raw_min_y))
             raw_min_y
-        else if (!std.math.isNan(raw_max_y))
+        else if (std.math.isFinite(raw_max_y))
             raw_max_y
         else
             cam_y;
-        const cz = if (!std.math.isNan(raw_min_z) and !std.math.isNan(raw_max_z))
+        const cz = if (std.math.isFinite(raw_min_z) and std.math.isFinite(raw_max_z))
             0.5 * (raw_min_z + raw_max_z)
-        else if (!std.math.isNan(raw_min_z))
+        else if (std.math.isFinite(raw_min_z))
             raw_min_z
-        else if (!std.math.isNan(raw_max_z))
+        else if (std.math.isFinite(raw_max_z))
             raw_max_z
         else
             cam_z;
@@ -121,6 +131,11 @@ inline fn prepareRelativeFrustumBox(
 }
 
 inline fn evaluateScalarFrustum(planes: *const [24]f32, rel: [6]f32) bool {
+    if (std.math.isInf(rel[0]) or std.math.isInf(rel[1]) or std.math.isInf(rel[2]) or
+        std.math.isInf(rel[3]) or std.math.isInf(rel[4]) or std.math.isInf(rel[5]))
+    {
+        return true;
+    }
     for (0..6) |p| {
         const nx = planes[p * 4 + 0];
         const ny = planes[p * 4 + 1];
@@ -1615,4 +1630,122 @@ test "corner-only 1-block peephole when center ray hits wall and absent intermed
         ),
     );
     try std.testing.expectEqualSlices(u8, &[_]u8{ 1, 1 }, &vis_missing);
+}
+
+test "infinite aabb passes cardinal yaw frustum and occlusion across avx2 and baseline, preserves nan fallback, honors fault modes, and keeps 2-block banner visible over 1-block parapet" {
+    defer _ = cpu_features.setSimdOverride(@intFromEnum(cpu_features.SimdOverride.auto));
+
+    var zero_words: [64]u64 = [_]u64{0} ** 64;
+    var wall_words: [64]u64 = [_]u64{0} ** 64;
+    for (0..16) |x| {
+        for (64..73) |y| {
+            for (21..23) |z| {
+                setOpaqueVoxel(&wall_words, @intCast(x), @intCast(y), @intCast(z));
+            }
+        }
+    }
+    setOpaqueVoxel(&zero_words, 7, 64, 9);
+    setOpaqueVoxel(&zero_words, 7, 65, 10);
+
+    var sections = [_]exports.OpaqueSectionEntry{
+        .{ .section_key = packSectionKey(0, 4, 0), .opaque_words_64 = &zero_words },
+        .{ .section_key = packSectionKey(0, 4, 1), .opaque_words_64 = &wall_words },
+    };
+    std.mem.sort(exports.OpaqueSectionEntry, &sections, {}, struct {
+        fn lessThan(_: void, a: exports.OpaqueSectionEntry, b: exports.OpaqueSectionEntry) bool {
+            return a.section_key < b.section_key;
+        }
+    }.lessThan);
+
+    const neg_inf = -std.math.inf(f64);
+    const pos_inf = std.math.inf(f64);
+    var min_x = [_]f64{ neg_inf, std.math.nan(f64), std.math.nan(f64), 7.0 };
+    var min_y = [_]f64{ neg_inf, 63.62, 63.62, 64.0 };
+    var min_z = [_]f64{ neg_inf, 12.0, -40.0, 10.0 };
+    var max_x = [_]f64{ pos_inf, 7.5, 7.5, 8.0 };
+    var max_y = [_]f64{ pos_inf, 63.62, 63.62, 66.0 };
+    var max_z = [_]f64{ pos_inf, 12.0, -40.0, 11.0 };
+
+    var params: exports.CullParams = .{
+        .cam_x = 7.5,
+        .cam_y = 63.62,
+        .cam_z = 5.5,
+        .inflate_margin = 1.0,
+        .min_occlusion_dist_sq = 16.0,
+        .planes_f32_bits = testFrustumPlanesPlusZ(),
+        .max_dda_steps = 128,
+        .flags = exports.ANVIL_CULL_FLAG_ENABLE_OCCLUSION | exports.ANVIL_CULL_FLAG_EXCLUDE_TARGET_VOXEL,
+        .fault_mode = @intFromEnum(exports.CullingFaultMode.none),
+        .reserved = 0,
+    };
+
+    for ([_]cpu_features.SimdOverride{ .auto, .force_baseline }) |mode| {
+        try std.testing.expect(cpu_features.setSimdOverride(@intFromEnum(mode)));
+        var vis: [4]u8 = [_]u8{255} ** 4;
+        var stats: exports.CullStats = undefined;
+        try std.testing.expectEqual(
+            @intFromEnum(abi.ErrorCode.ok),
+            exports.anvil_cull_aabbs_frustum_occlusion(
+                &params,
+                &min_x,
+                &min_y,
+                &min_z,
+                &max_x,
+                &max_y,
+                &max_z,
+                4,
+                &sections,
+                sections.len,
+                &vis,
+                &stats,
+            ),
+        );
+        try std.testing.expectEqual(@as(u8, 1), vis[0]);
+        try std.testing.expectEqual(@as(u8, 1), vis[1]);
+        try std.testing.expectEqual(@as(u8, 0), vis[2]);
+        try std.testing.expectEqual(@as(u8, 1), vis[3]);
+    }
+
+    _ = cpu_features.setSimdOverride(@intFromEnum(cpu_features.SimdOverride.auto));
+    params.fault_mode = @intFromEnum(exports.CullingFaultMode.invert_frustum);
+    var vis_inv: [4]u8 = [_]u8{255} ** 4;
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        exports.anvil_cull_aabbs_frustum_occlusion(
+            &params,
+            &min_x,
+            &min_y,
+            &min_z,
+            &max_x,
+            &max_y,
+            &max_z,
+            4,
+            &sections,
+            sections.len,
+            &vis_inv,
+            null,
+        ),
+    );
+    try std.testing.expectEqual(@as(u8, 0), vis_inv[0]);
+
+    params.fault_mode = @intFromEnum(exports.CullingFaultMode.force_occluded);
+    var vis_occ: [4]u8 = [_]u8{255} ** 4;
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        exports.anvil_cull_aabbs_frustum_occlusion(
+            &params,
+            &min_x,
+            &min_y,
+            &min_z,
+            &max_x,
+            &max_y,
+            &max_z,
+            4,
+            &sections,
+            sections.len,
+            &vis_occ,
+            null,
+        ),
+    );
+    try std.testing.expectEqual(@as(u8, 0), vis_occ[0]);
 }
