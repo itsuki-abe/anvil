@@ -1,0 +1,5 @@
+client.batch.PoseAccessor
+client.batch.BufferBuilderMixin
+client.batch.ItemFeatureRendererMixin
+client.batch.BlockModelFeatureRendererMixin
+client.batch.NativeImageMixin

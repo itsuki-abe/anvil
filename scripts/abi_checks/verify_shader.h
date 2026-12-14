@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 _Static_assert(sizeof(AnvilShaderFileEntry) == 16, "AnvilShaderFileEntry size");
 _Static_assert(offsetof(AnvilShaderFileEntry, path_offset) == 0, "AnvilShaderFileEntry.path_offset");
@@ -55,6 +56,7 @@ _Static_assert(offsetof(AnvilShaderStats, shadow_candidates_tested) == 24, "Anvi
 _Static_assert(offsetof(AnvilShaderStats, shadow_casters_emitted) == 32, "AnvilShaderStats.shadow_casters_emitted");
 
 static inline void verify_shader_abi(void) {
+    assert(ANVIL_ERR_CAPACITY_EXCEEDED == ANVIL_ERR_BUFFER_TOO_SMALL);
     assert(ANVIL_SHADER_FAULT_NONE == 0);
     assert(ANVIL_SHADER_FAULT_SKIP_INCLUDES == 1);
     assert(ANVIL_SHADER_FAULT_DROP_RENDERTARGETS == 2);
@@ -69,6 +71,14 @@ static inline void verify_shader_abi(void) {
     assert(anvil_shader_parse_properties(NULL, 1, NULL, 0, NULL, NULL, 0, NULL) == ANVIL_ERR_INVALID_ARG);
     assert(anvil_shader_preprocess_glsl(NULL, 0, NULL, 0, NULL, NULL, 0, NULL, NULL, NULL) == ANVIL_ERR_INVALID_ARG);
     assert(anvil_cull_shadow_cascade(NULL, NULL, NULL, NULL, NULL, NULL, NULL, 1, NULL, NULL) == ANVIL_ERR_INVALID_ARG);
+
+    const char* props = "shadowMapResolution=2048\n";
+    uint8_t norm_buf[64];
+    uint32_t norm_len = 0;
+    AnvilShaderPropertySpan span;
+    uint32_t spans_count = 0;
+    assert(anvil_shader_parse_properties((const uint8_t*)props, (uint32_t)strlen(props), norm_buf, 64, &norm_len, &span, 1, &spans_count) == ANVIL_OK);
+    assert(spans_count == 1u);
 }
 
 #endif

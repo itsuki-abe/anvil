@@ -1,10 +1,19 @@
 const std = @import("std");
-const abi = @import("abi");
+pub const frustum_dda = @import("frustum_dda.zig");
 
 pub const CullingFaultMode = enum(u32) {
     none = 0,
     invert_frustum = 1,
     force_occluded = 2,
+
+    pub fn fromRaw(raw: u32) ?CullingFaultMode {
+        return switch (raw) {
+            0 => .none,
+            1 => .invert_frustum,
+            2 => .force_occluded,
+            else => null,
+        };
+    }
 };
 
 pub const ANVIL_CULL_FLAG_ENABLE_OCCLUSION: u32 = 1;
@@ -77,15 +86,22 @@ pub export fn anvil_cull_aabbs_frustum_occlusion(
     out_visible_flags: ?[*]u8,
     out_stats: ?*CullStats,
 ) callconv(.c) i32 {
-    _ = out_stats;
-    if (params == null) {
-        return @intFromEnum(abi.ErrorCode.invalid_arg);
-    }
-    if (count > 0 and (min_x == null or min_y == null or min_z == null or max_x == null or max_y == null or max_z == null or out_visible_flags == null)) {
-        return @intFromEnum(abi.ErrorCode.invalid_arg);
-    }
-    if (section_count > 0 and sorted_sections == null) {
-        return @intFromEnum(abi.ErrorCode.invalid_arg);
-    }
-    return @intFromEnum(abi.ErrorCode.fallback_required);
+    return frustum_dda.cullAabbsFrustumOcclusion(
+        params,
+        min_x,
+        min_y,
+        min_z,
+        max_x,
+        max_y,
+        max_z,
+        count,
+        sorted_sections,
+        section_count,
+        out_visible_flags,
+        out_stats,
+    );
+}
+
+test {
+    std.testing.refAllDecls(@This());
 }

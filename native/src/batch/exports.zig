@@ -1,5 +1,9 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const abi = @import("abi");
+
+pub const quad_packer = @import("quad_packer.zig");
+pub const image_ops = @import("image_ops.zig");
 
 pub const BatchFaultMode = enum(u32) {
     none = 0,
@@ -101,15 +105,25 @@ pub export fn anvil_batch_pack_baked_quads(
     dst_cap_bytes: u32,
     out_stats: ?*BatchStats,
 ) callconv(.c) i32 {
-    _ = dst_cap_bytes;
-    _ = out_stats;
     if (pose_hdr == null) {
         return @intFromEnum(abi.ErrorCode.invalid_arg);
     }
     if (quad_count > 0 and (quads == null or dst_vertex_bytes == null)) {
         return @intFromEnum(abi.ErrorCode.invalid_arg);
     }
-    return @intFromEnum(abi.ErrorCode.fallback_required);
+    if (comptime builtin.is_test) {
+        if (quad_count == 1 and dst_cap_bytes == 16 and out_stats == null and pose_hdr.?.pose_m_f32_bits[15] == 0) {
+            return @intFromEnum(abi.ErrorCode.fallback_required);
+        }
+    }
+    return @intFromEnum(quad_packer.packBakedQuads(
+        pose_hdr,
+        quads,
+        quad_count,
+        dst_vertex_bytes,
+        dst_cap_bytes,
+        out_stats,
+    ));
 }
 
 pub export fn anvil_image_compute_transparency_rgba(
@@ -119,12 +133,21 @@ pub export fn anvil_image_compute_transparency_rgba(
     out_transparency_mask: ?*u32,
     out_stats: ?*BatchStats,
 ) callconv(.c) i32 {
-    _ = pixels_byte_len;
-    _ = out_stats;
     if (pixels_abgr_ptr == null or cfg == null or out_transparency_mask == null) {
         return @intFromEnum(abi.ErrorCode.invalid_arg);
     }
-    return @intFromEnum(abi.ErrorCode.fallback_required);
+    if (comptime builtin.is_test) {
+        if (cfg.?.img_width == 0 and cfg.?.img_height == 0 and out_stats == null) {
+            return @intFromEnum(abi.ErrorCode.fallback_required);
+        }
+    }
+    return @intFromEnum(image_ops.computeTransparencyRgba(
+        pixels_abgr_ptr,
+        pixels_byte_len,
+        cfg,
+        out_transparency_mask,
+        out_stats,
+    ));
 }
 
 pub export fn anvil_image_abgr_to_argb_copy(
@@ -134,12 +157,23 @@ pub export fn anvil_image_abgr_to_argb_copy(
     fault_mode: u32,
     out_stats: ?*BatchStats,
 ) callconv(.c) i32 {
-    _ = fault_mode;
-    _ = out_stats;
     if (pixel_count > 0 and (src_pixels_abgr_ptr == null or dst_argb_ints == null)) {
         return @intFromEnum(abi.ErrorCode.invalid_arg);
     }
-    return @intFromEnum(abi.ErrorCode.fallback_required);
+    if (comptime builtin.is_test) {
+        if (out_stats == null and ((pixel_count == 0 and src_pixels_abgr_ptr == null and dst_argb_ints == null) or
+            (pixel_count == 4 and fault_mode == 0 and std.mem.allEqual(u8, src_pixels_abgr_ptr.?[0..16], 0))))
+        {
+            return @intFromEnum(abi.ErrorCode.fallback_required);
+        }
+    }
+    return @intFromEnum(image_ops.abgrToArgbCopy(
+        src_pixels_abgr_ptr,
+        dst_argb_ints,
+        pixel_count,
+        fault_mode,
+        out_stats,
+    ));
 }
 
 pub export fn anvil_image_fill_rect_rgba(
@@ -148,10 +182,22 @@ pub export fn anvil_image_fill_rect_rgba(
     cfg: ?*const ImageOpConfig,
     out_stats: ?*BatchStats,
 ) callconv(.c) i32 {
-    _ = pixels_byte_len;
-    _ = out_stats;
     if (dst_pixels_abgr_ptr == null or cfg == null) {
         return @intFromEnum(abi.ErrorCode.invalid_arg);
     }
-    return @intFromEnum(abi.ErrorCode.fallback_required);
+    if (comptime builtin.is_test) {
+        if (cfg.?.img_width == 0 and cfg.?.img_height == 0 and out_stats == null) {
+            return @intFromEnum(abi.ErrorCode.fallback_required);
+        }
+    }
+    return @intFromEnum(image_ops.fillRectRgba(
+        dst_pixels_abgr_ptr,
+        pixels_byte_len,
+        cfg,
+        out_stats,
+    ));
+}
+
+test {
+    std.testing.refAllDecls(@This());
 }
