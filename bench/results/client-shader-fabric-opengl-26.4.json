@@ -7,34 +7,45 @@
   "driver_info": "4.6 (Core Profile) Mesa 26.3.2",
   "error_count": 0,
   "checksum_matched": true,
-  "structural_checksum_hex": "6b023b9aa8e3aff5",
+  "structural_checksum_hex": "9ea1dd257ffee13d",
   "screenshot_width": 854,
   "screenshot_height": 480,
   "screenshot_mse": 0.0000,
+  "shaded_world_mse": 910.3912,
+  "shaded_determinism_mse": 0.0000,
+  "shadow_fault_control_mse": 934.9884,
+  "fallback_unsupported_mse": 0.0000,
+  "restored_vanilla_mse": 0.0000,
   "negative_control_mse": 0.0300,
-  "fault_controls_passed": 3,
+  "fault_controls_passed": 5,
   "warmup_pairs": 3,
   "measured_pairs": 7,
   "fallback_java_ms": {
-    "median": 6.7325,
-    "min": 6.3936,
-    "max": 13.4007,
-    "samples": [13.4007, 11.0631, 6.8182, 6.7253, 6.7325, 6.5273, 6.3936]
+    "median": 9.3676,
+    "min": 7.3198,
+    "max": 16.5363,
+    "samples": [16.5363, 16.1007, 9.3676, 7.3707, 9.9341, 7.9009, 7.3198]
   },
   "active_native_ms": {
-    "median": 2.7556,
-    "min": 2.2994,
-    "max": 4.5681,
-    "samples": [4.5681, 3.1100, 2.6316, 3.1439, 2.6227, 2.7556, 2.2994]
+    "median": 3.9052,
+    "min": 3.2051,
+    "max": 7.1636,
+    "samples": [7.1636, 7.1367, 6.7190, 3.9052, 3.6779, 3.5955, 3.2051]
   },
-  "speedup_ratio": 2.4432,
+  "speedup_ratio": 2.3988,
   "work_counters": {
     "shaders_preprocessed": 896,
-    "bytes_scanned": 962752,
+    "bytes_scanned": 1094912,
     "includes_expanded": 1344,
     "shadow_candidates_tested": 917504,
     "shadow_casters_emitted": 377776,
     "spv_modules_compiled": 3,
+    "gpu_shaded_frames": 117,
+    "gpu_shadow_passes": 117,
+    "gpu_composite_passes": 117,
+    "gpu_final_passes": 117,
+    "gpu_live_shadow_candidates": 16,
+    "gpu_live_shadow_casters": 16,
     "pixels_verified": 409920
   }
 }

@@ -21,6 +21,36 @@ public final class ShaderLayouts {
     public static final int ANVIL_SHADER_FLAG_SHADOW_HW_FILTERING = 4;
     public static final int ANVIL_SHADER_FLAG_LEGACY_LOWERED = 8;
 
+    public static final int ANVIL_SHADER_V4_FLAG_FULLSCREEN_PASS = 256;
+    public static final int ANVIL_SHADER_V4_FLAG_LOWER_SHADOW_SAMPLER = 512;
+    public static final int ANVIL_SHADER_V4_FLAG_PULLED_TERRAIN_PASS = 1024;
+    public static final int ANVIL_IRIS_BUILTINS_STD140_BYTES = 480;
+
+    public static final int ANVIL_GLSL_TYPE_FLOAT = 1;
+    public static final int ANVIL_GLSL_TYPE_VEC2 = 2;
+    public static final int ANVIL_GLSL_TYPE_VEC3 = 3;
+    public static final int ANVIL_GLSL_TYPE_VEC4 = 4;
+    public static final int ANVIL_GLSL_TYPE_INT = 5;
+    public static final int ANVIL_GLSL_TYPE_IVEC2 = 6;
+    public static final int ANVIL_GLSL_TYPE_IVEC3 = 7;
+    public static final int ANVIL_GLSL_TYPE_IVEC4 = 8;
+    public static final int ANVIL_GLSL_TYPE_UINT = 9;
+    public static final int ANVIL_GLSL_TYPE_UVEC2 = 10;
+    public static final int ANVIL_GLSL_TYPE_UVEC3 = 11;
+    public static final int ANVIL_GLSL_TYPE_UVEC4 = 12;
+    public static final int ANVIL_GLSL_TYPE_BOOL = 13;
+    public static final int ANVIL_GLSL_TYPE_BVEC2 = 14;
+    public static final int ANVIL_GLSL_TYPE_BVEC3 = 15;
+    public static final int ANVIL_GLSL_TYPE_BVEC4 = 16;
+    public static final int ANVIL_GLSL_TYPE_MAT2 = 17;
+    public static final int ANVIL_GLSL_TYPE_MAT3 = 18;
+    public static final int ANVIL_GLSL_TYPE_MAT4 = 19;
+
+    public static final int ANVIL_SHADER_UNSUPPORTED_GEOMETRY = 1;
+    public static final int ANVIL_SHADER_UNSUPPORTED_TESSELLATION = 2;
+    public static final int ANVIL_SHADER_UNSUPPORTED_COMPUTE = 4;
+    public static final int ANVIL_SHADER_UNSUPPORTED_EXT = 8;
+
     public static final StructLayout FILE_ENTRY_LAYOUT = MemoryLayout.structLayout(
         ValueLayout.JAVA_INT.withName("path_offset"),
         ValueLayout.JAVA_INT.withName("path_len"),
@@ -76,6 +106,24 @@ public final class ShaderLayouts {
         ValueLayout.JAVA_LONG.withName("shadow_casters_emitted")
     );
 
+    public static final StructLayout UNIFORM_VAR_LAYOUT = MemoryLayout.structLayout(
+        ValueLayout.JAVA_INT.withName("name_offset"),
+        ValueLayout.JAVA_INT.withName("name_len"),
+        ValueLayout.JAVA_INT.withName("glsl_type_id"),
+        ValueLayout.JAVA_INT.withName("std140_offset"),
+        ValueLayout.JAVA_INT.withName("std140_size"),
+        ValueLayout.JAVA_INT.withName("array_count")
+    );
+
+    public static final StructLayout PROGRAM_LAYOUT_V4 = MemoryLayout.structLayout(
+        ValueLayout.JAVA_INT.withName("pack_ubo_total_bytes"),
+        ValueLayout.JAVA_INT.withName("uniform_var_count"),
+        ValueLayout.JAVA_INT.withName("sampled_colortex_mask"),
+        ValueLayout.JAVA_INT.withName("sampled_depthtex_mask"),
+        ValueLayout.JAVA_INT.withName("sampled_shadowtex_mask"),
+        ValueLayout.JAVA_INT.withName("unsupported_feature_flags")
+    );
+
     public static final FunctionDescriptor FN_SHADER_PARSE_PROPERTIES = FunctionDescriptor.of(
         ValueLayout.JAVA_INT,
         ValueLayout.ADDRESS,
@@ -99,6 +147,25 @@ public final class ShaderLayouts {
         ValueLayout.JAVA_INT,
         ValueLayout.ADDRESS,
         ValueLayout.ADDRESS,
+        ValueLayout.ADDRESS
+    );
+
+    public static final FunctionDescriptor FN_SHADER_PREPROCESS_GLSL_V4 = FunctionDescriptor.of(
+        ValueLayout.JAVA_INT,
+        ValueLayout.ADDRESS,
+        ValueLayout.JAVA_INT,
+        ValueLayout.ADDRESS,
+        ValueLayout.JAVA_INT,
+        ValueLayout.ADDRESS,
+        ValueLayout.ADDRESS,
+        ValueLayout.JAVA_INT,
+        ValueLayout.ADDRESS,
+        ValueLayout.ADDRESS,
+        ValueLayout.ADDRESS,
+        ValueLayout.ADDRESS,
+        ValueLayout.JAVA_INT,
+        ValueLayout.ADDRESS,
+        ValueLayout.JAVA_INT,
         ValueLayout.ADDRESS
     );
 
@@ -169,6 +236,24 @@ public final class ShaderLayouts {
         requireEq(16L, offset(SHADER_STATS_LAYOUT, "includes_expanded"), "AnvilShaderStats.includes_expanded");
         requireEq(24L, offset(SHADER_STATS_LAYOUT, "shadow_candidates_tested"), "AnvilShaderStats.shadow_candidates_tested");
         requireEq(32L, offset(SHADER_STATS_LAYOUT, "shadow_casters_emitted"), "AnvilShaderStats.shadow_casters_emitted");
+
+        requireEq(24L, UNIFORM_VAR_LAYOUT.byteSize(), "AnvilShaderUniformVar size");
+        requireEq(4L, UNIFORM_VAR_LAYOUT.byteAlignment(), "AnvilShaderUniformVar align");
+        requireEq(0L, offset(UNIFORM_VAR_LAYOUT, "name_offset"), "AnvilShaderUniformVar.name_offset");
+        requireEq(4L, offset(UNIFORM_VAR_LAYOUT, "name_len"), "AnvilShaderUniformVar.name_len");
+        requireEq(8L, offset(UNIFORM_VAR_LAYOUT, "glsl_type_id"), "AnvilShaderUniformVar.glsl_type_id");
+        requireEq(12L, offset(UNIFORM_VAR_LAYOUT, "std140_offset"), "AnvilShaderUniformVar.std140_offset");
+        requireEq(16L, offset(UNIFORM_VAR_LAYOUT, "std140_size"), "AnvilShaderUniformVar.std140_size");
+        requireEq(20L, offset(UNIFORM_VAR_LAYOUT, "array_count"), "AnvilShaderUniformVar.array_count");
+
+        requireEq(24L, PROGRAM_LAYOUT_V4.byteSize(), "AnvilShaderProgramLayoutV4 size");
+        requireEq(4L, PROGRAM_LAYOUT_V4.byteAlignment(), "AnvilShaderProgramLayoutV4 align");
+        requireEq(0L, offset(PROGRAM_LAYOUT_V4, "pack_ubo_total_bytes"), "AnvilShaderProgramLayoutV4.pack_ubo_total_bytes");
+        requireEq(4L, offset(PROGRAM_LAYOUT_V4, "uniform_var_count"), "AnvilShaderProgramLayoutV4.uniform_var_count");
+        requireEq(8L, offset(PROGRAM_LAYOUT_V4, "sampled_colortex_mask"), "AnvilShaderProgramLayoutV4.sampled_colortex_mask");
+        requireEq(12L, offset(PROGRAM_LAYOUT_V4, "sampled_depthtex_mask"), "AnvilShaderProgramLayoutV4.sampled_depthtex_mask");
+        requireEq(16L, offset(PROGRAM_LAYOUT_V4, "sampled_shadowtex_mask"), "AnvilShaderProgramLayoutV4.sampled_shadowtex_mask");
+        requireEq(20L, offset(PROGRAM_LAYOUT_V4, "unsupported_feature_flags"), "AnvilShaderProgramLayoutV4.unsupported_feature_flags");
     }
 
     private static long offset(StructLayout layout, String field) {
