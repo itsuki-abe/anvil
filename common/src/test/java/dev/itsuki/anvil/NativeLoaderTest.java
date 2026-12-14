@@ -1,5 +1,6 @@
 package dev.itsuki.anvil;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -12,11 +13,61 @@ import dev.itsuki.anvil.nativebridge.NativeLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class NativeLoaderTest {
+    private static final List<String> ALL_46_ABI_V4_SYMBOLS = List.of(
+        "anvil_abi_version",
+        "anvil_target_info",
+        "anvil_engine_create",
+        "anvil_engine_destroy",
+        "anvil_engine_allocated_bytes",
+        "anvil_world_create",
+        "anvil_world_destroy",
+        "anvil_world_bind_soa",
+        "anvil_world_section_add_entity",
+        "anvil_world_section_remove_entity",
+        "anvil_world_section_set_status",
+        "anvil_world_section_remove_key",
+        "anvil_world_clear",
+        "anvil_world_query_aabb",
+        "anvil_spatial_v2_simd_level",
+        "anvil_spatial_v2_hardware_simd_level",
+        "anvil_spatial_v2_set_simd_override",
+        "anvil_spatial_v2_collide_axis",
+        "anvil_spatial_v2_collide_movement",
+        "anvil_worldgen_perlin_add_to_volume",
+        "anvil_light_create_context",
+        "anvil_light_destroy_context",
+        "anvil_light_propagate_block_batch",
+        "anvil_asset_parse_json_utf8",
+        "anvil_net_deflater_create",
+        "anvil_net_deflater_destroy",
+        "anvil_net_deflater_set_fault_mode",
+        "anvil_net_zlib_compress",
+        "anvil_net_zlib_decompress",
+        "anvil_net_varint21_try_frame",
+        "anvil_net_varint21_write",
+        "anvil_visgraph_resolve",
+        "anvil_decode_pulled_quad_centroids",
+        "anvil_sort_translucent_quads",
+        "anvil_cull_aabbs_frustum_occlusion",
+        "anvil_batch_pack_baked_quads",
+        "anvil_image_compute_transparency_rgba",
+        "anvil_image_abgr_to_argb_copy",
+        "anvil_image_fill_rect_rgba",
+        "anvil_shader_parse_properties",
+        "anvil_shader_preprocess_glsl",
+        "anvil_cull_shadow_cascade",
+        "anvil_mesh_compile_section_quads",
+        "anvil_section_graph_scratch_bytes",
+        "anvil_traverse_section_graph",
+        "anvil_shader_preprocess_glsl_v4"
+    );
+
     @Test
     void mapsAllSixSupportedOsArchTargetsAndRejectsUnknown() {
         assertEquals(
@@ -119,27 +170,23 @@ class NativeLoaderTest {
     }
 
     @Test
-    void reportsAbiVersion3AndExportsAllPhase2ClientSymbols(@TempDir Path tempDir) {
-        assertEquals(3, AnvilLayouts.ANVIL_ABI_VERSION);
+    void reportsAbiVersion4AndExportsAll46Phase3Symbols(@TempDir Path tempDir) {
+        assertEquals(46, ALL_46_ABI_V4_SYMBOLS.size());
         NativeLoadResult loaded = NativeLoader.load(tempDir, NativeLoaderTest.class.getClassLoader());
         assertTrue(loaded.available(), () -> "Expected libanvil to load: " + loaded.reason());
         AnvilNative bound = AnvilNative.bind(loaded.lookup());
-        assertEquals(3, bound.abiVersion());
 
-        for (String symbol : List.of(
-            "anvil_visgraph_resolve",
-            "anvil_decode_pulled_quad_centroids",
-            "anvil_sort_translucent_quads",
-            "anvil_cull_aabbs_frustum_occlusion",
-            "anvil_batch_pack_baked_quads",
-            "anvil_image_compute_transparency_rgba",
-            "anvil_image_abgr_to_argb_copy",
-            "anvil_image_fill_rect_rgba",
-            "anvil_shader_parse_properties",
-            "anvil_shader_preprocess_glsl",
-            "anvil_cull_shadow_cascade"
-        )) {
-            assertTrue(loaded.lookup().find(symbol).isPresent(), () -> "Missing C-ABI v3 symbol: " + symbol);
+        List<String> missing = new ArrayList<>();
+        for (String symbol : ALL_46_ABI_V4_SYMBOLS) {
+            if (loaded.lookup().find(symbol).isEmpty()) {
+                missing.add(symbol);
+            }
         }
+
+        assertAll(
+            () -> assertEquals(4, AnvilLayouts.ANVIL_ABI_VERSION),
+            () -> assertEquals(4, bound.abiVersion()),
+            () -> assertEquals(List.of(), missing)
+        );
     }
 }

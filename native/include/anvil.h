@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-#define ANVIL_ABI_VERSION 3u
+#define ANVIL_ABI_VERSION 4u
 
 typedef struct AnvilEngine AnvilEngine;
 typedef struct AnvilWorld AnvilWorld;
@@ -113,6 +113,9 @@ int32_t anvil_world_query_aabb(
 #include "anvil_culling.h"
 #include "anvil_batch.h"
 #include "anvil_shader.h"
+#include "anvil_mesher_v4.h"
+#include "anvil_occlusion_v4.h"
+#include "anvil_shader_v4.h"
 
 #ifdef __cplusplus
 }

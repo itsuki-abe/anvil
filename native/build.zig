@@ -25,6 +25,9 @@ const public_headers = [_][]const u8{
     "anvil_culling.h",
     "anvil_batch.h",
     "anvil_shader.h",
+    "anvil_mesher_v4.h",
+    "anvil_occlusion_v4.h",
+    "anvil_shader_v4.h",
 };
 
 fn resolveAvx2Target(b: *std.Build, base: std.Build.ResolvedTarget) std.Build.ResolvedTarget {

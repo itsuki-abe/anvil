@@ -30,21 +30,21 @@ nix develop -c ./gradlew :fabric:build :neoforge:build
 
 The build writes two production JARs that bundle all six native targets and exclude test classes:
 
-- `fabric/build/libs/anvil-fabric-26.4-0.1.0.jar` is `1,073,230` bytes and targets Fabric Loader `0.20.1` or newer with Fabric API `0.169.3+26.4`.
-- `neoforge/build/libs/anvil-neoforge-26.4-0.1.0.jar` is `1,070,897` bytes and targets NeoForge `26.4.0.25-beta` or newer.
+- `fabric/build/libs/anvil-fabric-26.4-0.1.0.jar` is `1,076,187` bytes and targets Fabric Loader `0.20.1` or newer with Fabric API `0.169.3+26.4`.
+- `neoforge/build/libs/anvil-neoforge-26.4-0.1.0.jar` is `1,073,854` bytes and targets NeoForge `26.4.0.25-beta` or newer.
 
 ## Supported platforms
 
 Each mod JAR embeds six release binaries under `natives/<os>-<arch>/`:
 
-- `natives/linux-x86_64/libanvil.so` at `233,736` bytes
-- `natives/linux-aarch64/libanvil.so` at `184,200` bytes
-- `natives/windows-x86_64/anvil.dll` at `294,400` bytes
-- `natives/windows-aarch64/anvil.dll` at `177,152` bytes
-- `natives/macos-x86_64/libanvil.dylib` at `225,048` bytes
-- `natives/macos-aarch64/libanvil.dylib` at `217,504` bytes
+- `natives/linux-x86_64/libanvil.so` at `235,016` bytes
+- `natives/linux-aarch64/libanvil.so` at `185,224` bytes
+- `natives/windows-x86_64/anvil.dll` at `295,936` bytes
+- `natives/windows-aarch64/anvil.dll` at `177,664` bytes
+- `natives/macos-x86_64/libanvil.dylib` at `229,452` bytes
+- `natives/macos-aarch64/libanvil.dylib` at `217,824` bytes
 
-At startup, `NativeLoader` hashes the embedded binary with SHA-256 and extracts it into `<gameDir>/.anvil/natives/<targetId>/<sha256_prefix16>-<libFileName>` with an atomic rename. It then binds all forty-two C-ABI v3 symbols through `SymbolLookup.libraryLookup`. On `x86_64` hosts with `AVX2` enabled in `CPUID` and `XGETBV`, `libanvil` dispatches 256-bit kernels containing `694` `%ymm` instructions isolated inside five `avx2_*.zig` modules. Older `x86_64` hosts stay on baseline `SSE2` instructions. On unsupported operating systems, Anvil moves modules to `FALLBACK_JAVA` and runs Vanilla Java code.
+At startup, `NativeLoader` hashes the embedded binary with SHA-256 and extracts it into `<gameDir>/.anvil/natives/<targetId>/<sha256_prefix16>-<libFileName>` with an atomic rename. It then resolves all forty-six C-ABI v4 symbols through `SymbolLookup.libraryLookup`. On `x86_64` hosts with `AVX2` enabled in `CPUID` and `XGETBV`, `libanvil` dispatches 256-bit kernels containing `694` `%ymm` instructions isolated inside seven `avx2_*.zig` modules. Older `x86_64` hosts stay on baseline `SSE2` instructions. On unsupported operating systems, Anvil moves modules to `FALLBACK_JAVA` and runs Vanilla Java code.
 
 ## Configure modules and conflict yield
 
@@ -52,7 +52,7 @@ At startup, `NativeLoader` hashes the embedded binary with SHA-256 and extracts 
 
 | Module | Server state | GPU client state | Yield mod IDs | Accelerated subsystem |
 | --- | --- | --- | --- | --- |
-| `OFFHEAP_CORE` | `ACTIVE_NATIVE` | `ACTIVE_NATIVE` | `ferritecore` | Native loader, reference-counted engine allocator, FFM arenas, and C-ABI v3 layout checks |
+| `OFFHEAP_CORE` | `ACTIVE_NATIVE` | `ACTIVE_NATIVE` | `ferritecore` | Native loader, reference-counted engine allocator, FFM arenas, and C-ABI v4 layout checks |
 | `ENTITY_SPATIAL` | `ACTIVE_NATIVE` | `ACTIVE_NATIVE` | `lithium` | Off-heap entity `AABB` broadphase with runtime `AVX2` dispatch and cached `VoxelShape` sweeps |
 | `WORLDGEN_IO` | `ACTIVE_NATIVE` | `ACTIVE_NATIVE` | `c2me` | Zero-ULP SIMD `PerlinNoise.addToVolume` 3D density accumulation |
 | `LIGHTING_REDSTONE` | `ACTIVE_NATIVE` | `ACTIVE_NATIVE` | `lithium` | Off-heap `BlockLightEngine` decrease and increase breadth-first queues |
@@ -108,4 +108,4 @@ Server runs on Fabric and NeoForge activate six modules simultaneously and verif
 | `SHADER_PIPELINE` GLSL `#include` preprocessing and shadow cascade cull | Fabric `26.4` Vulkan 1.4 | `10.3702 ms` | `2.6381 ms` | `3.9309x` |
 | `SHADER_PIPELINE` GLSL `#include` preprocessing and shadow cascade cull | Fabric `26.4` OpenGL 4.6 | `6.7325 ms` | `2.7556 ms` | `2.4432x` |
 
-Read the [Anvil architecture explanation](docs/architecture.md) for C-ABI v3 struct rules, memory ownership, server and client kernel algorithms, run ranges, and Java Flight Recorder limiter data.
+Read the [Anvil architecture explanation](docs/architecture.md) for C-ABI v4 struct rules, memory ownership, server and client kernel algorithms, run ranges, and Java Flight Recorder limiter data.

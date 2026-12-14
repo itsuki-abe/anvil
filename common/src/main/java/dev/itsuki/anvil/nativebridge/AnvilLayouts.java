@@ -7,7 +7,7 @@ import java.lang.foreign.StructLayout;
 import java.lang.foreign.ValueLayout;
 
 public final class AnvilLayouts {
-    public static final int ANVIL_ABI_VERSION = 3;
+    public static final int ANVIL_ABI_VERSION = 4;
 
     public static final int ANVIL_OK = 0;
     public static final int ANVIL_ERR_INVALID_ARG = 1;

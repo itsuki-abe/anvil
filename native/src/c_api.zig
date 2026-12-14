@@ -14,6 +14,9 @@ comptime {
     _ = anvil.culling_exports;
     _ = anvil.batch_exports;
     _ = anvil.shader_exports;
+    _ = anvil.mesher_v4_exports;
+    _ = anvil.occlusion_v4_exports;
+    _ = anvil.shader_v4_exports;
 }
 
 fn baseAllocator() std.mem.Allocator {
@@ -577,8 +580,8 @@ test "anvil_world_clear frees all section buckets, resets dirty bits, and return
     try std.testing.expectEqual(@as(u64, 0), stats.dirty_slots_flushed);
 }
 
-test "phase2 c_api reports ABI v3 and exports all 11 client slice stub entrypoints" {
-    try std.testing.expectEqual(@as(u32, 3), anvil_abi_version());
+test "phase2 c_api exports all 11 client slice v3 entrypoints" {
+    try std.testing.expectEqual(@as(u32, 4), anvil_abi_version());
 
     var words: [64]u64 = [_]u64{0} ** 64;
     var vis_out: [64]u64 = [_]u64{0} ** 64;
@@ -642,4 +645,61 @@ test "anvil_image_abgr_to_argb_copy accepts zero pixel_count with null buffers a
         @intFromEnum(abi.ErrorCode.invalid_arg),
         anvil.batch_exports.anvil_image_abgr_to_argb_copy(&raw_bytes, null, 1, 0, null),
     );
+}
+
+
+test "phase3 c_api reports ABI v4 and exports all 4 client v4 entrypoints" {
+    try std.testing.expectEqual(@as(u32, 4), anvil_abi_version());
+    try std.testing.expectEqual(@as(u32, 8192), anvil.occlusion_v4_exports.anvil_section_graph_scratch_bytes(0));
+    try std.testing.expectEqual(@as(u32, 16384), anvil.occlusion_v4_exports.anvil_section_graph_scratch_bytes(64));
+
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.invalid_arg),
+        anvil.mesher_v4_exports.anvil_mesh_compile_section_quads(null, null, null, null, null, null, null, null, null, null, null, null, 0, null, null, null),
+    );
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.invalid_arg),
+        anvil.occlusion_v4_exports.anvil_traverse_section_graph(null, null, 0, null, 0, null, null, null, null, 0, null, null),
+    );
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.invalid_arg),
+        anvil.shader_v4_exports.anvil_shader_preprocess_glsl_v4(null, 0, null, 0, null, null, 0, null, null, null, null, 0, null, 0, null),
+    );
+
+    var vflags: [8000]u16 = [_]u16{0} ** 8000;
+    var vshade: [8000]u32 = [_]u32{0} ** 8000;
+    var vlight: [8000]u32 = [_]u32{0} ** 8000;
+    const mcfg: anvil.mesher_v4_exports.MeshSectionConfig = std.mem.zeroes(anvil.mesher_v4_exports.MeshSectionConfig);
+    var emitted3: [3]u32 = .{ 0, 0, 0 };
+    var unique3: [3]u32 = .{ 0, 0, 0 };
+    const m_rc = anvil.mesher_v4_exports.anvil_mesh_compile_section_quads(&vflags, &vshade, &vlight, null, &mcfg, null, null, null, null, null, null, null, 0, &emitted3, &unique3, null);
+    try std.testing.expect(m_rc == @intFromEnum(abi.ErrorCode.fallback_required) or m_rc == @intFromEnum(abi.ErrorCode.ok));
+
+    const gcfg: anvil.occlusion_v4_exports.SectionGraphConfig = std.mem.zeroes(anvil.occlusion_v4_exports.SectionGraphConfig);
+    var scratch: [8192]u8 = [_]u8{0} ** 8192;
+    var counts4: [4]u32 = .{ 0, 0, 0, 0 };
+    const g_rc = anvil.occlusion_v4_exports.anvil_traverse_section_graph(&gcfg, null, 0, &scratch, 8192, null, null, null, null, 0, &counts4, null);
+    try std.testing.expect(g_rc == @intFromEnum(abi.ErrorCode.fallback_required) or g_rc == @intFromEnum(abi.ErrorCode.ok));
+
+    const glsl_src = "#version 450\nvoid main() {}\n";
+    var out_glsl: [128]u8 = [_]u8{0} ** 128;
+    const files: [1]anvil.shader_exports.ShaderFileEntry = .{.{
+        .path_offset = 0,
+        .path_len = 0,
+        .data_offset = 0,
+        .data_len = @intCast(glsl_src.len),
+    }};
+    const scfg: anvil.shader_exports.ShaderPreprocessConfig = .{
+        .entry_file_index = 0,
+        .stage_kind = 0,
+        .max_include_depth = 8,
+        .target_glsl_version = 450,
+        .flags = 0,
+        .fault_mode = 0,
+    };
+    var out_len: u32 = 0;
+    var directives: anvil.shader_exports.ShaderDirectives = std.mem.zeroes(anvil.shader_exports.ShaderDirectives);
+    var layout_v4: anvil.shader_v4_exports.ShaderProgramLayoutV4 = std.mem.zeroes(anvil.shader_v4_exports.ShaderProgramLayoutV4);
+    const s_rc = anvil.shader_v4_exports.anvil_shader_preprocess_glsl_v4(glsl_src.ptr, @intCast(glsl_src.len), &files, 1, &scfg, &out_glsl, 128, &out_len, &directives, &layout_v4, null, 0, null, 0, null);
+    try std.testing.expect(s_rc == @intFromEnum(abi.ErrorCode.fallback_required) or s_rc == @intFromEnum(abi.ErrorCode.ok));
 }

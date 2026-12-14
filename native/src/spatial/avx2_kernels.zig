@@ -6,6 +6,8 @@ pub const chunkrender = @import("avx2_chunkrender.zig");
 pub const culling = @import("avx2_culling.zig");
 pub const batch = @import("avx2_batch.zig");
 pub const shader = @import("avx2_shader.zig");
+pub const mesher_v4 = @import("avx2_mesher_v4.zig");
+pub const occlusion_v4 = @import("avx2_occlusion_v4.zig");
 
 const Vec4 = @Vector(4, f64);
 
@@ -338,4 +340,6 @@ test {
     _ = culling;
     _ = batch;
     _ = shader;
+    _ = mesher_v4;
+    _ = occlusion_v4;
 }
