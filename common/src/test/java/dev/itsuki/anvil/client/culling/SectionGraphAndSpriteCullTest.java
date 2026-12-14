@@ -1,0 +1,980 @@
+package dev.itsuki.anvil.client.culling;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.mojang.blaze3d.platform.Transparency;
+import com.mojang.blaze3d.vertex.ByteBufferBuilder;
+import com.mojang.blaze3d.vertex.MeshData;
+import com.mojang.blaze3d.vertex.QuadInstance;
+import com.mojang.blaze3d.vertex.SectionBufferBuilder;
+import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
+import dev.itsuki.anvil.nativebridge.AnvilLayouts;
+import dev.itsuki.anvil.nativebridge.NativeLoadResult;
+import dev.itsuki.anvil.nativebridge.NativeLoader;
+import dev.itsuki.anvil.spatial.v2.SpatialV2Layouts;
+import dev.itsuki.anvil.spatial.v2.SpatialV2Native;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Queue;
+import java.util.Random;
+import net.minecraft.client.RotatingSectionStorage;
+import net.minecraft.client.model.geom.builders.UVPair;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
+import net.minecraft.client.renderer.chunk.VisibilitySet;
+import net.minecraft.client.renderer.culling.Frustum;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.client.resources.model.geometry.BakedQuad;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.SectionPos;
+import net.minecraft.server.level.ChunkTrackingView;
+import net.minecraft.util.Mth;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix4f;
+import org.joml.Vector3d;
+import org.joml.Vector3f;
+import org.joml.Vector4f;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class SectionGraphAndSpriteCullTest {
+    private static final Direction[] DIRECTIONS = Direction.values();
+    private static final int MIN_ADV_CULL_SEC_DIST = SectionPos.blockToSectionCoord(60);
+    private static final double CEILED_SECTION_DIAGONAL = Math.ceil(Math.sqrt(3.0D) * 16.0D);
+
+    private static final class SimRenderSection implements RotatingSectionStorage.Value {
+        final int index;
+        long sectionNode;
+        AABB bb;
+        final VisibilitySet visibilitySet = new VisibilitySet();
+        boolean uncompiled;
+        boolean opaque;
+
+        SimRenderSection(int index, long sectionNode) {
+            this.index = index;
+            setSectionNode(sectionNode);
+            this.visibilitySet.setAll(true);
+        }
+
+        @Override
+        public void setSectionNode(long sectionNode) {
+            this.sectionNode = sectionNode;
+            int x = SectionPos.sectionToBlockCoord(SectionPos.x(sectionNode));
+            int y = SectionPos.sectionToBlockCoord(SectionPos.y(sectionNode));
+            int z = SectionPos.sectionToBlockCoord(SectionPos.z(sectionNode));
+            this.bb = new AABB(x, y, z, x + 16, y + 16, z + 16);
+        }
+
+        @Override
+        public long getSectionNode() {
+            return this.sectionNode;
+        }
+
+        boolean facesCanSeeEachother(Direction d1, Direction d2) {
+            if (this.uncompiled || this.opaque) {
+                return false;
+            }
+            return this.visibilitySet.visibilityBetween(d1, d2);
+        }
+
+        long packVisibilityMask() {
+            if (this.uncompiled || this.opaque) {
+                return 0L;
+            }
+            long mask = 0L;
+            for (int d1 = 0; d1 < 6; d1++) {
+                for (int d2 = 0; d2 < 6; d2++) {
+                    if (this.visibilitySet.visibilityBetween(DIRECTIONS[d1], DIRECTIONS[d2])) {
+                        mask |= (1L << (d1 + d2 * 6));
+                    }
+                }
+            }
+            return mask;
+        }
+    }
+
+    private enum RefAxisSorting {
+        XYZ(4, 2, 1),
+        XZY(4, 1, 2),
+        YXZ(2, 4, 1),
+        YZX(1, 4, 2),
+        ZXY(2, 1, 4),
+        ZYX(1, 2, 4);
+
+        final int xShift;
+        final int yShift;
+        final int zShift;
+
+        RefAxisSorting(int xShift, int yShift, int zShift) {
+            this.xShift = xShift;
+            this.yShift = yShift;
+            this.zShift = zShift;
+        }
+
+        static RefAxisSorting getAxisSorting(int absXDiff, int absYDiff, int absZDiff) {
+            if (absXDiff > absYDiff && absXDiff > absZDiff) {
+                return absYDiff > absZDiff ? XYZ : XZY;
+            } else if (absYDiff > absXDiff && absYDiff > absZDiff) {
+                return absXDiff > absZDiff ? YXZ : YZX;
+            } else {
+                return absXDiff > absYDiff ? ZXY : ZYX;
+            }
+        }
+    }
+
+    private static final class RefOctree {
+        private final Branch root;
+        private final BlockPos cameraSectionCenter;
+
+        RefOctree(SectionPos cameraSection, int renderDistance, int sectionsPerChunk, int minBlockY) {
+            int diameter = renderDistance * 2 + 1;
+            int boxSecs = Mth.smallestEncompassingPowerOfTwo(diameter);
+            int distBlocks = renderDistance * 16;
+            BlockPos origin = cameraSection.origin();
+            this.cameraSectionCenter = cameraSection.center();
+            int minX = origin.getX() - distBlocks;
+            int maxX = minX + boxSecs * 16 - 1;
+            int minY = boxSecs >= sectionsPerChunk ? minBlockY : origin.getY() - distBlocks;
+            int maxY = minY + boxSecs * 16 - 1;
+            int minZ = origin.getZ() - distBlocks;
+            int maxZ = minZ + boxSecs * 16 - 1;
+            this.root = new Branch(new BoundingBox(minX, minY, minZ, maxX, maxY, maxZ));
+        }
+
+        boolean add(SimRenderSection section) {
+            return this.root.add(section);
+        }
+
+        void visit(Frustum offsetFrustum, int closeDistance, IntArrayList visibleOut, IntArrayList nearbyOut) {
+            this.root.visit(false, offsetFrustum, closeDistance, true, visibleOut, nearbyOut);
+        }
+
+        boolean isClose(double minX, double minY, double minZ, double maxX, double maxY, double maxZ, int closeDistance) {
+            int cx = this.cameraSectionCenter.getX();
+            int cy = this.cameraSectionCenter.getY();
+            int cz = this.cameraSectionCenter.getZ();
+            return cx > minX - closeDistance
+                && cx < maxX + closeDistance
+                && cy > minY - closeDistance
+                && cy < maxY + closeDistance
+                && cz > minZ - closeDistance
+                && cz < maxZ + closeDistance;
+        }
+
+        private final class Branch {
+            final Object[] nodes = new Object[8];
+            final BoundingBox bb;
+            final int bbCenterX;
+            final int bbCenterY;
+            final int bbCenterZ;
+            final RefAxisSorting sorting;
+            final boolean camXNeg;
+            final boolean camYNeg;
+            final boolean camZNeg;
+
+            Branch(BoundingBox bb) {
+                this.bb = bb;
+                this.bbCenterX = bb.minX() + bb.getXSpan() / 2;
+                this.bbCenterY = bb.minY() + bb.getYSpan() / 2;
+                this.bbCenterZ = bb.minZ() + bb.getZSpan() / 2;
+                int dx = cameraSectionCenter.getX() - this.bbCenterX;
+                int dy = cameraSectionCenter.getY() - this.bbCenterY;
+                int dz = cameraSectionCenter.getZ() - this.bbCenterZ;
+                this.sorting = RefAxisSorting.getAxisSorting(Math.abs(dx), Math.abs(dy), Math.abs(dz));
+                this.camXNeg = dx < 0;
+                this.camYNeg = dy < 0;
+                this.camZNeg = dz < 0;
+            }
+
+            boolean add(SimRenderSection section) {
+                long sn = section.getSectionNode();
+                boolean sxNeg = SectionPos.sectionToBlockCoord(SectionPos.x(sn)) - this.bbCenterX < 0;
+                boolean syNeg = SectionPos.sectionToBlockCoord(SectionPos.y(sn)) - this.bbCenterY < 0;
+                boolean szNeg = SectionPos.sectionToBlockCoord(SectionPos.z(sn)) - this.bbCenterZ < 0;
+                int idx = 0;
+                if (sxNeg != this.camXNeg) {
+                    idx += this.sorting.xShift;
+                }
+                if (syNeg != this.camYNeg) {
+                    idx += this.sorting.yShift;
+                }
+                if (szNeg != this.camZNeg) {
+                    idx += this.sorting.zShift;
+                }
+                if (this.bb.getXSpan() == 32) {
+                    boolean existed = this.nodes[idx] != null;
+                    this.nodes[idx] = section;
+                    return !existed;
+                }
+                if (this.nodes[idx] != null) {
+                    return ((Branch) this.nodes[idx]).add(section);
+                }
+                int cMinX = sxNeg ? this.bb.minX() : this.bbCenterX;
+                int cMaxX = sxNeg ? this.bbCenterX - 1 : this.bb.maxX();
+                int cMinY = syNeg ? this.bb.minY() : this.bbCenterY;
+                int cMaxY = syNeg ? this.bbCenterY - 1 : this.bb.maxY();
+                int cMinZ = szNeg ? this.bb.minZ() : this.bbCenterZ;
+                int cMaxZ = szNeg ? this.bbCenterZ - 1 : this.bb.maxZ();
+                Branch child = new Branch(new BoundingBox(cMinX, cMinY, cMinZ, cMaxX, cMaxY, cMaxZ));
+                this.nodes[idx] = child;
+                return child.add(section);
+            }
+
+            void visit(
+                boolean skipFrustum,
+                Frustum frustum,
+                int closeDist,
+                boolean isClose,
+                IntArrayList visibleOut,
+                IntArrayList nearbyOut
+            ) {
+                boolean vis = skipFrustum;
+                if (!skipFrustum) {
+                    int r = frustum.cubeInFrustum(this.bb);
+                    skipFrustum = r == -2;
+                    vis = r == -2 || r == -1;
+                }
+                if (!vis) {
+                    return;
+                }
+                isClose = isClose && isClose(
+                    this.bb.minX(),
+                    this.bb.minY(),
+                    this.bb.minZ(),
+                    this.bb.maxX(),
+                    this.bb.maxY(),
+                    this.bb.maxZ(),
+                    closeDist
+                );
+                for (Object child : this.nodes) {
+                    if (child instanceof Branch b) {
+                        b.visit(skipFrustum, frustum, closeDist, isClose, visibleOut, nearbyOut);
+                    } else if (child instanceof SimRenderSection leaf) {
+                        if (skipFrustum || frustum.isVisible(leaf.bb)) {
+                            boolean leafClose = isClose && isClose(
+                                leaf.bb.minX,
+                                leaf.bb.minY,
+                                leaf.bb.minZ,
+                                leaf.bb.maxX,
+                                leaf.bb.maxY,
+                                leaf.bb.maxZ,
+                                closeDist
+                            );
+                            visibleOut.add(leaf.index);
+                            if (leafClose) {
+                                nearbyOut.add(leaf.index);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static final class RefBfsNode {
+        final SimRenderSection section;
+        byte sourceDirections;
+        byte directions;
+
+        RefBfsNode(SimRenderSection section, Direction src) {
+            this.section = section;
+            if (src != null) {
+                this.sourceDirections = (byte) (1 << src.ordinal());
+            }
+        }
+
+        void setDirections(byte oldDirs, Direction dir) {
+            this.directions = (byte) (this.directions | oldDirs | (1 << dir.ordinal()));
+        }
+
+        boolean hasDirection(Direction dir) {
+            return (this.directions & (1 << dir.ordinal())) != 0;
+        }
+
+        void addSourceDirection(Direction dir) {
+            this.sourceDirections = (byte) (this.sourceDirections | (1 << dir.ordinal()));
+        }
+
+        boolean hasSourceDirection(int ord) {
+            return (this.sourceDirections & (1 << ord)) != 0;
+        }
+
+        boolean hasSourceDirections() {
+            return this.sourceDirections != 0;
+        }
+    }
+
+    private record RefTraversalResult(
+        IntArrayList visibleIndices,
+        IntArrayList nearbyIndices,
+        IntOpenHashSet waitingIndices,
+        IntOpenHashSet emptyUncompiledIndices
+    ) {}
+
+    private static RefTraversalResult runVanillaReference(
+        RotatingSectionStorage<SimRenderSection> storage,
+        int minBlockY,
+        int maxBlockY,
+        Vec3 camPos,
+        BlockPos camBlockPos,
+        boolean smartCull,
+        LongOpenHashSet loadedChunks,
+        LongOpenHashSet emptySections,
+        Frustum rawFrustum
+    ) {
+        int viewDistance = storage.radius();
+        RefBfsNode[] nodeMap = new RefBfsNode[storage.size()];
+        RefOctree octree = new RefOctree(storage.centerSectionPos(), viewDistance, storage.height(), minBlockY);
+        IntOpenHashSet waiting = new IntOpenHashSet();
+        IntOpenHashSet emptyUncompiled = new IntOpenHashSet();
+        boolean[] promotedEmpty = new boolean[storage.size()];
+
+        Queue<RefBfsNode> queue = new ArrayDeque<>();
+        long initCamSecNode = SectionPos.asLong(camBlockPos);
+        int initCamSecY = SectionPos.y(initCamSecNode);
+        SimRenderSection camSection = storage.getValue(initCamSecNode);
+        if (camSection == null) {
+            boolean below = initCamSecY < storage.minY();
+            int secY = below ? storage.minY() : storage.maxY();
+            List<RefBfsNode> toAdd = new ArrayList<>();
+            int camSecX = SectionPos.x(initCamSecNode);
+            int camSecZ = SectionPos.z(initCamSecNode);
+            for (int dx = -viewDistance; dx <= viewDistance; dx++) {
+                for (int dz = -viewDistance; dz <= viewDistance; dz++) {
+                    SimRenderSection at = storage.getValue(SectionPos.asLong(dx + camSecX, secY, dz + camSecZ));
+                    if (at != null && ChunkTrackingView.isInViewDistance(
+                        camSecX,
+                        camSecZ,
+                        viewDistance,
+                        SectionPos.x(at.getSectionNode()),
+                        SectionPos.z(at.getSectionNode())
+                    )) {
+                        Direction srcDir = below ? Direction.UP : Direction.DOWN;
+                        RefBfsNode n = new RefBfsNode(at, srcDir);
+                        n.setDirections(n.directions, srcDir);
+                        if (dx > 0) {
+                            n.setDirections(n.directions, Direction.EAST);
+                        } else if (dx < 0) {
+                            n.setDirections(n.directions, Direction.WEST);
+                        }
+                        if (dz > 0) {
+                            n.setDirections(n.directions, Direction.SOUTH);
+                        } else if (dz < 0) {
+                            n.setDirections(n.directions, Direction.NORTH);
+                        }
+                        toAdd.add(n);
+                    }
+                }
+            }
+            toAdd.sort(Comparator.comparingDouble(c -> camBlockPos.distSqr(SectionPos.of(c.section.getSectionNode()).center())));
+            queue.addAll(toAdd);
+        } else {
+            queue.add(new RefBfsNode(camSection, null));
+        }
+
+        for (RefBfsNode n : queue) {
+            nodeMap[n.section.index] = n;
+        }
+
+        SectionPos camSecPos = SectionPos.of(camPos);
+        long camSecNode = camSecPos.asLong();
+        BlockPos camSecCenter = camSecPos.center();
+
+        while (!queue.isEmpty()) {
+            RefBfsNode node = queue.poll();
+            SimRenderSection cur = node.section;
+            long secNode = cur.getSectionNode();
+            long chunkNode = ChunkPos.fromSectionNode(secNode);
+            if (!loadedChunks.contains(chunkNode)) {
+                waiting.add(cur.index);
+                continue;
+            }
+            if (!emptySections.contains(secNode)) {
+                octree.add(cur);
+            } else if (cur.uncompiled && !promotedEmpty[cur.index]) {
+                emptyUncompiled.add(cur.index);
+                promotedEmpty[cur.index] = true;
+            }
+
+            boolean distant = Math.abs(SectionPos.x(secNode) - camSecPos.x()) > MIN_ADV_CULL_SEC_DIST
+                || Math.abs(SectionPos.y(secNode) - camSecPos.y()) > MIN_ADV_CULL_SEC_DIST
+                || Math.abs(SectionPos.z(secNode) - camSecPos.z()) > MIN_ADV_CULL_SEC_DIST;
+
+            for (Direction dir : DIRECTIONS) {
+                long relNode = SectionPos.offset(secNode, dir);
+                if (!ChunkTrackingView.isInViewDistance(
+                    SectionPos.x(camSecNode),
+                    SectionPos.z(camSecNode),
+                    viewDistance,
+                    SectionPos.x(relNode),
+                    SectionPos.z(relNode)
+                )) {
+                    continue;
+                }
+                if (Mth.abs(SectionPos.y(camSecNode) - SectionPos.y(relNode)) > viewDistance) {
+                    continue;
+                }
+                SimRenderSection neighbor = storage.getValue(relNode);
+                if (neighbor == null || (smartCull && node.hasDirection(dir.getOpposite()))) {
+                    continue;
+                }
+
+                if (smartCull && node.hasSourceDirections()) {
+                    boolean vis = false;
+                    for (int i = 0; i < DIRECTIONS.length; i++) {
+                        boolean canSee = promotedEmpty[cur.index] || cur.facesCanSeeEachother(DIRECTIONS[i].getOpposite(), dir);
+                        if (node.hasSourceDirection(i) && canSee) {
+                            vis = true;
+                            break;
+                        }
+                    }
+                    if (!vis) {
+                        continue;
+                    }
+                }
+
+                if (smartCull && distant) {
+                    int ox = SectionPos.sectionToBlockCoord(SectionPos.x(secNode));
+                    int oy = SectionPos.sectionToBlockCoord(SectionPos.y(secNode));
+                    int oz = SectionPos.sectionToBlockCoord(SectionPos.z(secNode));
+                    boolean maxX = dir.getAxis() == Direction.Axis.X ? camSecCenter.getX() > ox : camSecCenter.getX() < ox;
+                    boolean maxY = dir.getAxis() == Direction.Axis.Y ? camSecCenter.getY() > oy : camSecCenter.getY() < oy;
+                    boolean maxZ = dir.getAxis() == Direction.Axis.Z ? camSecCenter.getZ() > oz : camSecCenter.getZ() < oz;
+                    Vector3d checkPos = new Vector3d(ox + (maxX ? 16 : 0), oy + (maxY ? 16 : 0), oz + (maxZ ? 16 : 0));
+                    Vector3d step = new Vector3d(camPos.x, camPos.y, camPos.z).sub(checkPos).normalize().mul(CEILED_SECTION_DIAGONAL);
+                    boolean vis = true;
+                    while (checkPos.distanceSquared(camPos.x, camPos.y, camPos.z) > 3600.0D) {
+                        checkPos.add(step);
+                        if (checkPos.y > maxBlockY || checkPos.y < minBlockY) {
+                            break;
+                        }
+                        SimRenderSection cs = storage.getValueAt(BlockPos.containing(checkPos.x, checkPos.y, checkPos.z));
+                        if (cs == null || nodeMap[cs.index] == null) {
+                            vis = false;
+                            break;
+                        }
+                    }
+                    if (!vis) {
+                        continue;
+                    }
+                }
+
+                RefBfsNode existing = nodeMap[neighbor.index];
+                if (existing != null) {
+                    existing.addSourceDirection(dir);
+                } else {
+                    RefBfsNode next = new RefBfsNode(neighbor, dir);
+                    next.setDirections(node.directions, dir);
+                    queue.add(next);
+                    nodeMap[neighbor.index] = next;
+                }
+            }
+        }
+
+        Frustum offsetFrustum = new Frustum(rawFrustum).offsetToFullyIncludeCameraCube(8);
+        IntArrayList visList = new IntArrayList();
+        IntArrayList nearList = new IntArrayList();
+        octree.visit(offsetFrustum, 32, visList, nearList);
+        return new RefTraversalResult(visList, nearList, waiting, emptyUncompiled);
+    }
+
+    private static IntArrayList sliceToList(int[] arr, int count) {
+        IntArrayList list = new IntArrayList(count);
+        for (int i = 0; i < count; i++) {
+            list.add(arr[i]);
+        }
+        return list;
+    }
+
+    private static IntOpenHashSet sliceToSet(int[] arr, int count) {
+        IntOpenHashSet set = new IntOpenHashSet(count);
+        for (int i = 0; i < count; i++) {
+            set.add(arr[i]);
+        }
+        return set;
+    }
+
+    @Test
+    void zeroDiffSectionGraphAndOctreeParityAcrossCavesWallsHighAltitudeNegativeYAndRotatedFrustums(@TempDir Path tempDir) {
+        NativeLoadResult loaded = NativeLoader.load(tempDir, SectionGraphAndSpriteCullTest.class.getClassLoader());
+        assertTrue(loaded.available(), loaded::reason);
+
+        CullingNative bindings = CullingNative.bind(loaded.lookup());
+        SpatialV2Native simdCtl = SpatialV2Native.bind(loaded.lookup());
+        assertEquals(AnvilLayouts.ANVIL_ABI_VERSION, bindings.abiVersion());
+        assertTrue(bindings.sectionGraphScratchBytesRaw(64) >= 16384);
+
+        Random rng = new Random(0x2604_A071_0CC1_9922L);
+        double[][] cameraScenarios = new double[][] {
+            { 8.5D, 66.0D, 8.5D, 5.0D },
+            { -23.25D, -42.3D, 41.75D, 6.0D },
+            { 14.2D, 356.7D, -19.8D, 5.0D },
+            { -5.6D, -92.4D, 11.1D, 5.0D },
+            { 104.5D, 72.25D, -88.5D, 8.0D }
+        };
+
+        try (AnvilSectionGraphBuffer buf = new AnvilSectionGraphBuffer()) {
+            for (int sIdx = 0; sIdx < cameraScenarios.length; sIdx++) {
+                double camX = cameraScenarios[sIdx][0];
+                double camY = cameraScenarios[sIdx][1];
+                double camZ = cameraScenarios[sIdx][2];
+                int viewDistance = (int) cameraScenarios[sIdx][3];
+                int minSecY = -4;
+                int maxSecY = 19;
+                int minBlockY = -64;
+                int maxBlockY = 320;
+
+                Vec3 camPos = new Vec3(camX, camY, camZ);
+                BlockPos camBlockPos = BlockPos.containing(camPos);
+                SectionPos centerPos = SectionPos.of(camPos);
+
+                SimRenderSection[] indexed = new SimRenderSection[(viewDistance * 2 + 1) * (viewDistance * 2 + 1) * (maxSecY - minSecY + 1)];
+                RotatingSectionStorage<SimRenderSection> storage = new RotatingSectionStorage<>(
+                    viewDistance,
+                    minSecY,
+                    maxSecY,
+                    (idx, secNode) -> {
+                        SimRenderSection s = new SimRenderSection(idx, secNode);
+                        indexed[idx] = s;
+                        return s;
+                    }
+                );
+                storage.repositionCenter(centerPos);
+
+                LongOpenHashSet loadedChunks = new LongOpenHashSet();
+                LongOpenHashSet emptySections = new LongOpenHashSet();
+
+                for (int cx = centerPos.x() - viewDistance; cx <= centerPos.x() + viewDistance; cx++) {
+                    for (int cz = centerPos.z() - viewDistance; cz <= centerPos.z() + viewDistance; cz++) {
+                        boolean borderUnloaded = (Math.abs(cx - centerPos.x()) == viewDistance && ((cx + cz) & 1) == 0);
+                        if (!borderUnloaded) {
+                            loadedChunks.add(ChunkPos.fromSectionNode(SectionPos.asLong(cx, 0, cz)));
+                        }
+                    }
+                }
+
+                for (SimRenderSection sec : indexed) {
+                    long sn = sec.getSectionNode();
+                    int sx = SectionPos.x(sn);
+                    int sy = SectionPos.y(sn);
+                    int sz = SectionPos.z(sn);
+
+                    if (sz == centerPos.z() + 2 && Math.abs(sx - centerPos.x()) <= 2 && sy >= minSecY + 2 && sy <= maxSecY - 2) {
+                        sec.opaque = true;
+                    } else if (((sx * 31 + sy * 17 + sz * 13) & 7) == 0) {
+                        sec.visibilitySet.setAll(false);
+                        sec.visibilitySet.set(Direction.NORTH, Direction.SOUTH, true);
+                        sec.visibilitySet.set(Direction.UP, Direction.NORTH, true);
+                    } else if (((sx * 7 + sy * 11 + sz * 19) & 7) == 1) {
+                        emptySections.add(sn);
+                        if (((sx + sy + sz) & 1) == 0) {
+                            sec.uncompiled = true;
+                        }
+                    } else if (((sx * 5 + sy * 3 + sz * 23) & 15) == 2 && ! snEquals(sn, SectionPos.asLong(camBlockPos))) {
+                        sec.uncompiled = true;
+                    }
+                }
+
+                int totalSections = indexed.length;
+                buf.ensureCapacity(totalSections);
+                long[] stateArr = buf.heapSectionStates();
+                for (int i = 0; i < totalSections; i++) {
+                    SimRenderSection sec = indexed[i];
+                    long sn = sec.getSectionNode();
+                    long flags = CullingLayouts.ANVIL_SEC_FLAG_VALID;
+                    long visMask;
+                    if (loadedChunks.contains(ChunkPos.fromSectionNode(sn))) {
+                        flags |= CullingLayouts.ANVIL_SEC_FLAG_CHUNK_LOADED;
+                    }
+                    boolean isEmptySec = emptySections.contains(sn);
+                    if (isEmptySec) {
+                        flags |= CullingLayouts.ANVIL_SEC_FLAG_EMPTY;
+                        if (sec.uncompiled) {
+                            flags |= CullingLayouts.ANVIL_SEC_FLAG_UNCOMPILED;
+                            visMask = CullingLayouts.ANVIL_SEC_VIS_MASK_ALL;
+                        } else {
+                            visMask = sec.packVisibilityMask();
+                        }
+                    } else if (sec.uncompiled) {
+                        flags |= CullingLayouts.ANVIL_SEC_FLAG_UNCOMPILED;
+                        visMask = 0L;
+                    } else {
+                        visMask = sec.packVisibilityMask();
+                    }
+                    stateArr[i] = (visMask & CullingLayouts.ANVIL_SEC_VIS_MASK_ALL) | flags;
+                }
+                buf.flushSectionStates(totalSections);
+
+                for (int fIdx = 0; fIdx < 3; fIdx++) {
+                    float yaw = (float) ((rng.nextDouble() - 0.5D) * Math.PI * 2.0D);
+                    float pitch = (float) ((rng.nextDouble() - 0.5D) * Math.PI * 0.85D);
+                    float fov = (float) Math.toRadians(50.0D + rng.nextDouble() * 50.0D);
+                    Matrix4f modelView = new Matrix4f().rotationXYZ(pitch, yaw, 0.0F);
+                    Matrix4f proj = new Matrix4f().perspective(fov, 16.0F / 9.0F, 0.05F, 512.0F);
+                    Frustum frustum = new Frustum(modelView, proj);
+                    frustum.prepare(camX, camY, camZ);
+                    Matrix4f combined = new Matrix4f(proj).mul(modelView);
+                    Vector4f viewVec = combined.transformTranspose(new Vector4f(0.0F, 0.0F, 1.0F, 0.0F));
+
+                    for (boolean smartCull : new boolean[] { true, false }) {
+                        RefTraversalResult expected = runVanillaReference(
+                            storage,
+                            minBlockY,
+                            maxBlockY,
+                            camPos,
+                            camBlockPos,
+                            smartCull,
+                            loadedChunks,
+                            emptySections,
+                            frustum
+                        );
+
+                        try {
+                            for (int simdMode : new int[] {
+                                SpatialV2Layouts.ANVIL_SIMD_OVERRIDE_AUTO,
+                                SpatialV2Layouts.ANVIL_SIMD_OVERRIDE_FORCE_BASELINE
+                            }) {
+                                assertEquals(AnvilLayouts.ANVIL_OK, simdCtl.setSimdOverrideRaw(simdMode));
+                                buf.writeConfig(
+                                    camX,
+                                    camY,
+                                    camZ,
+                                    frustum.getCamX(),
+                                    frustum.getCamY(),
+                                    frustum.getCamZ(),
+                                    camBlockPos.getX(),
+                                    camBlockPos.getY(),
+                                    camBlockPos.getZ(),
+                                    centerPos.x(),
+                                    centerPos.z(),
+                                    minSecY,
+                                    maxSecY,
+                                    viewDistance,
+                                    minBlockY,
+                                    maxBlockY,
+                                    smartCull,
+                                    CullingLayouts.ANVIL_OCCLUSION_FAULT_NONE,
+                                    viewVec,
+                                    combined
+                                );
+
+                                int rc = bindings.traverseSectionGraphRaw(
+                                    buf.configSegment(),
+                                    buf.sectionStatesSegment(),
+                                    totalSections,
+                                    buf.scratchSegment(),
+                                    buf.scratchByteCapacity(),
+                                    buf.outVisibleSegment(),
+                                    buf.outNearbySegment(),
+                                    buf.outWaitingSegment(),
+                                    buf.outEmptyUncompiledSegment(),
+                                    buf.sectionCapacity(),
+                                    buf.countsSegment(),
+                                    buf.statsSegment()
+                                );
+                                assertEquals(AnvilLayouts.ANVIL_OK, rc);
+                                buf.pullOutputs();
+
+                                assertEquals(
+                                    expected.visibleIndices(),
+                                    sliceToList(buf.heapVisible(), buf.visibleCount()),
+                                    "Visible section order mismatch scenario=" + sIdx + " frustum=" + fIdx + " smart=" + smartCull + " simd=" + simdMode
+                                );
+                                assertEquals(
+                                    expected.nearbyIndices(),
+                                    sliceToList(buf.heapNearby(), buf.nearbyCount()),
+                                    "Nearby section order mismatch scenario=" + sIdx + " frustum=" + fIdx + " smart=" + smartCull + " simd=" + simdMode
+                                );
+                                assertEquals(
+                                    expected.waitingIndices(),
+                                    sliceToSet(buf.heapWaiting(), buf.waitingChunkCount())
+                                );
+                                assertEquals(
+                                    expected.emptyUncompiledIndices(),
+                                    sliceToSet(buf.heapEmptyUncompiled(), buf.emptyUncompiledCount())
+                                );
+
+                                SectionGraphStatsSnapshot stats = CullingNative.readSectionGraphStats(buf.statsSegment());
+                                assertEquals(1L, stats.traversalsExecuted());
+                                assertEquals(expected.visibleIndices().size(), stats.visibleSectionsEmitted());
+                                assertEquals(expected.nearbyIndices().size(), stats.nearbySectionsEmitted());
+                                assertTrue(stats.bfsNodesPopped() > 0L);
+                            }
+                        } finally {
+                            simdCtl.setSimdOverrideRaw(SpatialV2Layouts.ANVIL_SIMD_OVERRIDE_AUTO);
+                        }
+                    }
+
+                    RefTraversalResult expectedNoSmart = runVanillaReference(
+                        storage,
+                        minBlockY,
+                        maxBlockY,
+                        camPos,
+                        camBlockPos,
+                        false,
+                        loadedChunks,
+                        emptySections,
+                        frustum
+                    );
+                    buf.writeConfig(
+                        camX,
+                        camY,
+                        camZ,
+                        frustum.getCamX(),
+                        frustum.getCamY(),
+                        frustum.getCamZ(),
+                        camBlockPos.getX(),
+                        camBlockPos.getY(),
+                        camBlockPos.getZ(),
+                        centerPos.x(),
+                        centerPos.z(),
+                        minSecY,
+                        maxSecY,
+                        viewDistance,
+                        minBlockY,
+                        maxBlockY,
+                        true,
+                        CullingLayouts.ANVIL_OCCLUSION_FAULT_DISABLE_SMART_CULL,
+                        viewVec,
+                        combined
+                    );
+                    assertEquals(AnvilLayouts.ANVIL_OK, bindings.traverseSectionGraphRaw(
+                        buf.configSegment(),
+                        buf.sectionStatesSegment(),
+                        totalSections,
+                        buf.scratchSegment(),
+                        buf.scratchByteCapacity(),
+                        buf.outVisibleSegment(),
+                        buf.outNearbySegment(),
+                        buf.outWaitingSegment(),
+                        buf.outEmptyUncompiledSegment(),
+                        buf.sectionCapacity(),
+                        buf.countsSegment(),
+                        buf.statsSegment()
+                    ));
+                    buf.pullOutputs();
+                    assertEquals(expectedNoSmart.visibleIndices(), sliceToList(buf.heapVisible(), buf.visibleCount()));
+
+                    buf.writeConfig(
+                        camX,
+                        camY,
+                        camZ,
+                        frustum.getCamX(),
+                        frustum.getCamY(),
+                        frustum.getCamZ(),
+                        camBlockPos.getX(),
+                        camBlockPos.getY(),
+                        camBlockPos.getZ(),
+                        centerPos.x(),
+                        centerPos.z(),
+                        minSecY,
+                        maxSecY,
+                        viewDistance,
+                        minBlockY,
+                        maxBlockY,
+                        true,
+                        CullingLayouts.ANVIL_OCCLUSION_FAULT_CULL_ALL_SECTIONS,
+                        viewVec,
+                        combined
+                    );
+                    assertEquals(AnvilLayouts.ANVIL_OK, bindings.traverseSectionGraphRaw(
+                        buf.configSegment(),
+                        buf.sectionStatesSegment(),
+                        totalSections,
+                        buf.scratchSegment(),
+                        buf.scratchByteCapacity(),
+                        buf.outVisibleSegment(),
+                        buf.outNearbySegment(),
+                        buf.outWaitingSegment(),
+                        buf.outEmptyUncompiledSegment(),
+                        buf.sectionCapacity(),
+                        buf.countsSegment(),
+                        buf.statsSegment()
+                    ));
+                    buf.pullOutputs();
+                    assertEquals(0, buf.visibleCount());
+                    assertEquals(0, buf.nearbyCount());
+                }
+            }
+        }
+    }
+
+    private static boolean snEquals(long a, long b) {
+        return a == b;
+    }
+
+    private static BakedQuad makeQuad(float u0, float v0, float u1, float v1, boolean withMaterial) {
+        Vector3f p0 = new Vector3f(0.0F, 0.0F, 0.0F);
+        Vector3f p1 = new Vector3f(1.0F, 0.0F, 0.0F);
+        Vector3f p2 = new Vector3f(1.0F, 1.0F, 0.0F);
+        Vector3f p3 = new Vector3f(0.0F, 1.0F, 0.0F);
+        BakedQuad.MaterialInfo mat = withMaterial
+            ? new BakedQuad.MaterialInfo(
+                null,
+                ChunkSectionLayer.CUTOUT,
+                RenderTypes.lines(),
+                RenderTypes.lines(),
+                RenderTypes.lines(),
+                -1,
+                null,
+                0
+            )
+            : null;
+        return new BakedQuad(
+            p0,
+            p1,
+            p2,
+            p3,
+            UVPair.pack(u0, v0),
+            UVPair.pack(u1, v0),
+            UVPair.pack(u1, v1),
+            UVPair.pack(u0, v1),
+            Direction.UP,
+            mat
+        );
+    }
+
+    @Test
+    void animatedSpriteBakedQuadTrailerScanSkipOffscreenRevealFlushAndRenderThreadTouchOptOut() {
+        float[] u0 = new float[] { 0.125F, 0.375F, 0.625F };
+        float[] u1 = new float[] { 0.1875F, 0.4375F, 0.6875F };
+        float[] v0 = new float[] { 0.25F, 0.50F, 0.75F };
+        float[] v1 = new float[] { 0.3125F, 0.5625F, 0.8125F };
+
+        AnvilAnimatedSpriteTracker.AtlasUvTable table = AnvilAnimatedSpriteTracker.AtlasUvTable.build(u0, u1, v0, v1);
+        assertEquals(3, table.spriteCount());
+        assertEquals(1, table.wordCount());
+        assertEquals(0, table.findSpriteAt(0.15F, 0.28F));
+        assertEquals(1, table.findSpriteAt(0.40F, 0.53F));
+        assertEquals(2, table.findSpriteAt(0.65F, 0.78F));
+        assertEquals(-1, table.findSpriteAt(0.05F, 0.05F));
+
+        try (ByteBufferBuilder solidRaw = new ByteBufferBuilder(4096);
+             ByteBufferBuilder cutoutRaw = new ByteBufferBuilder(4096);
+             ByteBufferBuilder transRaw = new ByteBufferBuilder(4096)) {
+            SectionBufferBuilder solidBuilder = new SectionBufferBuilder(solidRaw, PrimitiveTopology.QUADS, ChunkSectionLayer.SOLID);
+            QuadInstance qi = new QuadInstance();
+            qi.setColor(-1);
+            qi.setLightCoords(0x00F000F0);
+            solidBuilder.addQuad(1.0F, 2.0F, 3.0F, makeQuad(0.01F, 0.01F, 0.05F, 0.05F, true), qi);
+            MeshData solidOnlyStatic = solidBuilder.build();
+            assertNotNull(solidOnlyStatic);
+            try {
+                assertNull(table.scanMeshBakedQuadTrailers(Map.of(ChunkSectionLayer.SOLID, solidOnlyStatic)));
+            } finally {
+                solidOnlyStatic.close();
+            }
+
+            SectionBufferBuilder cutoutBuilder = new SectionBufferBuilder(cutoutRaw, PrimitiveTopology.QUADS, ChunkSectionLayer.CUTOUT);
+            cutoutBuilder.addQuad(2.0F, 3.0F, 4.0F, makeQuad(0.38F, 0.51F, 0.43F, 0.55F, true), qi);
+            cutoutBuilder.addQuad(3.0F, 3.0F, 4.0F, makeQuad(0.38F, 0.51F, 0.43F, 0.55F, true), qi);
+            MeshData cutoutFire = cutoutBuilder.build();
+            assertNotNull(cutoutFire);
+
+            SectionBufferBuilder transBuilder = new SectionBufferBuilder(transRaw, PrimitiveTopology.QUADS, ChunkSectionLayer.TRANSLUCENT);
+            transBuilder.addFluidQuad(4.0F, 1.0F, 2.0F, makeQuad(0.13F, 0.26F, 0.18F, 0.30F, false), -1, 255, 0x00F000F0);
+            MeshData transWater = transBuilder.build();
+            assertNotNull(transWater);
+
+            try {
+                Map<ChunkSectionLayer, MeshData> layers = new EnumMap<>(ChunkSectionLayer.class);
+                layers.put(ChunkSectionLayer.CUTOUT, cutoutFire);
+                layers.put(ChunkSectionLayer.TRANSLUCENT, transWater);
+                long[] words = table.scanMeshBakedQuadTrailers(layers);
+                assertNotNull(words);
+                assertEquals((1L << 0) | (1L << 1), words[0]);
+            } finally {
+                cutoutFire.close();
+                transWater.close();
+            }
+        }
+
+        AnvilAnimatedSpriteTracker.CycleState cycle = new AnvilAnimatedSpriteTracker.CycleState(3);
+        int[] vanillaFrame = new int[] { 0, 0, 0 };
+        int[] vanillaSub = new int[] { 0, 0, 0 };
+        int[] uploadedFrame = new int[] { 0, 0, 0 };
+        int[] uploadedSub = new int[] { 0, 0, 0 };
+        int[] frameTime = new int[] { 2, 3, 4 };
+        int[] frameCount = new int[] { 4, 3, 5 };
+        boolean[] interpolate = new boolean[] { false, false, true };
+
+        boolean[] needsDraw = new boolean[3];
+        boolean[] drawOut = new boolean[3];
+        long[] onlySprite0Visible = new long[] { 1L << 0 };
+        int skippedDraws = 0;
+
+        for (int tick = 0; tick < 20; tick++) {
+            for (int id = 0; id < 3; id++) {
+                vanillaSub[id]++;
+                boolean dirty = false;
+                if (vanillaSub[id] >= frameTime[id]) {
+                    vanillaFrame[id] = (vanillaFrame[id] + 1) % frameCount[id];
+                    vanillaSub[id] = 0;
+                    dirty = true;
+                }
+                needsDraw[id] = interpolate[id] || dirty;
+            }
+            boolean anyDraw = cycle.stepTick(needsDraw, onlySprite0Visible, drawOut);
+            if (needsDraw[0]) {
+                assertTrue(anyDraw);
+                assertTrue(drawOut[0]);
+            }
+            assertFalse(drawOut[1]);
+            assertFalse(drawOut[2]);
+            for (int id = 0; id < 3; id++) {
+                if (drawOut[id]) {
+                    uploadedFrame[id] = vanillaFrame[id];
+                    uploadedSub[id] = vanillaSub[id];
+                } else if (needsDraw[id]) {
+                    skippedDraws++;
+                }
+            }
+        }
+
+        assertTrue(skippedDraws >= 20);
+        assertEquals(vanillaFrame[0], uploadedFrame[0]);
+        assertEquals(vanillaSub[0], uploadedSub[0]);
+        assertTrue(cycle.hasAnyStale());
+
+        long[] allVisible = new long[] { (1L << 0) | (1L << 1) | (1L << 2) };
+        boolean[] flushOut = new boolean[3];
+        assertTrue(cycle.collectNewlyVisibleStale(allVisible, flushOut));
+        assertFalse(flushOut[0]);
+        assertTrue(flushOut[1]);
+        assertTrue(flushOut[2]);
+        for (int id = 0; id < 3; id++) {
+            if (flushOut[id]) {
+                uploadedFrame[id] = vanillaFrame[id];
+                uploadedSub[id] = vanillaSub[id];
+            }
+        }
+        assertEquals(vanillaFrame[1], uploadedFrame[1]);
+        assertEquals(vanillaFrame[2], uploadedFrame[2]);
+        assertEquals(vanillaSub[2], uploadedSub[2]);
+        assertFalse(cycle.hasAnyStale());
+
+        cycle.markRenderThreadTouch(1);
+        assertTrue(cycle.isRenderThreadTouched(1));
+        assertTrue(cycle.stepTick(new boolean[] { false, true, false }, new long[] { 0L }, drawOut));
+        assertTrue(drawOut[1]);
+        assertTrue(cycle.stepTick(new boolean[] { false, true, false }, new long[] { 0L }, drawOut));
+        assertTrue(drawOut[1]);
+        assertFalse(cycle.stepTick(new boolean[] { false, true, false }, new long[] { 0L }, drawOut));
+        assertFalse(drawOut[1]);
+    }
+}

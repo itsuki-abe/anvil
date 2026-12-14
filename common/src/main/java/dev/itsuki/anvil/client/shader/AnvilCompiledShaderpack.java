@@ -14,8 +14,18 @@ public record AnvilCompiledShaderpack(
         String path,
         int stageKind,
         String glslSource,
-        AnvilShaderDirectivesSnapshot directives
-    ) {}
+        AnvilShaderDirectivesSnapshot directives,
+        AnvilShaderProgramLayoutV4Snapshot layoutV4
+    ) {
+        public PreprocessedStage(
+            String path,
+            int stageKind,
+            String glslSource,
+            AnvilShaderDirectivesSnapshot directives
+        ) {
+            this(path, stageKind, glslSource, directives, null);
+        }
+    }
 
     public record SpvStageArtifact(
         String path,
@@ -24,4 +34,14 @@ public record AnvilCompiledShaderpack(
         int magicLittleEndian,
         AnvilShaderDirectivesSnapshot directives
     ) {}
+
+    public int combinedUnsupportedFeatureFlags() {
+        int mask = 0;
+        for (PreprocessedStage stage : stages.values()) {
+            if (stage.layoutV4() != null) {
+                mask |= stage.layoutV4().unsupportedFeatureFlags();
+            }
+        }
+        return mask;
+    }
 }

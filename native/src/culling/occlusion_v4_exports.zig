@@ -1,5 +1,6 @@
 const std = @import("std");
 const abi = @import("abi");
+pub const section_graph = @import("section_graph.zig");
 
 pub const OcclusionFaultMode = enum(u32) {
     none = 0,
@@ -95,38 +96,42 @@ pub export fn anvil_traverse_section_graph(
     out_counts_4: ?[*]u32,
     out_stats: ?*SectionGraphStats,
 ) callconv(.c) i32 {
-    if (cfg == null or out_counts_4 == null) {
-        return @intFromEnum(abi.ErrorCode.invalid_arg);
-    }
-    if (total_sections > 0 and section_states == null) {
-        return @intFromEnum(abi.ErrorCode.invalid_arg);
-    }
-    if (scratch_cap_bytes > 0 and scratch_buf == null) {
-        return @intFromEnum(abi.ErrorCode.invalid_arg);
-    }
-    if (out_cap > 0 and (out_visible_indices == null or
-        out_nearby_indices == null or
-        out_waiting_chunk_indices == null or
-        out_empty_uncompiled_indices == null))
-    {
-        return @intFromEnum(abi.ErrorCode.invalid_arg);
-    }
+    return section_graph.traverseSectionGraph(
+        cfg,
+        section_states,
+        total_sections,
+        scratch_buf,
+        scratch_cap_bytes,
+        out_visible_indices,
+        out_nearby_indices,
+        out_waiting_chunk_indices,
+        out_empty_uncompiled_indices,
+        out_cap,
+        out_counts_4,
+        out_stats,
+    );
+}
 
-    out_counts_4.?[0] = 0;
-    out_counts_4.?[1] = 0;
-    out_counts_4.?[2] = 0;
-    out_counts_4.?[3] = 0;
-    if (out_stats) |st| {
-        st.* = std.mem.zeroes(SectionGraphStats);
-    }
-    return @intFromEnum(abi.ErrorCode.fallback_required);
+fn testF32Bits(v: f32) u32 {
+    return @bitCast(v);
+}
+
+fn testWidePlusZPlanes() [24]u32 {
+    return .{
+        testF32Bits(1.0),  testF32Bits(0.0),  testF32Bits(0.0),  testF32Bits(256.0),
+        testF32Bits(-1.0), testF32Bits(0.0),  testF32Bits(0.0),  testF32Bits(256.0),
+        testF32Bits(0.0),  testF32Bits(1.0),  testF32Bits(0.0),  testF32Bits(256.0),
+        testF32Bits(0.0),  testF32Bits(-1.0), testF32Bits(0.0),  testF32Bits(256.0),
+        testF32Bits(0.0),  testF32Bits(0.0),  testF32Bits(1.0),  testF32Bits(0.0),
+        testF32Bits(0.0),  testF32Bits(0.0),  testF32Bits(-1.0), testF32Bits(256.0),
+    };
 }
 
 test {
     std.testing.refAllDecls(@This());
 }
 
-test "occlusion_v4 stub computes saturating scratch bytes and validates pointers" {
+test "occlusion_v4 scratch bytes, pointer validation, and degenerate fallback" {
     try std.testing.expectEqual(@as(u32, 8192), anvil_section_graph_scratch_bytes(0));
     try std.testing.expectEqual(@as(u32, 64 * 128 + 8192), anvil_section_graph_scratch_bytes(64));
     try std.testing.expectEqual(std.math.maxInt(u32), anvil_section_graph_scratch_bytes(std.math.maxInt(u32)));
@@ -149,4 +154,86 @@ test "occlusion_v4 stub computes saturating scratch bytes and validates pointers
         anvil_traverse_section_graph(&cfg, &states, 1, &scratch, 8320, &vis, &near, &wait, &emp, 1, &counts, null),
     );
     try std.testing.expectEqual(@as(u32, 0), counts[0]);
+}
+
+test "section_graph bfs and octree frustum traversal occludes behind opaque wall and handles faults" {
+    const r: i32 = 2;
+    const min_sy: i32 = 0;
+    const max_sy: i32 = 2;
+    const size_xz: usize = 5;
+    const size_y: usize = 3;
+    const total: usize = size_xz * size_xz * size_y;
+
+    var states: [total]u64 = [_]u64{ANVIL_SEC_VIS_MASK_ALL | ANVIL_SEC_FLAG_CHUNK_LOADED | ANVIL_SEC_FLAG_VALID} ** total;
+    for (0..size_xz) |gx| {
+        for (0..size_y) |gy| {
+            const wall_idx = (@as(usize, 1) * size_y + gy) * size_xz + gx;
+            states[wall_idx] = ANVIL_SEC_FLAG_CHUNK_LOADED | ANVIL_SEC_FLAG_VALID;
+        }
+    }
+
+    var cfg: SectionGraphConfig = .{
+        .cam_x = 8.5,
+        .cam_y = 24.5,
+        .cam_z = 8.5,
+        .frustum_cam_x = 8.5,
+        .frustum_cam_y = 24.5,
+        .frustum_cam_z = 8.5,
+        .cam_block_x = 8,
+        .cam_block_y = 24,
+        .cam_block_z = 8,
+        .center_sec_x = 0,
+        .center_sec_z = 0,
+        .min_sec_y = min_sy,
+        .max_sec_y = max_sy,
+        .view_distance = r,
+        .min_block_y = 0,
+        .max_block_y = 48,
+        .smart_cull = 1,
+        .fault_mode = @intFromEnum(OcclusionFaultMode.none),
+        .view_vec_f32_bits = .{ testF32Bits(0.0), testF32Bits(0.0), testF32Bits(1.0), testF32Bits(0.0) },
+        .planes_f32_bits = testWidePlusZPlanes(),
+    };
+
+    var scratch: [32768]u8 align(64) = [_]u8{0} ** 32768;
+    var vis: [total]u32 = undefined;
+    var near: [total]u32 = undefined;
+    var wait: [total]u32 = undefined;
+    var emp: [total]u32 = undefined;
+    var counts: [4]u32 = .{ 0, 0, 0, 0 };
+    var stats: SectionGraphStats = undefined;
+
+    const rc = anvil_traverse_section_graph(
+        &cfg,
+        &states,
+        @intCast(total),
+        &scratch,
+        scratch.len,
+        &vis,
+        &near,
+        &wait,
+        &emp,
+        @intCast(total),
+        &counts,
+        &stats,
+    );
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), rc);
+    try std.testing.expect(counts[0] > 0);
+    const hidden_behind_wall = (@as(u32, 2) * @as(u32, size_y) + 1) * @as(u32, size_xz) + 0;
+    for (vis[0..counts[0]]) |idx| {
+        try std.testing.expect(idx != hidden_behind_wall);
+    }
+
+    cfg.fault_mode = @intFromEnum(OcclusionFaultMode.disable_smart_cull);
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        anvil_traverse_section_graph(&cfg, &states, @intCast(total), &scratch, scratch.len, &vis, &near, &wait, &emp, @intCast(total), &counts, &stats),
+    );
+    var found_behind_wall = false;
+    for (vis[0..counts[0]]) |idx| {
+        if (idx == hidden_behind_wall) {
+            found_behind_wall = true;
+        }
+    }
+    try std.testing.expect(found_behind_wall);
 }
