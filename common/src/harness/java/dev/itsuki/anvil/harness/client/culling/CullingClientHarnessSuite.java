@@ -2,32 +2,39 @@ package dev.itsuki.anvil.harness.client.culling;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.vertex.PoseStack;
+import dev.itsuki.anvil.client.culling.AnimatedSpriteStatsSnapshot;
+import dev.itsuki.anvil.client.culling.AnvilAnimatedSpriteTracker;
 import dev.itsuki.anvil.client.culling.AnvilFastQuitManager;
 import dev.itsuki.anvil.client.culling.AnvilLevelExtractorCullAccess;
-import java.util.concurrent.atomic.AtomicBoolean;
-import net.minecraft.util.DirectoryLock;
+import dev.itsuki.anvil.client.culling.AnvilSectionOcclusionGraphAccess;
 import dev.itsuki.anvil.client.culling.CullingLayouts;
 import dev.itsuki.anvil.client.culling.CullingNative;
 import dev.itsuki.anvil.client.culling.CullingStatsSnapshot;
+import dev.itsuki.anvil.client.culling.SectionGraphStatsSnapshot;
 import dev.itsuki.anvil.harness.client.ClientSliceSuite;
 import dev.itsuki.anvil.harness.client.DeterministicClientScene;
 import dev.itsuki.anvil.harness.client.ScreenshotParityValidator;
 import dev.itsuki.anvil.harness.client.ScreenshotParityValidator.ParityMetrics;
 import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.module.ModuleRegistry;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.SubmitNodeStorage;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher;
 import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
+import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
@@ -35,7 +42,10 @@ import net.minecraft.client.renderer.feature.phase.FeatureRenderPhase;
 import net.minecraft.client.renderer.feature.phase.SimpleFeatureRenderPhase;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
+import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.core.BlockPos;
+import net.minecraft.data.AtlasIds;
+import net.minecraft.util.DirectoryLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -43,9 +53,14 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
     private static final Logger LOGGER = LoggerFactory.getLogger("CullingClientHarnessSuite");
     private static final int WARMUP_PAIRS = 3;
     private static final int MEASURED_PAIRS = 7;
-    private static final int FRAME_PASSES_PER_SAMPLE = 200;
+    private static final int FRAME_PASSES_PER_SAMPLE = 64;
     private static final double WALL_FRONT_Z = 21.0D;
     private static final FeatureRenderPhase.Output NOOP_PHASE_OUTPUT = (node, translucent) -> {};
+
+    private record SectionOrderDigest(
+        LongArrayList visibleNodes,
+        LongArrayList nearbyNodes
+    ) {}
 
     private record ExtractionDigest(
         int totalEntities,
@@ -59,9 +74,11 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
 
     private record TimedPassResult(
         double elapsedMs,
-        long foregroundChecksum,
+        long combinedChecksum,
         long submittedObjects,
-        CullingStatsSnapshot statsDelta
+        CullingStatsSnapshot cullStatsDelta,
+        SectionGraphStatsSnapshot graphStatsDelta,
+        AnimatedSpriteStatsSnapshot spriteStatsDelta
     ) {}
 
     private static void verifyLiveDirectoryLockMixin() throws IOException {
@@ -109,23 +126,33 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
         ModuleRegistry registry = ModuleRegistry.global();
         NativeImage fallbackImg = null;
         NativeImage nativeImg = null;
-        NativeImage faultImg = null;
+        NativeImage sectionFaultImg = null;
+        NativeImage sectionRestoredImg = null;
+        NativeImage entityFaultImg = null;
         NativeImage restoredImg = null;
 
         try {
             CullingNative.setFaultMode(CullingLayouts.ANVIL_CULL_FAULT_NONE);
+            CullingNative.setOcclusionFaultMode(CullingLayouts.ANVIL_OCCLUSION_FAULT_NONE);
             registry.setForceFallbackOverride(false);
             registry.setModuleDispatchFallbackOverride(AnvilModuleId.CLIENT_CULLING, true);
             ensureSectionsCompiledAndReady(context);
 
             context.waitTicks(2);
             fallbackImg = context.captureScreenshot("culling-fallback-java");
+            SectionOrderDigest fallbackSectionOrder = context.computeOnClient(CullingClientHarnessSuite::snapshotLiveSectionOrder);
 
             registry.setModuleDispatchFallbackOverride(AnvilModuleId.CLIENT_CULLING, false);
             CullingNative.resetAccumulatedStats();
+            CullingNative.resetAccumulatedSectionGraphStats();
+            AnvilAnimatedSpriteTracker.resetAccumulatedStats();
+
             context.waitTicks(2);
             nativeImg = context.captureScreenshot("culling-active-native");
-            CullingStatsSnapshot liveFrameStats = CullingNative.snapshotAccumulatedStats();
+            CullingStatsSnapshot liveCullStats = CullingNative.snapshotAccumulatedStats();
+            SectionGraphStatsSnapshot liveGraphStats = CullingNative.snapshotAccumulatedSectionGraphStats();
+            AnimatedSpriteStatsSnapshot liveSpriteStats = AnvilAnimatedSpriteTracker.snapshotAccumulatedStats();
+            SectionOrderDigest nativeSectionOrder = context.computeOnClient(CullingClientHarnessSuite::snapshotLiveSectionOrder);
 
             ParityMetrics activeParity = ScreenshotParityValidator.assertExactParity(
                 fallbackImg,
@@ -134,23 +161,67 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
             );
             context.assertScreenshotEquals(fallbackImg);
 
-            if (liveFrameStats.occlusionCulled() < 64L) {
+            if (!fallbackSectionOrder.visibleNodes().equals(nativeSectionOrder.visibleNodes())
+                || !fallbackSectionOrder.nearbyNodes().equals(nativeSectionOrder.nearbyNodes())) {
                 throw new AssertionError(
-                    "Expected live frame occlusionCulled >= 64 behind solid stone wall, got " + liveFrameStats
+                    "SectionOcclusionGraph + Octree front-to-back order mismatch between FALLBACK_JAVA ("
+                        + fallbackSectionOrder.visibleNodes().size() + " vis, " + fallbackSectionOrder.nearbyNodes().size()
+                        + " near) and ACTIVE_NATIVE ("
+                        + nativeSectionOrder.visibleNodes().size() + " vis, " + nativeSectionOrder.nearbyNodes().size() + " near)"
                 );
             }
-            if (liveFrameStats.ddaRaysCast() <= 0L || liveFrameStats.candidatesTested() <= 0L) {
+            if (liveGraphStats.traversalsExecuted() <= 0L
+                || liveGraphStats.bfsNodesPopped() <= 0L
+                || liveGraphStats.visibleSectionsEmitted() <= 0L) {
+                throw new AssertionError("Expected positive live SectionGraphStats, got " + liveGraphStats);
+            }
+            if (liveCullStats.occlusionCulled() < 64L) {
                 throw new AssertionError(
-                    "Expected positive live DDA rays and candidates tested, got " + liveFrameStats
+                    "Expected live frame occlusionCulled >= 64 behind solid stone wall, got " + liveCullStats
+                );
+            }
+            if (liveCullStats.ddaRaysCast() <= 0L || liveCullStats.candidatesTested() <= 0L) {
+                throw new AssertionError(
+                    "Expected positive live DDA rays and candidates tested, got " + liveCullStats
+                );
+            }
+            if (liveSpriteStats.spritesCulled() <= 0L || liveSpriteStats.spritesUploaded() <= 0L) {
+                throw new AssertionError(
+                    "Expected off-screen animated block sprites culled (spritesCulled > 0) while visible water uploads (spritesUploaded > 0), got "
+                        + liveSpriteStats
                 );
             }
 
+            CullingNative.setOcclusionFaultMode(CullingLayouts.ANVIL_OCCLUSION_FAULT_CULL_ALL_SECTIONS);
+            context.waitTicks(2);
+            int culledVisibleSections = context.computeOnClient(mc -> mc.levelRenderer.visibleSections().size());
+            if (culledVisibleSections != 0) {
+                throw new AssertionError(
+                    "Expected ANVIL_OCCLUSION_FAULT_CULL_ALL_SECTIONS to emit 0 visible sections, got " + culledVisibleSections
+                );
+            }
+            sectionFaultImg = context.captureScreenshot("culling-fault-cull-all-sections");
+            ParityMetrics sectionFaultMetrics = ScreenshotParityValidator.assertVisualDifference(
+                fallbackImg,
+                sectionFaultImg,
+                "culling-cull-all-sections-" + context.requestedBackend()
+            );
+
+            CullingNative.setOcclusionFaultMode(CullingLayouts.ANVIL_OCCLUSION_FAULT_NONE);
+            context.waitTicks(2);
+            sectionRestoredImg = context.captureScreenshot("culling-restored-sections");
+            ScreenshotParityValidator.assertExactParity(
+                fallbackImg,
+                sectionRestoredImg,
+                "culling-restored-sections-" + context.requestedBackend()
+            );
+
             CullingNative.setFaultMode(CullingLayouts.ANVIL_CULL_FAULT_FORCE_OCCLUDED);
             context.waitTicks(2);
-            faultImg = context.captureScreenshot("culling-fault-force-occluded");
-            ParityMetrics faultVisualMetrics = ScreenshotParityValidator.assertVisualDifference(
+            entityFaultImg = context.captureScreenshot("culling-fault-force-occluded");
+            ParityMetrics entityFaultMetrics = ScreenshotParityValidator.assertVisualDifference(
                 fallbackImg,
-                faultImg,
+                entityFaultImg,
                 "culling-force-occluded-" + context.requestedBackend()
             );
 
@@ -216,9 +287,11 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
 
             double[] fallbackSamples = new double[MEASURED_PAIRS];
             double[] nativeSamples = new double[MEASURED_PAIRS];
-            double[] fallbackExtractOnlySamples = new double[MEASURED_PAIRS];
-            double[] nativeExtractOnlySamples = new double[MEASURED_PAIRS];
-            CullingStatsSnapshot measuredNativeStats = CullingStatsSnapshot.ZERO;
+            double[] fallbackCullOnlySamples = new double[MEASURED_PAIRS];
+            double[] nativeCullOnlySamples = new double[MEASURED_PAIRS];
+            CullingStatsSnapshot measuredCullStats = CullingStatsSnapshot.ZERO;
+            SectionGraphStatsSnapshot measuredGraphStats = SectionGraphStatsSnapshot.ZERO;
+            AnimatedSpriteStatsSnapshot measuredSpriteStats = AnimatedSpriteStatsSnapshot.ZERO;
             long measuredFallbackSubmitted = 0L;
             long measuredNativeSubmitted = 0L;
             boolean checksumMatched = true;
@@ -228,21 +301,21 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
                 boolean reverse = (pair & 1) == 1;
                 TimedPassResult fbRes;
                 TimedPassResult natRes;
-                TimedPassResult fbExtOnly;
-                TimedPassResult natExtOnly;
+                TimedPassResult fbCullOnly;
+                TimedPassResult natCullOnly;
                 if (!reverse) {
-                    fbRes = runTimedRenderPipelineSample(context, registry, true, true);
-                    natRes = runTimedRenderPipelineSample(context, registry, false, true);
-                    fbExtOnly = runTimedRenderPipelineSample(context, registry, true, false);
-                    natExtOnly = runTimedRenderPipelineSample(context, registry, false, false);
+                    fbRes = runTimedCombinedPipelineSample(context, registry, true, true);
+                    natRes = runTimedCombinedPipelineSample(context, registry, false, true);
+                    fbCullOnly = runTimedCombinedPipelineSample(context, registry, true, false);
+                    natCullOnly = runTimedCombinedPipelineSample(context, registry, false, false);
                 } else {
-                    natRes = runTimedRenderPipelineSample(context, registry, false, true);
-                    fbRes = runTimedRenderPipelineSample(context, registry, true, true);
-                    natExtOnly = runTimedRenderPipelineSample(context, registry, false, false);
-                    fbExtOnly = runTimedRenderPipelineSample(context, registry, true, false);
+                    natRes = runTimedCombinedPipelineSample(context, registry, false, true);
+                    fbRes = runTimedCombinedPipelineSample(context, registry, true, true);
+                    natCullOnly = runTimedCombinedPipelineSample(context, registry, false, false);
+                    fbCullOnly = runTimedCombinedPipelineSample(context, registry, true, false);
                 }
-                if (fbRes.foregroundChecksum() != natRes.foregroundChecksum()
-                    || fbExtOnly.foregroundChecksum() != natExtOnly.foregroundChecksum()) {
+                if (fbRes.combinedChecksum() != natRes.combinedChecksum()
+                    || fbCullOnly.combinedChecksum() != natCullOnly.combinedChecksum()) {
                     checksumMatched = false;
                     errorCount++;
                 }
@@ -250,9 +323,11 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
                     int idx = pair - WARMUP_PAIRS;
                     fallbackSamples[idx] = fbRes.elapsedMs();
                     nativeSamples[idx] = natRes.elapsedMs();
-                    fallbackExtractOnlySamples[idx] = fbExtOnly.elapsedMs();
-                    nativeExtractOnlySamples[idx] = natExtOnly.elapsedMs();
-                    measuredNativeStats = measuredNativeStats.plus(natRes.statsDelta());
+                    fallbackCullOnlySamples[idx] = fbCullOnly.elapsedMs();
+                    nativeCullOnlySamples[idx] = natCullOnly.elapsedMs();
+                    measuredCullStats = measuredCullStats.plus(natRes.cullStatsDelta());
+                    measuredGraphStats = measuredGraphStats.plus(natRes.graphStatsDelta());
+                    measuredSpriteStats = measuredSpriteStats.plus(natRes.spriteStatsDelta());
                     measuredFallbackSubmitted += fbRes.submittedObjects();
                     measuredNativeSubmitted += natRes.submittedObjects();
                 }
@@ -261,16 +336,22 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
             if (!checksumMatched || errorCount != 0) {
                 throw new AssertionError("Benchmark checksum mismatch across alternating pairs (errors=" + errorCount + ")");
             }
-            long expectedTotalOccluded = (long) (expectedOccEntities + expectedOccBlockEntities)
-                * FRAME_PASSES_PER_SAMPLE * MEASURED_PAIRS;
-            if (measuredNativeStats.occlusionCulled() < expectedTotalOccluded) {
-                throw new AssertionError("Measured native occlusion count below expected behind-wall work: " + measuredNativeStats);
+            long expectedTotalPasses = (long) FRAME_PASSES_PER_SAMPLE * MEASURED_PAIRS;
+            long expectedTotalOccluded = (long) (expectedOccEntities + expectedOccBlockEntities) * expectedTotalPasses;
+            if (measuredGraphStats.traversalsExecuted() < expectedTotalPasses) {
+                throw new AssertionError("Measured section graph traversals below expected passes: " + measuredGraphStats);
+            }
+            if (measuredCullStats.occlusionCulled() < expectedTotalOccluded) {
+                throw new AssertionError("Measured native occlusion count below expected behind-wall work: " + measuredCullStats);
             }
             if (measuredFallbackSubmitted - measuredNativeSubmitted < expectedTotalOccluded) {
                 throw new AssertionError(
                     "Expected submitted object reduction >= " + expectedTotalOccluded
                         + ", got fallback=" + measuredFallbackSubmitted + " native=" + measuredNativeSubmitted
                 );
+            }
+            if (measuredSpriteStats.spritesCulled() <= 0L || measuredSpriteStats.spritesUploaded() <= 0L) {
+                throw new AssertionError("Expected positive measured sprite cull & upload counters, got " + measuredSpriteStats);
             }
 
             double fbMedian = median(fallbackSamples);
@@ -281,9 +362,9 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
             double natMax = max(nativeSamples);
             double ratio = natMedian > 0.0D ? round4(fbMedian / natMedian) : 1.0D;
 
-            double fbExtMedian = median(fallbackExtractOnlySamples);
-            double natExtMedian = median(nativeExtractOnlySamples);
-            double extRatio = natExtMedian > 0.0D ? round4(fbExtMedian / natExtMedian) : 1.0D;
+            double fbCullMedian = median(fallbackCullOnlySamples);
+            double natCullMedian = median(nativeCullOnlySamples);
+            double cullRatio = natCullMedian > 0.0D ? round4(fbCullMedian / natCullMedian) : 1.0D;
 
             Path outPath = context.reportPath("culling");
             if (outPath.getParent() != null) {
@@ -303,11 +384,12 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
                 + "  \"screenshot_width\": " + activeParity.width() + ",\n"
                 + "  \"screenshot_height\": " + activeParity.height() + ",\n"
                 + "  \"screenshot_mse\": " + formatDouble(activeParity.mse()) + ",\n"
-                + "  \"negative_control_mse\": " + formatDouble(faultVisualMetrics.mse()) + ",\n"
-                + "  \"fault_controls_passed\": 2,\n"
+                + "  \"negative_control_mse\": " + formatDouble(entityFaultMetrics.mse()) + ",\n"
+                + "  \"section_fault_negative_control_mse\": " + formatDouble(sectionFaultMetrics.mse()) + ",\n"
+                + "  \"fault_controls_passed\": 3,\n"
                 + "  \"measured_pairs\": " + MEASURED_PAIRS + ",\n"
                 + "  \"passes_per_sample\": " + FRAME_PASSES_PER_SAMPLE + ",\n"
-                + "  \"limiter\": \"single-core render-thread foreground model submission and state extraction for the 16 unoccluded objects plus 9-ray voxel DDA verification across 80 occluded behind-wall objects\",\n"
+                + "  \"limiter\": \"single-core render-thread foreground entity and block-entity state extraction (EntityRenderDispatcher.extractEntity and BlockEntityRenderDispatcher.tryExtractRenderState), GPU block-atlas render-pass encoding for visible water, and FFM section-graph traversal across 2904 ViewArea sections\",\n"
                 + "  \"fallback_java_ms\": {\n"
                 + "    \"median\": " + formatDouble(round4(fbMedian)) + ",\n"
                 + "    \"min\": " + formatDouble(round4(fbMin)) + ",\n"
@@ -321,20 +403,32 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
                 + "    \"samples\": " + formatArray(nativeSamples) + "\n"
                 + "  },\n"
                 + "  \"speedup_ratio\": " + formatDouble(ratio) + ",\n"
-                + "  \"extract_only_ms\": {\n"
-                + "    \"fallback_java_median\": " + formatDouble(round4(fbExtMedian)) + ",\n"
-                + "    \"active_native_median\": " + formatDouble(round4(natExtMedian)) + ",\n"
-                + "    \"speedup_ratio\": " + formatDouble(extRatio) + "\n"
+                + "  \"cull_graph_only_ms\": {\n"
+                + "    \"fallback_java_median\": " + formatDouble(round4(fbCullMedian)) + ",\n"
+                + "    \"active_native_median\": " + formatDouble(round4(natCullMedian)) + ",\n"
+                + "    \"speedup_ratio\": " + formatDouble(cullRatio) + "\n"
                 + "  },\n"
                 + "  \"work_counters\": {\n"
                 + "    \"pixels_verified\": " + activeParity.totalPixels() + ",\n"
-                + "    \"live_frame_occlusion_culled\": " + liveFrameStats.occlusionCulled() + ",\n"
-                + "    \"batches_executed\": " + measuredNativeStats.batchesExecuted() + ",\n"
-                + "    \"candidates_tested\": " + measuredNativeStats.candidatesTested() + ",\n"
-                + "    \"frustum_passed\": " + measuredNativeStats.frustumPassed() + ",\n"
-                + "    \"occlusion_culled\": " + measuredNativeStats.occlusionCulled() + ",\n"
-                + "    \"dda_rays_cast\": " + measuredNativeStats.ddaRaysCast() + ",\n"
-                + "    \"simd_vectors_evaluated\": " + measuredNativeStats.simdVectorsEvaluated() + ",\n"
+                + "    \"live_section_traversals_executed\": " + liveGraphStats.traversalsExecuted() + ",\n"
+                + "    \"live_frame_occlusion_culled\": " + liveCullStats.occlusionCulled() + ",\n"
+                + "    \"live_sprites_culled\": " + liveSpriteStats.spritesCulled() + ",\n"
+                + "    \"live_sprites_uploaded\": " + liveSpriteStats.spritesUploaded() + ",\n"
+                + "    \"section_traversals_executed\": " + measuredGraphStats.traversalsExecuted() + ",\n"
+                + "    \"section_bfs_nodes_popped\": " + measuredGraphStats.bfsNodesPopped() + ",\n"
+                + "    \"section_octree_branches_tested\": " + measuredGraphStats.octreeBranchesTested() + ",\n"
+                + "    \"visible_sections_emitted\": " + measuredGraphStats.visibleSectionsEmitted() + ",\n"
+                + "    \"nearby_sections_emitted\": " + measuredGraphStats.nearbySectionsEmitted() + ",\n"
+                + "    \"batches_executed\": " + measuredCullStats.batchesExecuted() + ",\n"
+                + "    \"candidates_tested\": " + measuredCullStats.candidatesTested() + ",\n"
+                + "    \"frustum_passed\": " + measuredCullStats.frustumPassed() + ",\n"
+                + "    \"occlusion_culled\": " + measuredCullStats.occlusionCulled() + ",\n"
+                + "    \"dda_rays_cast\": " + measuredCullStats.ddaRaysCast() + ",\n"
+                + "    \"simd_vectors_evaluated\": " + measuredCullStats.simdVectorsEvaluated() + ",\n"
+                + "    \"sprites_ticked\": " + measuredSpriteStats.spritesTicked() + ",\n"
+                + "    \"sprites_uploaded\": " + measuredSpriteStats.spritesUploaded() + ",\n"
+                + "    \"sprites_culled\": " + measuredSpriteStats.spritesCulled() + ",\n"
+                + "    \"sprites_reveal_flushed\": " + measuredSpriteStats.staleRevealsFlushed() + ",\n"
                 + "    \"fallback_objects_submitted\": " + measuredFallbackSubmitted + ",\n"
                 + "    \"native_objects_submitted\": " + measuredNativeSubmitted + ",\n"
                 + "    \"foreground_entities_verified\": " + nativeDigest.foregroundEntities() + ",\n"
@@ -344,27 +438,46 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
 
             writeAtomically(outPath, json);
             LOGGER.info(
-                "Completed Slice B CLIENT_CULLING verification on backend={} (mse={}, faultMse={}, liveOccluded={}, extractSubmit={} ms -> {} ms [{}x], extractOnly={} ms -> {} ms [{}x])",
+                "Completed Phase 3 Slice 2 CLIENT_CULLING verification on backend={} (mse={}, sectionFaultMse={}, entityFaultMse={}, traversals={}, spritesCulled={}, combined={} ms -> {} ms [{}x], cullGraphOnly={} ms -> {} ms [{}x])",
                 context.requestedBackend(),
                 formatDouble(activeParity.mse()),
-                formatDouble(faultVisualMetrics.mse()),
-                liveFrameStats.occlusionCulled(),
+                formatDouble(sectionFaultMetrics.mse()),
+                formatDouble(entityFaultMetrics.mse()),
+                measuredGraphStats.traversalsExecuted(),
+                measuredSpriteStats.spritesCulled(),
                 formatDouble(round4(fbMedian)),
                 formatDouble(round4(natMedian)),
                 formatDouble(ratio),
-                formatDouble(round4(fbExtMedian)),
-                formatDouble(round4(natExtMedian)),
-                formatDouble(extRatio)
+                formatDouble(round4(fbCullMedian)),
+                formatDouble(round4(natCullMedian)),
+                formatDouble(cullRatio)
             );
         } finally {
             CullingNative.setFaultMode(CullingLayouts.ANVIL_CULL_FAULT_NONE);
+            CullingNative.setOcclusionFaultMode(CullingLayouts.ANVIL_OCCLUSION_FAULT_NONE);
             registry.setModuleDispatchFallbackOverride(AnvilModuleId.CLIENT_CULLING, false);
             registry.setForceFallbackOverride(false);
             closeQuietly(restoredImg);
-            closeQuietly(faultImg);
+            closeQuietly(entityFaultImg);
+            closeQuietly(sectionRestoredImg);
+            closeQuietly(sectionFaultImg);
             closeQuietly(nativeImg);
             closeQuietly(fallbackImg);
         }
+    }
+
+    private static SectionOrderDigest snapshotLiveSectionOrder(Minecraft mc) {
+        List<SectionRenderDispatcher.RenderSection> vis = mc.levelRenderer.visibleSections();
+        List<SectionRenderDispatcher.RenderSection> near = mc.levelRenderer.nearbyVisibleSections();
+        LongArrayList visNodes = new LongArrayList(vis.size());
+        for (int i = 0; i < vis.size(); i++) {
+            visNodes.add(vis.get(i).getSectionNode());
+        }
+        LongArrayList nearNodes = new LongArrayList(near.size());
+        for (int i = 0; i < near.size(); i++) {
+            nearNodes.add(near.get(i).getSectionNode());
+        }
+        return new SectionOrderDigest(visNodes, nearNodes);
     }
 
     private static void ensureSectionsCompiledAndReady(Context context) throws Exception {
@@ -436,17 +549,20 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
         });
     }
 
-    private static TimedPassResult runTimedRenderPipelineSample(
+    private static TimedPassResult runTimedCombinedPipelineSample(
         Context context,
         ModuleRegistry registry,
         boolean fallbackJava,
-        boolean includeFeatureSubmit
+        boolean includeSubmitAndAtlas
     ) throws Exception {
         return context.computeOnClient(mc -> {
             registry.setModuleDispatchFallbackOverride(AnvilModuleId.CLIENT_CULLING, fallbackJava);
             CullingNative.setFaultMode(CullingLayouts.ANVIL_CULL_FAULT_NONE);
+            CullingNative.setOcclusionFaultMode(CullingLayouts.ANVIL_OCCLUSION_FAULT_NONE);
 
-            AnvilLevelExtractorCullAccess access = (AnvilLevelExtractorCullAccess) mc.levelExtractor;
+            AnvilLevelExtractorCullAccess extractAccess = (AnvilLevelExtractorCullAccess) mc.levelExtractor;
+            AnvilSectionOcclusionGraphAccess graphAccess = (AnvilSectionOcclusionGraphAccess) mc.levelRenderer.sectionOcclusionGraph();
+            TextureAtlas blocksAtlas = mc.getAtlasManager().getAtlasOrThrow(AtlasIds.BLOCKS);
             EntityRenderDispatcher entityDispatcher = mc.levelRenderer.entityRenderDispatcher();
             BlockEntityRenderDispatcher blockEntityDispatcher = mc.levelRenderer.blockEntityRenderDispatcher();
             Camera camera = mc.gameRenderer.mainCamera();
@@ -465,19 +581,36 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
             camState.yRot = camera.yRot();
             camState.initialized = true;
             camState.cullFrustum = frustum;
+            camState.smartCull = mc.smartCull;
             camState.orientation.set(camera.rotation());
 
-            SubmitNodeStorage submitStorage = includeFeatureSubmit ? new SubmitNodeStorage() : null;
-            PoseStack poseStack = includeFeatureSubmit ? new PoseStack() : null;
+            ObjectArrayList<SectionRenderDispatcher.RenderSection> scratchVisible = new ObjectArrayList<>(512);
+            ObjectArrayList<SectionRenderDispatcher.RenderSection> scratchNearby = new ObjectArrayList<>(64);
+            SubmitNodeStorage submitStorage = includeSubmitAndAtlas ? new SubmitNodeStorage() : null;
+            PoseStack poseStack = includeSubmitAndAtlas ? new PoseStack() : null;
 
-            CullingStatsSnapshot before = CullingNative.snapshotAccumulatedStats();
-            long combinedFgHash = 0L;
+            CullingStatsSnapshot cullBefore = CullingNative.snapshotAccumulatedStats();
+            SectionGraphStatsSnapshot graphBefore = CullingNative.snapshotAccumulatedSectionGraphStats();
+            AnimatedSpriteStatsSnapshot spriteBefore = AnvilAnimatedSpriteTracker.snapshotAccumulatedStats();
+            long combinedHash = 0L;
             long submittedCount = 0L;
 
             long t0 = System.nanoTime();
             for (int i = 0; i < FRAME_PASSES_PER_SAMPLE; i++) {
-                access.anvil$extractEntitiesAndBlockEntities(camera, frustum, deltaTracker, partialTick, scratch);
+                scratchVisible.clear();
+                scratchNearby.clear();
+                graphAccess.anvil$benchmarkStepFullGraphAndFrustum(camState, frustum, scratchVisible, scratchNearby);
+
                 long passHash = 0xCBF29CE484222325L;
+                for (int s = 0, sLen = scratchVisible.size(); s < sLen; s++) {
+                    passHash = mixLong(passHash, scratchVisible.get(s).getSectionNode());
+                }
+                for (int s = 0, sLen = scratchNearby.size(); s < sLen; s++) {
+                    passHash = mixLong(passHash, scratchNearby.get(s).getSectionNode());
+                }
+
+                extractAccess.anvil$extractEntitiesAndBlockEntities(camera, frustum, deltaTracker, partialTick, scratch);
+
                 int entLen = scratch.entityRenderStates.size();
                 for (int e = 0; e < entLen; e++) {
                     EntityRenderState ers = scratch.entityRenderStates.get(e);
@@ -486,7 +619,7 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
                         passHash = mixLong(passHash, Double.doubleToRawLongBits(ers.y));
                         passHash = mixLong(passHash, Double.doubleToRawLongBits(ers.z));
                     }
-                    if (includeFeatureSubmit) {
+                    if (includeSubmitAndAtlas) {
                         entityDispatcher.submit(
                             ers,
                             camState,
@@ -498,6 +631,7 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
                         );
                     }
                 }
+
                 int beLen = scratch.blockEntityRenderStates.size();
                 for (int b = 0; b < beLen; b++) {
                     BlockEntityRenderState bers = scratch.blockEntityRenderStates.get(b);
@@ -505,27 +639,35 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
                     if (pos != null && pos.getZ() < 21) {
                         passHash = mixLong(passHash, pos.asLong());
                     }
-                    if (includeFeatureSubmit && pos != null) {
+                    if (includeSubmitAndAtlas && pos != null) {
                         poseStack.pushPose();
                         poseStack.translate((double) pos.getX() - camX, (double) pos.getY() - camY, (double) pos.getZ() - camZ);
                         blockEntityDispatcher.submit(bers, poseStack, submitStorage, camState);
                         poseStack.popPose();
                     }
                 }
-                if (includeFeatureSubmit) {
+
+                if (includeSubmitAndAtlas) {
+                    blocksAtlas.cycleAnimationFrames();
                     submittedCount += (entLen + beLen);
                     clearSubmitStorageInPlace(submitStorage);
                 }
-                combinedFgHash ^= passHash;
+
+                combinedHash ^= passHash;
             }
             long elapsedNs = System.nanoTime() - t0;
-            CullingStatsSnapshot after = CullingNative.snapshotAccumulatedStats();
+
+            CullingStatsSnapshot cullAfter = CullingNative.snapshotAccumulatedStats();
+            SectionGraphStatsSnapshot graphAfter = CullingNative.snapshotAccumulatedSectionGraphStats();
+            AnimatedSpriteStatsSnapshot spriteAfter = AnvilAnimatedSpriteTracker.snapshotAccumulatedStats();
 
             return new TimedPassResult(
                 (double) elapsedNs / 1_000_000.0D,
-                combinedFgHash,
+                combinedHash,
                 submittedCount,
-                after.minus(before)
+                cullAfter.minus(cullBefore),
+                graphAfter.minus(graphBefore),
+                spriteAfter.minus(spriteBefore)
             );
         });
     }
