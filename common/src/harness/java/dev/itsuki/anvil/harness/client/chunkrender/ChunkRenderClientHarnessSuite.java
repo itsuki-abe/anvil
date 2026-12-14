@@ -203,55 +203,61 @@ public final class ChunkRenderClientHarnessSuite implements ClientSliceSuite {
 
         double[] fallbackSamples = new double[MEASURED_PAIRS];
         double[] nativeSamples = new double[MEASURED_PAIRS];
-        int errorCount = 0;
-        boolean checksumMatched = true;
+        int[] errorBox = {0};
+        boolean[] checksumBox = {true};
 
-        try (SectionBufferBuilderPack packA = new SectionBufferBuilderPack();
-             SectionBufferBuilderPack packB = new SectionBufferBuilderPack()) {
-            verifyExactByteParityAcrossWorldSections(fixture, packA, packB, registry);
+        context.computeOnClient(mc -> {
+            try (SectionBufferBuilderPack packA = new SectionBufferBuilderPack();
+                 SectionBufferBuilderPack packB = new SectionBufferBuilderPack()) {
+                verifyExactByteParityAcrossWorldSections(fixture, packA, packB, registry);
 
-            for (int pair = 0; pair < WARMUP_PAIRS; pair++) {
-                boolean reverse = (pair & 1) == 1;
-                long fbHash;
-                long natHash;
-                if (!reverse) {
-                    fbHash = executeSectionCompilePass(fixture, packA, registry, true).checksum;
-                    natHash = executeSectionCompilePass(fixture, packA, registry, false).checksum;
-                } else {
-                    natHash = executeSectionCompilePass(fixture, packA, registry, false).checksum;
-                    fbHash = executeSectionCompilePass(fixture, packA, registry, true).checksum;
+                for (int pair = 0; pair < WARMUP_PAIRS; pair++) {
+                    boolean reverse = (pair & 1) == 1;
+                    long fbHash;
+                    long natHash;
+                    if (!reverse) {
+                        fbHash = executeSectionCompilePass(fixture, packA, registry, true).checksum;
+                        natHash = executeSectionCompilePass(fixture, packA, registry, false).checksum;
+                    } else {
+                        natHash = executeSectionCompilePass(fixture, packA, registry, false).checksum;
+                        fbHash = executeSectionCompilePass(fixture, packA, registry, true).checksum;
+                    }
+                    if (fbHash != natHash) {
+                        checksumBox[0] = false;
+                        errorBox[0]++;
+                    }
                 }
-                if (fbHash != natHash) {
-                    checksumMatched = false;
-                    errorCount++;
+
+                AnvilChunkRenderBridge.resetRecordedStats();
+                AnvilChunkRenderBridge.setRecordStats(true);
+
+                for (int pair = 0; pair < MEASURED_PAIRS; pair++) {
+                    boolean reverse = (pair & 1) == 1;
+                    PassOutcome fb;
+                    PassOutcome nat;
+                    if (!reverse) {
+                        fb = executeSectionCompilePass(fixture, packA, registry, true);
+                        nat = executeSectionCompilePass(fixture, packA, registry, false);
+                    } else {
+                        nat = executeSectionCompilePass(fixture, packA, registry, false);
+                        fb = executeSectionCompilePass(fixture, packA, registry, true);
+                    }
+                    fallbackSamples[pair] = fb.elapsedMs;
+                    nativeSamples[pair] = nat.elapsedMs;
+                    if (fb.checksum != nat.checksum) {
+                        checksumBox[0] = false;
+                        errorBox[0]++;
+                    }
                 }
+            } finally {
+                registry.setModuleDispatchFallbackOverride(AnvilModuleId.CHUNK_RENDER, false);
+                AnvilChunkRenderBridge.setRecordStats(false);
             }
+            return null;
+        });
 
-            AnvilChunkRenderBridge.resetRecordedStats();
-            AnvilChunkRenderBridge.setRecordStats(true);
-
-            for (int pair = 0; pair < MEASURED_PAIRS; pair++) {
-                boolean reverse = (pair & 1) == 1;
-                PassOutcome fb;
-                PassOutcome nat;
-                if (!reverse) {
-                    fb = executeSectionCompilePass(fixture, packA, registry, true);
-                    nat = executeSectionCompilePass(fixture, packA, registry, false);
-                } else {
-                    nat = executeSectionCompilePass(fixture, packA, registry, false);
-                    fb = executeSectionCompilePass(fixture, packA, registry, true);
-                }
-                fallbackSamples[pair] = fb.elapsedMs;
-                nativeSamples[pair] = nat.elapsedMs;
-                if (fb.checksum != nat.checksum) {
-                    checksumMatched = false;
-                    errorCount++;
-                }
-            }
-        } finally {
-            registry.setModuleDispatchFallbackOverride(AnvilModuleId.CHUNK_RENDER, false);
-            AnvilChunkRenderBridge.setRecordStats(false);
-        }
+        int errorCount = errorBox[0];
+        boolean checksumMatched = checksumBox[0];
 
         ChunkRenderStatsSnapshot benchStats = AnvilChunkRenderBridge.snapshotRecordedStats();
         TerrainMesherStatsSnapshot benchMesherStats = AnvilChunkRenderBridge.snapshotRecordedMesherStats();
@@ -563,7 +569,7 @@ public final class ChunkRenderClientHarnessSuite implements ClientSliceSuite {
         int total = fbBuf.remaining();
         int vertStride = PulledFormats.TERRAIN_BAKED_QUAD_VERTEX_SIZE;
         for (int off = faceBytes; off < total; off += vertStride) {
-            for (int b = 0; b < 20; b += 4) {
+            for (int b = 0; b < 24; b += 4) {
                 if (MemoryUtil.memGetInt(fbAddr + off + b) != MemoryUtil.memGetInt(natAddr + off + b)) {
                     throw new AssertionError(
                         "BakedQuad trailer vertex mismatch at off=" + (off + b) + " on " + layer + " " + sectionPos

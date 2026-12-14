@@ -61,7 +61,9 @@ import org.lwjgl.system.MemoryUtil;
 public final class AnvilTerrainMesher {
     private static final Direction[] DIRECTIONS = Direction.values();
     private static final ChunkSectionLayer[] LAYERS = ChunkSectionLayer.values();
-    private static final int[] DIR_GRID_STEPS = {-20, 20, -400, 400, -1, 1};
+    private static final int GRID_Y_STRIDE = ChunkRenderLayouts.ANVIL_MESH_GRID_DIM;
+    private static final int GRID_Z_STRIDE = GRID_Y_STRIDE * GRID_Y_STRIDE;
+    private static final int[] DIR_GRID_STEPS = {-GRID_Y_STRIDE, GRID_Y_STRIDE, -GRID_Z_STRIDE, GRID_Z_STRIDE, -1, 1};
     private static final int[] SUB_MIN = {-2, 0, 16};
     private static final int[] SUB_MAX = {-1, 15, 17};
     private static final int MAX_VERTEX_COUNT = 16777215;
@@ -161,33 +163,30 @@ public final class AnvilTerrainMesher {
                 int layerOrd = layer.ordinal();
                 counts[1 + layerOrd]++;
 
+                int trailerSlot = scratch.stagedTrailerSlots[slot];
+                int fluidFlags = ChunkRenderLayouts.ANVIL_QUAD_FLAG_PRECHECKED_VISIBLE
+                    | ChunkRenderLayouts.ANVIL_QUAD_FLAG_SKIP_FAST_CULL;
+                int ext1 = ChunkRenderLayouts.ANVIL_QUAD_EXT2_PRELIT_FLUID | (brightness & 0xFF);
+                long word0 = (activeCoords[0] & 0xFFL)
+                    | ((activeCoords[1] & 0xFFL) << 8)
+                    | ((activeCoords[2] & 0xFFL) << 16)
+                    | ((meta & 7L) << 24)
+                    | (((meta >>> 3) & 7L) << 40)
+                    | ((layerOrd & 0xFFL) << 48);
+                long word1 = (fluidFlags & 0xFFFF_FFFFL) | (((long) color) << 32);
+                long word2 = (trailerSlot & 0xFFFF_FFFFL) | (((long) Float.floatToRawIntBits(fx)) << 32);
+                long word3 = (Float.floatToRawIntBits(fy) & 0xFFFF_FFFFL)
+                    | (((long) Float.floatToRawIntBits(fz)) << 32);
+                long word10 = (lightCoords & 0xFFFF_FFFFL) | (((long) ext1) << 32);
+
                 MemorySegment quadsSeg = scratch.ensureMeshQuadInputCapacity(qIdx + 1);
                 long qBase = (long) qIdx * 88L;
-                quadsSeg.set(ValueLayout.JAVA_BYTE, qBase, (byte) activeCoords[0]);
-                quadsSeg.set(ValueLayout.JAVA_BYTE, qBase + 1L, (byte) activeCoords[1]);
-                quadsSeg.set(ValueLayout.JAVA_BYTE, qBase + 2L, (byte) activeCoords[2]);
-                quadsSeg.set(ValueLayout.JAVA_BYTE, qBase + 3L, (byte) (meta & 7L));
-                quadsSeg.set(ValueLayout.JAVA_BYTE, qBase + 4L, (byte) 0);
-                quadsSeg.set(ValueLayout.JAVA_BYTE, qBase + 5L, (byte) ((meta >>> 3) & 7L));
-                quadsSeg.set(ValueLayout.JAVA_BYTE, qBase + 6L, (byte) layerOrd);
-                quadsSeg.set(ValueLayout.JAVA_BYTE, qBase + 7L, (byte) 0);
-                quadsSeg.set(
-                    ValueLayout.JAVA_INT,
-                    qBase + 8L,
-                    ChunkRenderLayouts.ANVIL_QUAD_FLAG_PRECHECKED_VISIBLE | ChunkRenderLayouts.ANVIL_QUAD_FLAG_SKIP_FAST_CULL
-                );
-                quadsSeg.set(ValueLayout.JAVA_INT, qBase + 12L, color);
-                quadsSeg.set(ValueLayout.JAVA_INT, qBase + 16L, slot);
-                quadsSeg.set(ValueLayout.JAVA_INT, qBase + 20L, Float.floatToRawIntBits(fx));
-                quadsSeg.set(ValueLayout.JAVA_INT, qBase + 24L, Float.floatToRawIntBits(fy));
-                quadsSeg.set(ValueLayout.JAVA_INT, qBase + 28L, Float.floatToRawIntBits(fz));
+                quadsSeg.set(ValueLayout.JAVA_LONG, qBase, word0);
+                quadsSeg.set(ValueLayout.JAVA_LONG, qBase + 8L, word1);
+                quadsSeg.set(ValueLayout.JAVA_LONG, qBase + 16L, word2);
+                quadsSeg.set(ValueLayout.JAVA_LONG, qBase + 24L, word3);
                 copyVert48Bytes(scratch.slotVertBitsSegment, (long) slot * 48L, quadsSeg, qBase + 32L);
-                quadsSeg.set(ValueLayout.JAVA_INT, qBase + 80L, lightCoords);
-                quadsSeg.set(
-                    ValueLayout.JAVA_INT,
-                    qBase + 84L,
-                    ChunkRenderLayouts.ANVIL_QUAD_EXT2_PRELIT_FLUID | (brightness & 0xFF)
-                );
+                quadsSeg.set(ValueLayout.JAVA_LONG, qBase + 80L, word10);
             };
 
             int[] multiTintValues = new int[8];
@@ -568,7 +567,7 @@ public final class AnvilTerrainMesher {
 
         int faceCheckValidMask = 0;
         int faceShouldRenderMask = 0;
-        boolean litNeighborhoodStamped = false;
+        int litPlanesMask = 0;
 
         for (int pIdx = 0; pIdx < partCount; pIdx++) {
             BlockStateModelPart part = singlePart != null ? singlePart : parts.get(pIdx);
@@ -607,10 +606,7 @@ public final class AnvilTerrainMesher {
                     skipFastCull = true;
                 }
 
-                if (!litNeighborhoodStamped && (occ6 & dirBit) == 0) {
-                    litNeighborhoodStamped = true;
-                    scratch.ensureNeighborhood3x3x3Lit(lx, ly, lz, originX, originY, originZ, region, hooks);
-                }
+                boolean faceUnoccluded = (occ6 & dirBit) == 0;
 
                 for (int qi = 0; qi < qSize; qi++) {
                     BakedQuad quad = dirQuads.get(qi);
@@ -626,6 +622,19 @@ public final class AnvilTerrainMesher {
                             parts.clear();
                         }
                         return;
+                    }
+                    if (faceUnoccluded) {
+                        if ((meta & ChunkRenderScratchPool.SLOT_META_OUTER_PLANE_BIT) != 0L) {
+                            int planeDir = (int) (meta & 7L);
+                            int planeBit = 1 << planeDir;
+                            if ((litPlanesMask & (planeBit | 0x40)) == 0) {
+                                litPlanesMask |= planeBit;
+                                scratch.ensureFacePlaneLit(lx, ly, lz, planeDir, originX, originY, originZ, region, hooks);
+                            }
+                        } else if ((litPlanesMask & 0x40) == 0) {
+                            litPlanesMask = 0x7F;
+                            scratch.ensureNeighborhood3x3x3Lit(lx, ly, lz, originX, originY, originZ, region, hooks);
+                        }
                     }
 
                     boolean quadAo = partAo && hooks.isQuadAmbientOcclusionAllowed(quad);
@@ -668,6 +677,9 @@ public final class AnvilTerrainMesher {
                         | ((!quadAo && flatUseCullPos) ? ChunkRenderLayouts.ANVIL_QUAD_EXT_FLAT_USE_CULL_POS : 0)
                         | ((meta & ChunkRenderScratchPool.SLOT_META_SHADE_OVERRIDE_BIT) != 0L
                             ? ChunkRenderLayouts.ANVIL_QUAD_EXT_HAS_SHADE_OVERRIDE
+                            : 0)
+                        | ((meta & ChunkRenderScratchPool.SLOT_META_NO_NOMINAL_BIT) != 0L
+                            ? ChunkRenderLayouts.ANVIL_QUAD_EXT_NO_NOMINAL_DIR
                             : 0);
 
                     writeStagedModelQuad(
@@ -693,8 +705,8 @@ public final class AnvilTerrainMesher {
             List<BakedQuad> unculledQuads = part.getQuads(null);
             int uSize = unculledQuads.size();
             if (uSize > 0) {
-                if (!litNeighborhoodStamped) {
-                    litNeighborhoodStamped = true;
+                if ((litPlanesMask & 0x40) == 0) {
+                    litPlanesMask = 0x7F;
                     scratch.ensureNeighborhood3x3x3Lit(lx, ly, lz, originX, originY, originZ, region, hooks);
                 }
                 for (int qi = 0; qi < uSize; qi++) {
@@ -744,6 +756,9 @@ public final class AnvilTerrainMesher {
                     int ext0 = (selfEmission & 0xFF)
                         | ((meta & ChunkRenderScratchPool.SLOT_META_SHADE_OVERRIDE_BIT) != 0L
                             ? ChunkRenderLayouts.ANVIL_QUAD_EXT_HAS_SHADE_OVERRIDE
+                            : 0)
+                        | ((meta & ChunkRenderScratchPool.SLOT_META_NO_NOMINAL_BIT) != 0L
+                            ? ChunkRenderLayouts.ANVIL_QUAD_EXT_NO_NOMINAL_DIR
                             : 0);
 
                     writeStagedModelQuad(
@@ -811,34 +826,36 @@ public final class AnvilTerrainMesher {
         counts[0] = qIdx + 1;
         counts[1 + layerOrd]++;
 
+        int trailerSlot = scratch.stagedTrailerSlots[slot];
+        long word0 = (lx & 0xFFL)
+            | ((ly & 0xFFL) << 8)
+            | ((lz & 0xFFL) << 16)
+            | ((meta & 7L) << 24)
+            | ((cullDir & 0xFFL) << 32)
+            | (((meta >>> 3) & 7L) << 40)
+            | ((layerOrd & 0xFFL) << 48)
+            | (((meta >>> 8) & 0xFFL) << 56);
+        long word1 = (qFlags & 0xFFFF_FFFFL) | (((long) tintArgb) << 32);
+        long word2 = (trailerSlot & 0xFFFF_FFFFL) | (((long) posXBits) << 32);
+        long word3 = (posYBits & 0xFFFF_FFFFL) | (((long) posZBits) << 32);
+
         MemorySegment quadsSeg = scratch.ensureMeshQuadInputCapacity(qIdx + 1);
         long qBase = (long) qIdx * 88L;
-        quadsSeg.set(ValueLayout.JAVA_BYTE, qBase, (byte) lx);
-        quadsSeg.set(ValueLayout.JAVA_BYTE, qBase + 1L, (byte) ly);
-        quadsSeg.set(ValueLayout.JAVA_BYTE, qBase + 2L, (byte) lz);
-        quadsSeg.set(ValueLayout.JAVA_BYTE, qBase + 3L, (byte) (meta & 7L));
-        quadsSeg.set(ValueLayout.JAVA_BYTE, qBase + 4L, (byte) cullDir);
-        quadsSeg.set(ValueLayout.JAVA_BYTE, qBase + 5L, (byte) ((meta >>> 3) & 7L));
-        quadsSeg.set(ValueLayout.JAVA_BYTE, qBase + 6L, (byte) layerOrd);
-        quadsSeg.set(ValueLayout.JAVA_BYTE, qBase + 7L, (byte) ((meta >>> 8) & 0xFFL));
-        quadsSeg.set(ValueLayout.JAVA_INT, qBase + 8L, qFlags);
-        quadsSeg.set(ValueLayout.JAVA_INT, qBase + 12L, tintArgb);
-        quadsSeg.set(ValueLayout.JAVA_INT, qBase + 16L, slot);
-        quadsSeg.set(ValueLayout.JAVA_INT, qBase + 20L, posXBits);
-        quadsSeg.set(ValueLayout.JAVA_INT, qBase + 24L, posYBits);
-        quadsSeg.set(ValueLayout.JAVA_INT, qBase + 28L, posZBits);
+        quadsSeg.set(ValueLayout.JAVA_LONG, qBase, word0);
+        quadsSeg.set(ValueLayout.JAVA_LONG, qBase + 8L, word1);
+        quadsSeg.set(ValueLayout.JAVA_LONG, qBase + 16L, word2);
+        quadsSeg.set(ValueLayout.JAVA_LONG, qBase + 24L, word3);
         copyVert48Bytes(scratch.slotVertBitsSegment, (long) slot * 48L, quadsSeg, qBase + 32L);
-        quadsSeg.set(ValueLayout.JAVA_INT, qBase + 80L, ext0);
-        quadsSeg.set(ValueLayout.JAVA_INT, qBase + 84L, 0);
+        quadsSeg.set(ValueLayout.JAVA_LONG, qBase + 80L, ext0 & 0xFFFF_FFFFL);
     }
 
     private static void copyVert48Bytes(MemorySegment src, long srcOff, MemorySegment dst, long dstOff) {
-        dst.set(ValueLayout.JAVA_LONG_UNALIGNED, dstOff, src.get(ValueLayout.JAVA_LONG_UNALIGNED, srcOff));
-        dst.set(ValueLayout.JAVA_LONG_UNALIGNED, dstOff + 8L, src.get(ValueLayout.JAVA_LONG_UNALIGNED, srcOff + 8L));
-        dst.set(ValueLayout.JAVA_LONG_UNALIGNED, dstOff + 16L, src.get(ValueLayout.JAVA_LONG_UNALIGNED, srcOff + 16L));
-        dst.set(ValueLayout.JAVA_LONG_UNALIGNED, dstOff + 24L, src.get(ValueLayout.JAVA_LONG_UNALIGNED, srcOff + 24L));
-        dst.set(ValueLayout.JAVA_LONG_UNALIGNED, dstOff + 32L, src.get(ValueLayout.JAVA_LONG_UNALIGNED, srcOff + 32L));
-        dst.set(ValueLayout.JAVA_LONG_UNALIGNED, dstOff + 40L, src.get(ValueLayout.JAVA_LONG_UNALIGNED, srcOff + 40L));
+        dst.set(ValueLayout.JAVA_LONG, dstOff, src.get(ValueLayout.JAVA_LONG, srcOff));
+        dst.set(ValueLayout.JAVA_LONG, dstOff + 8L, src.get(ValueLayout.JAVA_LONG, srcOff + 8L));
+        dst.set(ValueLayout.JAVA_LONG, dstOff + 16L, src.get(ValueLayout.JAVA_LONG, srcOff + 16L));
+        dst.set(ValueLayout.JAVA_LONG, dstOff + 24L, src.get(ValueLayout.JAVA_LONG, srcOff + 24L));
+        dst.set(ValueLayout.JAVA_LONG, dstOff + 32L, src.get(ValueLayout.JAVA_LONG, srcOff + 32L));
+        dst.set(ValueLayout.JAVA_LONG, dstOff + 40L, src.get(ValueLayout.JAVA_LONG, srcOff + 40L));
     }
 
     private static void emitDirectLayerMeshes(

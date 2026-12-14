@@ -16,11 +16,13 @@ pub const ANVIL_VOXEL_OPAQUE_FACE_SHIFT: u4 = 4;
 pub const MeshLighterMode = enum(u32) {
     vanilla = 0,
     neoforge_enhanced = 1,
+    fabric_indigo = 2,
 
     pub fn fromRaw(raw: u32) ?MeshLighterMode {
         return switch (raw) {
             0 => .vanilla,
             1 => .neoforge_enhanced,
+            2 => .fabric_indigo,
             else => null,
         };
     }
@@ -49,6 +51,7 @@ pub const ANVIL_QUAD_FLAG_SKIP_FAST_CULL: u32 = 8;
 pub const ANVIL_MESH_CFG_FLAG_RAW_LIGHT_MSB: u32 = 1;
 pub const ANVIL_QUAD_EXT_FLAT_USE_CULL_POS: u32 = 0x100;
 pub const ANVIL_QUAD_EXT_HAS_SHADE_OVERRIDE: u32 = 0x200;
+pub const ANVIL_QUAD_EXT_NO_NOMINAL_DIR: u32 = 0x400;
 pub const ANVIL_QUAD_EXT2_PRELIT_FLUID: u32 = 0x8000_0000;
 
 pub const MeshQuadInput = extern struct {
@@ -466,6 +469,31 @@ test "mesher_v4 compiles 8-wide hidden-face culling, Vanilla and NeoForge Smooth
         @bitCast(@as(f32, 0.85)), @bitCast(@as(f32, 0.0)), @bitCast(@as(f32, 0.85)),
         @bitCast(@as(f32, 0.85)), @bitCast(@as(f32, 1.0)), @bitCast(@as(f32, 0.85)),
     };
+    dedup = [_]i32{-1} ** 24;
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        anvil_mesh_compile_section_quads(
+            &flags,
+            &shade,
+            &light,
+            &quads,
+            &cfg,
+            &out_solid,
+            &out_cutout,
+            &out_trans,
+            &uniq_solid,
+            &uniq_cutout,
+            &uniq_trans,
+            &dedup,
+            8,
+            &emitted,
+            &unique_cnt,
+            &stats,
+        ),
+    );
+    try std.testing.expectEqual(@as(u32, 5), emitted[0]);
+
+    cfg.lighter_mode = @intFromEnum(MeshLighterMode.fabric_indigo);
     dedup = [_]i32{-1} ** 24;
     try std.testing.expectEqual(
         @intFromEnum(abi.ErrorCode.ok),

@@ -66,7 +66,7 @@ const AMBIENT_REMAP = [6][4]u2{
     .{ 1, 2, 3, 0 },
 };
 
-pub inline fn javaF2I(a: f32) i32 {
+inline fn javaF2I(a: f32) i32 {
     if (std.math.isNan(a)) return 0;
     if (a >= 2147483648.0) return std.math.maxInt(i32);
     if (a <= -2147483648.0) return std.math.minInt(i32);
@@ -817,6 +817,363 @@ fn lightQuadNeoForgeAo(
     return out;
 }
 
+const IndigoGeometryFlags = struct {
+    is_parallel: bool,
+    on_face: bool,
+    is_cubic: bool,
+};
+
+inline fn indigoDirectionAxis(dir: u3) usize {
+    return switch (dir) {
+        0, 1 => 1,
+        2, 3 => 2,
+        4, 5 => 0,
+        else => unreachable,
+    };
+}
+
+inline fn isIndigoParallelToFace(dir: u3, vert_bits: *const [12]u32) bool {
+    @setFloatMode(.strict);
+    const axis = indigoDirectionAxis(dir);
+    const v0: f32 = @bitCast(vert_bits[axis]);
+    const v1: f32 = @bitCast(vert_bits[3 + axis]);
+    const v2: f32 = @bitCast(vert_bits[6 + axis]);
+    const v3: f32 = @bitCast(vert_bits[9 + axis]);
+    return (@abs(v1 - v0) < 1.0e-5) and (@abs(v2 - v0) < 1.0e-5) and (@abs(v3 - v0) < 1.0e-5);
+}
+
+fn computeIndigoLightFace(vert_bits: *const [12]u32, nominal_dir: u3, has_nominal: bool) u3 {
+    @setFloatMode(.strict);
+    if (has_nominal and isIndigoParallelToFace(nominal_dir, vert_bits)) {
+        return nominal_dir;
+    }
+    const p0x: f32 = @bitCast(vert_bits[0]);
+    const p0y: f32 = @bitCast(vert_bits[1]);
+    const p0z: f32 = @bitCast(vert_bits[2]);
+    const p1x: f32 = @bitCast(vert_bits[3]);
+    const p1y: f32 = @bitCast(vert_bits[4]);
+    const p1z: f32 = @bitCast(vert_bits[5]);
+    const p2x: f32 = @bitCast(vert_bits[6]);
+    const p2y: f32 = @bitCast(vert_bits[7]);
+    const p2z: f32 = @bitCast(vert_bits[8]);
+    const p3x: f32 = @bitCast(vert_bits[9]);
+    const p3y: f32 = @bitCast(vert_bits[10]);
+    const p3z: f32 = @bitCast(vert_bits[11]);
+
+    const dx1 = p2x - p0x;
+    const dy1 = p2y - p0y;
+    const dz1 = p2z - p0z;
+    const dx2 = p3x - p1x;
+    const dy2 = p3y - p1y;
+    const dz2 = p3z - p1z;
+
+    var nx = (dy1 * dz2) - (dz1 * dy2);
+    var ny = (dz1 * dx2) - (dx1 * dz2);
+    var nz = (dx1 * dy2) - (dy1 * dx2);
+
+    const sq = ((nx * nx) + (ny * ny)) + (nz * nz);
+    const len: f32 = @floatCast(@sqrt(@as(f64, sq)));
+    if (len > 0.0) {
+        nx /= len;
+        ny /= len;
+        nz /= len;
+    }
+
+    var axis: u2 = 1;
+    var max_abs: f32 = @abs(ny);
+    const abs_x: f32 = @abs(nx);
+    if (abs_x > max_abs) {
+        axis = 0;
+        max_abs = abs_x;
+    }
+    if (@abs(nz) > max_abs) {
+        axis = 2;
+    }
+
+    return switch (axis) {
+        0 => if (nx > 0.0) 5 else 4,
+        1 => if (ny > 0.0) 1 else 0,
+        2 => if (nz > 0.0) 3 else 2,
+        else => unreachable,
+    };
+}
+
+fn computeIndigoGeometryFlags(vert_bits: *const [12]u32, light_face: u3) IndigoGeometryFlags {
+    @setFloatMode(.strict);
+    const parallel = isIndigoParallelToFace(light_face, vert_bits);
+    var on_face = false;
+    if (parallel) {
+        const axis = indigoDirectionAxis(light_face);
+        const c: f32 = @bitCast(vert_bits[axis]);
+        on_face = if ((light_face & 1) != 0) (c >= 0.9999) else (c <= 1.0e-4);
+    }
+
+    const ax0: usize = switch (light_face) {
+        4, 5 => 1,
+        0, 1 => 0,
+        2, 3 => 1,
+        else => unreachable,
+    };
+    const ax1: usize = switch (light_face) {
+        4, 5 => 2,
+        0, 1 => 2,
+        2, 3 => 0,
+        else => unreachable,
+    };
+
+    var mask: u8 = 0;
+    var cubic = true;
+    inline for (0..4) |v| {
+        if (cubic) {
+            const a: f32 = @bitCast(vert_bits[v * 3 + ax0]);
+            const b: f32 = @bitCast(vert_bits[v * 3 + ax1]);
+            if (a <= 1.0e-4) {
+                if (b <= 1.0e-4) {
+                    mask |= 1;
+                } else if (b >= 0.9999) {
+                    mask |= 2;
+                } else {
+                    cubic = false;
+                }
+            } else if (a >= 0.9999) {
+                if (b <= 1.0e-4) {
+                    mask |= 4;
+                } else if (b >= 0.9999) {
+                    mask |= 8;
+                } else {
+                    cubic = false;
+                }
+            } else {
+                cubic = false;
+            }
+        }
+    }
+
+    return .{
+        .is_parallel = parallel,
+        .on_face = on_face,
+        .is_cubic = cubic and (mask == 15),
+    };
+}
+
+inline fn indigoFirstCubicVertex(vert_bits: *const [12]u32, light_face: u3) u2 {
+    @setFloatMode(.strict);
+    const x: f32 = @bitCast(vert_bits[0]);
+    const y: f32 = @bitCast(vert_bits[1]);
+    const z: f32 = @bitCast(vert_bits[2]);
+    var b0: bool = false;
+    var b1: bool = false;
+    switch (light_face) {
+        0 => {
+            b0 = x > 1.0e-4;
+            b1 = z < 0.9999;
+        },
+        1 => {
+            b0 = x > 1.0e-4;
+            b1 = z > 1.0e-4;
+        },
+        2 => {
+            b0 = x < 0.9999;
+            b1 = y < 0.9999;
+        },
+        3 => {
+            b0 = x > 1.0e-4;
+            b1 = y < 0.9999;
+        },
+        4 => {
+            b0 = z > 1.0e-4;
+            b1 = y < 0.9999;
+        },
+        5 => {
+            b0 = z < 0.9999;
+            b1 = y < 0.9999;
+        },
+        else => unreachable,
+    }
+    var idx: u2 = 0;
+    if (b0) idx ^= 1;
+    if (b1) idx ^= 3;
+    return idx;
+}
+
+fn calculateIndigoFullFace(
+    voxel_flags_8000: [*]const u16,
+    voxel_shade_8000: [*]const u32,
+    voxel_light_8000: [*]const u32,
+    center_idx: i32,
+    dir: u3,
+    level_brightness: f32,
+    on_block_face: bool,
+) NeoCalculatedFace {
+    @setFloatMode(.strict);
+    const next_idx = center_idx + DIR_STEPS[dir];
+    const sample_idx: i32 = if (on_block_face) next_idx else center_idx;
+    const corners = ADJ_CORNERS[dir];
+
+    const c0_step = DIR_STEPS[corners[0]];
+    const c1_step = DIR_STEPS[corners[1]];
+    const c2_step = DIR_STEPS[corners[2]];
+    const c3_step = DIR_STEPS[corners[3]];
+
+    const s0 = sample_idx + c0_step;
+    const sl0 = readSelfLight(voxel_light_8000, s0);
+    const sb0 = readShade(voxel_shade_8000, s0);
+    const sc0 = isPermeable(voxel_flags_8000, s0);
+
+    const s1 = sample_idx + c1_step;
+    const sl1 = readSelfLight(voxel_light_8000, s1);
+    const sb1 = readShade(voxel_shade_8000, s1);
+    const sc1 = isPermeable(voxel_flags_8000, s1);
+
+    const s2 = sample_idx + c2_step;
+    const sl2 = readSelfLight(voxel_light_8000, s2);
+    const sb2 = readShade(voxel_shade_8000, s2);
+    const sc2 = isPermeable(voxel_flags_8000, s2);
+
+    const s3 = sample_idx + c3_step;
+    const sl3 = readSelfLight(voxel_light_8000, s3);
+    const sb3 = readShade(voxel_shade_8000, s3);
+    const sc3 = isPermeable(voxel_flags_8000, s3);
+
+    var cb0: f32 = undefined;
+    var cl0: u32 = undefined;
+    var cc0: bool = undefined;
+    if (!sc2 and !sc0) {
+        cb0 = sb0;
+        cl0 = sl0;
+        cc0 = false;
+    } else {
+        const p = s0 + c2_step;
+        cb0 = readShade(voxel_shade_8000, p);
+        cl0 = readSelfLight(voxel_light_8000, p);
+        cc0 = isPermeable(voxel_flags_8000, p);
+    }
+
+    var cb1: f32 = undefined;
+    var cl1: u32 = undefined;
+    var cc1: bool = undefined;
+    if (!sc3 and !sc0) {
+        cb1 = sb0;
+        cl1 = sl0;
+        cc1 = false;
+    } else {
+        const p = s0 + c3_step;
+        cb1 = readShade(voxel_shade_8000, p);
+        cl1 = readSelfLight(voxel_light_8000, p);
+        cc1 = isPermeable(voxel_flags_8000, p);
+    }
+
+    var cb2: f32 = undefined;
+    var cl2: u32 = undefined;
+    var cc2: bool = undefined;
+    if (!sc2 and !sc1) {
+        cb2 = sb1;
+        cl2 = sl1;
+        cc2 = false;
+    } else {
+        const p = s1 + c2_step;
+        cb2 = readShade(voxel_shade_8000, p);
+        cl2 = readSelfLight(voxel_light_8000, p);
+        cc2 = isPermeable(voxel_flags_8000, p);
+    }
+
+    var cb3: f32 = undefined;
+    var cl3: u32 = undefined;
+    var cc3: bool = undefined;
+    if (!sc3 and !sc1) {
+        cb3 = sb1;
+        cl3 = sl1;
+        cc3 = false;
+    } else {
+        const p = s1 + c3_step;
+        cb3 = readShade(voxel_shade_8000, p);
+        cl3 = readSelfLight(voxel_light_8000, p);
+        cc3 = isPermeable(voxel_flags_8000, p);
+    }
+
+    const use_next = on_block_face and !isSolidRender(voxel_flags_8000, next_idx);
+    const center_sample_idx: i32 = if (use_next) next_idx else center_idx;
+    const il = readSelfLight(voxel_light_8000, center_sample_idx);
+    const ic = isPermeable(voxel_flags_8000, center_sample_idx);
+    const ib = readShade(voxel_shade_8000, sample_idx);
+
+    return .{
+        .brightness = .{
+            ((((sb3 + sb0) + cb1) + ib) * 0.25) * level_brightness,
+            ((((sb2 + sb0) + cb0) + ib) * 0.25) * level_brightness,
+            ((((sb2 + sb1) + cb2) + ib) * 0.25) * level_brightness,
+            ((((sb3 + sb1) + cb3) + ib) * 0.25) * level_brightness,
+        },
+        .lightmap = .{
+            blendNeoForgeFaceCorner(sl3, sl0, cl1, il, sc3, sc0, cc1, ic),
+            blendNeoForgeFaceCorner(sl2, sl0, cl0, il, sc2, sc0, cc0, ic),
+            blendNeoForgeFaceCorner(sl2, sl1, cl2, il, sc2, sc1, cc2, ic),
+            blendNeoForgeFaceCorner(sl3, sl1, cl3, il, sc3, sc1, cc3, ic),
+        },
+    };
+}
+
+fn lightQuadFabricIndigoAo(
+    voxel_flags_8000: [*]const u16,
+    voxel_shade_8000: [*]const u32,
+    voxel_light_8000: [*]const u32,
+    center_idx: i32,
+    nominal_dir: u3,
+    has_nominal: bool,
+    shade_dir: u3,
+    has_shade_override: bool,
+    cardinals: *const [6]f32,
+    vert_bits: *const [12]u32,
+    coll_full: bool,
+) LitQuadOutcome {
+    @setFloatMode(.strict);
+    const lf = computeIndigoLightFace(vert_bits, nominal_dir, has_nominal);
+    const sf: u3 = if (has_shade_override) shade_dir else lf;
+    const gflags = computeIndigoGeometryFlags(vert_bits, lf);
+    const on_block_face = gflags.on_face or (gflags.is_parallel and coll_full);
+    const face = calculateIndigoFullFace(
+        voxel_flags_8000,
+        voxel_shade_8000,
+        voxel_light_8000,
+        center_idx,
+        lf,
+        cardinals[sf],
+        on_block_face,
+    );
+
+    var out: LitQuadOutcome = undefined;
+    if (gflags.is_cubic) {
+        const first = indigoFirstCubicVertex(vert_bits, lf);
+        const remap = AMBIENT_REMAP[lf];
+        inline for (0..4) |lane_usize| {
+            const lane: u2 = @intCast(lane_usize);
+            const dst_v = remap[first +% lane];
+            out.brightness[dst_v] = clampShortToByteMask(as8BitChannel(face.brightness[lane_usize]));
+            out.light[dst_v] = face.lightmap[lane_usize];
+        }
+    } else {
+        inline for (0..4) |v| {
+            const vx: f32 = @bitCast(vert_bits[v * 3 + 0]);
+            const vy: f32 = @bitCast(vert_bits[v * 3 + 1]);
+            const vz: f32 = @bitCast(vert_bits[v * 3 + 2]);
+            const w = computeNeoCornerWeights(lf, vx, vy, vz);
+            const ao_v = (((face.brightness[0] * w[0]) + (face.brightness[1] * w[1])) + (face.brightness[2] * w[2])) + (face.brightness[3] * w[3]);
+            out.brightness[v] = clampShortToByteMask(as8BitChannel(ao_v));
+            out.light[v] = smoothWeightedBlend(
+                face.lightmap[0],
+                face.lightmap[1],
+                face.lightmap[2],
+                face.lightmap[3],
+                w[0],
+                w[1],
+                w[2],
+                w[3],
+            );
+        }
+    }
+    return out;
+}
+
 fn evaluateCullBatch64Portable(
     quads_ptr: [*]const exp.MeshQuadInput,
     batch_len: u32,
@@ -963,29 +1320,47 @@ pub fn compileSectionQuads(
 
                 if (use_ao) {
                     total_ao_lit += 1;
-                    const shape_info = prepareQuadShape(&q.vert_xyz_f32_bits, ndir, coll_full, true);
                     const lit = switch (lighter_mode) {
-                        .vanilla => lightQuadVanillaAo(
+                        .vanilla => blk: {
+                            const shape_info = prepareQuadShape(&q.vert_xyz_f32_bits, ndir, coll_full, true);
+                            break :blk lightQuadVanillaAo(
+                                voxel_flags_8000,
+                                voxel_shade_8000,
+                                voxel_light_8000,
+                                center_idx,
+                                ndir,
+                                cardinals[sdir],
+                                &shape_info,
+                            );
+                        },
+                        .neoforge_enhanced => blk: {
+                            const shape_info = prepareQuadShape(&q.vert_xyz_f32_bits, ndir, coll_full, true);
+                            break :blk lightQuadNeoForgeAo(
+                                voxel_flags_8000,
+                                voxel_shade_8000,
+                                voxel_light_8000,
+                                center_idx,
+                                ndir,
+                                sdir,
+                                (q.reserved0 & exp.ANVIL_QUAD_EXT_HAS_SHADE_OVERRIDE) != 0,
+                                &cardinals,
+                                &q.vert_xyz_f32_bits,
+                                coll_full,
+                                &shape_info,
+                            );
+                        },
+                        .fabric_indigo => lightQuadFabricIndigoAo(
                             voxel_flags_8000,
                             voxel_shade_8000,
                             voxel_light_8000,
                             center_idx,
                             ndir,
-                            cardinals[sdir],
-                            &shape_info,
-                        ),
-                        .neoforge_enhanced => lightQuadNeoForgeAo(
-                            voxel_flags_8000,
-                            voxel_shade_8000,
-                            voxel_light_8000,
-                            center_idx,
-                            ndir,
+                            (q.reserved0 & exp.ANVIL_QUAD_EXT_NO_NOMINAL_DIR) == 0,
                             sdir,
                             (q.reserved0 & exp.ANVIL_QUAD_EXT_HAS_SHADE_OVERRIDE) != 0,
                             &cardinals,
                             &q.vert_xyz_f32_bits,
                             coll_full,
-                            &shape_info,
                         ),
                     };
                     brightness_packed = @as(u32, lit.brightness[0]) |
@@ -999,11 +1374,23 @@ pub fn compileSectionQuads(
                     const rg3: u64 = applyQuadEmissionAndPackRg8(lit.light[3], q.light_emission);
                     light_packed_u64 = rg0 | (rg1 << 16) | (rg2 << 32) | (rg3 << 48);
                 } else {
-                    const use_cull_pos = ((q.reserved0 & exp.ANVIL_QUAD_EXT_FLAT_USE_CULL_POS) != 0) and
-                        ((q.quad_flags & exp.ANVIL_QUAD_FLAG_HAS_CULL_DIR) != 0);
-                    const light_idx: i32 = if (use_cull_pos)
-                        center_idx + DIR_STEPS[q.cull_dir]
-                    else blk: {
+                    const has_override = (q.reserved0 & exp.ANVIL_QUAD_EXT_HAS_SHADE_OVERRIDE) != 0;
+                    const has_cull = (q.quad_flags & exp.ANVIL_QUAD_FLAG_HAS_CULL_DIR) != 0;
+                    var indigo_lf: u3 = ndir;
+                    const light_idx: i32 = if (lighter_mode == .fabric_indigo) blk: {
+                        const has_nom = (q.reserved0 & exp.ANVIL_QUAD_EXT_NO_NOMINAL_DIR) == 0;
+                        indigo_lf = computeIndigoLightFace(&q.vert_xyz_f32_bits, ndir, has_nom);
+                        if (has_cull) {
+                            break :blk center_idx + DIR_STEPS[q.cull_dir];
+                        }
+                        const gflags = computeIndigoGeometryFlags(&q.vert_xyz_f32_bits, indigo_lf);
+                        const on_bf = gflags.on_face or (gflags.is_parallel and coll_full);
+                        break :blk if (on_bf) center_idx + DIR_STEPS[indigo_lf] else center_idx;
+                    } else blk: {
+                        const use_cull_pos = ((q.reserved0 & exp.ANVIL_QUAD_EXT_FLAT_USE_CULL_POS) != 0) and has_cull;
+                        if (use_cull_pos) {
+                            break :blk center_idx + DIR_STEPS[q.cull_dir];
+                        }
                         const shape_info = prepareQuadShape(&q.vert_xyz_f32_bits, ndir, coll_full, false);
                         break :blk if (shape_info.face_cubic) center_idx + DIR_STEPS[ndir] else center_idx;
                     };
@@ -1019,7 +1406,6 @@ pub fn compileSectionQuads(
                     const rg: u64 = applyQuadEmissionAndPackRg8(flat_lc, q.light_emission);
                     light_packed_u64 = rg | (rg << 16) | (rg << 32) | (rg << 48);
 
-                    const has_override = (q.reserved0 & exp.ANVIL_QUAD_EXT_HAS_SHADE_OVERRIDE) != 0;
                     if (lighter_mode == .neoforge_enhanced and !has_override) {
                         const pn = computePackedQuadNormal(&q.vert_xyz_f32_bits);
                         var wb: f32 = 0.0;
@@ -1038,6 +1424,9 @@ pub fn compileSectionQuads(
                         }
                         const clamped_wb = if (wb > 1.0) @as(f32, 1.0) else wb;
                         const b: u32 = clampShortToByteMask(as8BitChannel(clamped_wb));
+                        brightness_packed = b * 0x0101_0101;
+                    } else if (lighter_mode == .fabric_indigo and !has_override) {
+                        const b: u32 = clampShortToByteMask(as8BitChannel(cardinals[indigo_lf]));
                         brightness_packed = b * 0x0101_0101;
                     } else {
                         const b: u32 = clampShortToByteMask(as8BitChannel(cardinals[sdir]));

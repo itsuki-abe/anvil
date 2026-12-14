@@ -31,6 +31,7 @@ public final class ChunkRenderLayouts {
 
     public static final int ANVIL_MESH_LIGHTER_VANILLA = 0;
     public static final int ANVIL_MESH_LIGHTER_NEOFORGE_ENHANCED = 1;
+    public static final int ANVIL_MESH_LIGHTER_FABRIC_INDIGO = 2;
 
     public static final int ANVIL_MESH_FAULT_NONE = 0;
     public static final int ANVIL_MESH_FAULT_FLAT_FULLBRIGHT_AO = 1;
@@ -44,6 +45,7 @@ public final class ChunkRenderLayouts {
     public static final int ANVIL_MESH_CFG_FLAG_RAW_LIGHT_MSB = 1;
     public static final int ANVIL_QUAD_EXT_FLAT_USE_CULL_POS = 0x100;
     public static final int ANVIL_QUAD_EXT_HAS_SHADE_OVERRIDE = 0x200;
+    public static final int ANVIL_QUAD_EXT_NO_NOMINAL_DIR = 0x400;
     public static final int ANVIL_QUAD_EXT2_PRELIT_FLUID = 0x8000_0000;
 
     public static final StructLayout VISGRAPH_CONFIG_LAYOUT = MemoryLayout.structLayout(
@@ -185,6 +187,7 @@ public final class ChunkRenderLayouts {
         requireEq(16L, offset(CHUNK_RENDER_STATS_LAYOUT, "sort_batches_executed"), "AnvilChunkRenderStats.sort_batches_executed");
         requireEq(24L, offset(CHUNK_RENDER_STATS_LAYOUT, "quads_sorted"), "AnvilChunkRenderStats.quads_sorted");
 
+        requireEq((long) ANVIL_MESH_GRID_VOLUME, (long) ANVIL_MESH_GRID_DIM * ANVIL_MESH_GRID_DIM * ANVIL_MESH_GRID_DIM, "ANVIL_MESH_GRID_VOLUME");
         requireEq(88L, MESH_QUAD_INPUT_LAYOUT.byteSize(), "AnvilMeshQuadInput size");
         requireEq(4L, MESH_QUAD_INPUT_LAYOUT.byteAlignment(), "AnvilMeshQuadInput align");
         requireEq(0L, offset(MESH_QUAD_INPUT_LAYOUT, "local_x"), "AnvilMeshQuadInput.local_x");

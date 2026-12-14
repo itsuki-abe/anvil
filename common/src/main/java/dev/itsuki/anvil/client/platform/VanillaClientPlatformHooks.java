@@ -199,7 +199,7 @@ public class VanillaClientPlatformHooks implements ClientPlatformHooks {
             MemoryUtil.memPutFloat(ptr + 4L, pos.y());
             MemoryUtil.memPutFloat(ptr + 8L, pos.z());
             MemoryUtil.memPutLong(ptr + 12L, bakedQuad.packedUV(i));
-            MemoryUtil.memPutInt(ptr + 20L, 0);
+            MemoryUtil.memPutInt(ptr + 20L, -1);
             MemoryUtil.memPutLong(ptr + 24L, 0L);
             ptr += cornerStride;
         }
