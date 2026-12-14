@@ -626,3 +626,20 @@ test "phase2 c_api reports ABI v3 and exports all 11 client slice stub entrypoin
     try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.fallback_required), anvil.shader_exports.anvil_shader_preprocess_glsl(&raw_bytes, 16, &files, 1, &pp_cfg, &raw_bytes, 16, &out_len, &directives, null));
     try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.fallback_required), anvil.shader_exports.anvil_cull_shadow_cascade(&shadow_params, &coords, &coords, &coords, &coords, &coords, &coords, 1, &raw_bytes, null));
 }
+
+test "anvil_image_abgr_to_argb_copy accepts zero pixel_count with null buffers and rejects positive pixel_count with null buffers" {
+    var raw_bytes: [4]u8 = [_]u8{0} ** 4;
+    var raw_u32: [1]u32 = .{0};
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.fallback_required),
+        anvil.batch_exports.anvil_image_abgr_to_argb_copy(null, null, 0, 0, null),
+    );
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.invalid_arg),
+        anvil.batch_exports.anvil_image_abgr_to_argb_copy(null, &raw_u32, 1, 0, null),
+    );
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.invalid_arg),
+        anvil.batch_exports.anvil_image_abgr_to_argb_copy(&raw_bytes, null, 1, 0, null),
+    );
+}

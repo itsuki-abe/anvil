@@ -139,9 +139,6 @@ pub export fn anvil_image_abgr_to_argb_copy(
     if (pixel_count > 0 and (src_pixels_abgr_ptr == null or dst_argb_ints == null)) {
         return @intFromEnum(abi.ErrorCode.invalid_arg);
     }
-    if (src_pixels_abgr_ptr == null or dst_argb_ints == null) {
-        return @intFromEnum(abi.ErrorCode.invalid_arg);
-    }
     return @intFromEnum(abi.ErrorCode.fallback_required);
 }
 
