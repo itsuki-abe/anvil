@@ -7,6 +7,10 @@
 extern "C" {
 #endif
 
+#ifndef ANVIL_ERR_CAPACITY_EXCEEDED
+#define ANVIL_ERR_CAPACITY_EXCEEDED 4
+#endif
+
 typedef enum AnvilShaderFaultMode {
     ANVIL_SHADER_FAULT_NONE = 0,
     ANVIL_SHADER_FAULT_SKIP_INCLUDES = 1,

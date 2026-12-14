@@ -1,5 +1,9 @@
 const std = @import("std");
 const abi = @import("abi");
+const cpu_features = @import("../spatial/cpu_features.zig");
+pub const properties_parser = @import("properties_parser.zig");
+pub const glsl_preprocessor = @import("glsl_preprocessor.zig");
+pub const shadow_cull = @import("shadow_cull.zig");
 
 pub const ShaderFaultMode = enum(u32) {
     none = 0,
@@ -135,13 +139,34 @@ pub export fn anvil_shader_parse_properties(
     spans_cap: u32,
     out_spans_count: ?*u32,
 ) callconv(.c) i32 {
-    _ = utf8_len;
-    _ = norm_buf_cap;
-    _ = spans_cap;
     if (utf8_ptr == null or norm_buf_ptr == null or out_norm_len == null or out_spans == null or out_spans_count == null) {
         return @intFromEnum(abi.ErrorCode.invalid_arg);
     }
-    return @intFromEnum(abi.ErrorCode.fallback_required);
+    out_norm_len.?.* = 0;
+    out_spans_count.?.* = 0;
+
+    if (utf8_len > 0 and @intFromPtr(utf8_ptr.?) == @intFromPtr(norm_buf_ptr.?)) {
+        return @intFromEnum(abi.ErrorCode.fallback_required);
+    }
+
+    var empty_u8: [0]u8 = .{};
+    var empty_spans: [0]properties_parser.PropertySpan = .{};
+    const src_slice: []const u8 = if (utf8_len == 0) empty_u8[0..] else utf8_ptr.?[0..utf8_len];
+    const norm_slice: []u8 = if (norm_buf_cap == 0) empty_u8[0..] else norm_buf_ptr.?[0..norm_buf_cap];
+    const spans_ptr: [*]properties_parser.PropertySpan = @ptrCast(out_spans.?);
+    const spans_slice: []properties_parser.PropertySpan = if (spans_cap == 0) empty_spans[0..] else spans_ptr[0..spans_cap];
+
+    const res = properties_parser.parseProperties(src_slice, norm_slice, spans_slice) catch |err| {
+        return @intFromEnum(switch (err) {
+            error.InvalidArg => abi.ErrorCode.invalid_arg,
+            error.BufferTooSmall => abi.ErrorCode.buffer_too_small,
+            error.FallbackRequired => abi.ErrorCode.fallback_required,
+        });
+    };
+
+    out_norm_len.?.* = res.norm_len;
+    out_spans_count.?.* = res.spans_count;
+    return @intFromEnum(abi.ErrorCode.ok);
 }
 
 pub export fn anvil_shader_preprocess_glsl(
@@ -156,14 +181,46 @@ pub export fn anvil_shader_preprocess_glsl(
     out_directives: ?*ShaderDirectives,
     out_stats: ?*ShaderStats,
 ) callconv(.c) i32 {
-    _ = blob_utf8_len;
-    _ = file_count;
-    _ = out_glsl_cap;
-    _ = out_stats;
     if (blob_utf8_ptr == null or files == null or cfg == null or out_glsl_utf8 == null or out_glsl_len == null or out_directives == null) {
         return @intFromEnum(abi.ErrorCode.invalid_arg);
     }
-    return @intFromEnum(abi.ErrorCode.fallback_required);
+    out_glsl_len.?.* = 0;
+    out_directives.?.* = std.mem.zeroes(ShaderDirectives);
+
+    if (blob_utf8_len > 0 and @intFromPtr(blob_utf8_ptr.?) == @intFromPtr(out_glsl_utf8.?)) {
+        return @intFromEnum(abi.ErrorCode.fallback_required);
+    }
+    if (file_count == 0) {
+        return @intFromEnum(abi.ErrorCode.invalid_arg);
+    }
+
+    var empty_u8: [0]u8 = .{};
+    const blob_slice: []const u8 = if (blob_utf8_len == 0) empty_u8[0..] else blob_utf8_ptr.?[0..blob_utf8_len];
+    const files_ptr: [*]const glsl_preprocessor.FileEntry = @ptrCast(files.?);
+    const files_slice = files_ptr[0..file_count];
+    const out_slice: []u8 = if (out_glsl_cap == 0) empty_u8[0..] else out_glsl_utf8.?[0..out_glsl_cap];
+    const pp_cfg: glsl_preprocessor.PreprocessConfig = @bitCast(cfg.?.*);
+
+    const res = glsl_preprocessor.preprocessGlsl(blob_slice, files_slice, pp_cfg, out_slice) catch |err| {
+        return @intFromEnum(switch (err) {
+            error.InvalidArg => abi.ErrorCode.invalid_arg,
+            error.BufferTooSmall => abi.ErrorCode.buffer_too_small,
+            error.FallbackRequired => abi.ErrorCode.fallback_required,
+        });
+    };
+
+    out_glsl_len.?.* = res.out_len;
+    out_directives.?.* = @bitCast(res.directives);
+    if (out_stats) |st| {
+        st.* = .{
+            .shaders_preprocessed = 1,
+            .bytes_scanned = res.bytes_scanned,
+            .includes_expanded = res.includes_expanded,
+            .shadow_candidates_tested = 0,
+            .shadow_casters_emitted = 0,
+        };
+    }
+    return @intFromEnum(abi.ErrorCode.ok);
 }
 
 pub export fn anvil_cull_shadow_cascade(
@@ -178,12 +235,265 @@ pub export fn anvil_cull_shadow_cascade(
     out_caster_flags: ?[*]u8,
     out_stats: ?*ShaderStats,
 ) callconv(.c) i32 {
-    _ = out_stats;
-    if (params == null) {
-        return @intFromEnum(abi.ErrorCode.invalid_arg);
-    }
+    const p = params orelse return @intFromEnum(abi.ErrorCode.invalid_arg);
     if (count > 0 and (min_x == null or min_y == null or min_z == null or max_x == null or max_y == null or max_z == null or out_caster_flags == null)) {
         return @intFromEnum(abi.ErrorCode.invalid_arg);
     }
-    return @intFromEnum(abi.ErrorCode.fallback_required);
+
+    const cull_params: shadow_cull.ShadowCascadeParams = @bitCast(p.*);
+    const res = shadow_cull.cullShadowCascade(
+        cull_params,
+        min_x,
+        min_y,
+        min_z,
+        max_x,
+        max_y,
+        max_z,
+        count,
+        out_caster_flags,
+    ) catch |err| {
+        return @intFromEnum(switch (err) {
+            error.InvalidArg => abi.ErrorCode.invalid_arg,
+            error.FallbackRequired => abi.ErrorCode.fallback_required,
+        });
+    };
+
+    if (out_stats) |st| {
+        st.* = .{
+            .shaders_preprocessed = 0,
+            .bytes_scanned = 0,
+            .includes_expanded = 0,
+            .shadow_candidates_tested = res.candidates_tested,
+            .shadow_casters_emitted = res.casters_emitted,
+        };
+    }
+    return @intFromEnum(abi.ErrorCode.ok);
+}
+
+test "properties parser joins line continuations, skips comments, and enforces capacity limits" {
+    const src =
+        "# comment header\r\n" ++
+        "\n" ++
+        "  shadowMapResolution = 2048  \r\n" ++
+        "profile.HIGH=SHADOWS \\\r\n" ++
+        "  BLOOM \\\n" ++
+        "\tSSR\n" ++
+        "   # indented comment\n" ++
+        "sunPathRotation = -35.0\n";
+
+    var norm_buf: [256]u8 = undefined;
+    var norm_len: u32 = 0;
+    var spans: [8]ShaderPropertySpan = undefined;
+    var spans_count: u32 = 0;
+
+    const rc = anvil_shader_parse_properties(
+        src.ptr,
+        @intCast(src.len),
+        &norm_buf,
+        norm_buf.len,
+        &norm_len,
+        &spans,
+        spans.len,
+        &spans_count,
+    );
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), rc);
+    try std.testing.expectEqual(@as(u32, 3), spans_count);
+    try std.testing.expectEqualStrings("shadowMapResolution", norm_buf[spans[0].key_offset .. spans[0].key_offset + spans[0].key_len]);
+    try std.testing.expectEqualStrings("2048", norm_buf[spans[0].val_offset .. spans[0].val_len + spans[0].val_offset]);
+    try std.testing.expectEqualStrings("profile.HIGH", norm_buf[spans[1].key_offset .. spans[1].key_offset + spans[1].key_len]);
+    try std.testing.expectEqualStrings("SHADOWS BLOOM SSR", norm_buf[spans[1].val_offset .. spans[1].val_offset + spans[1].val_len]);
+    try std.testing.expectEqualStrings("sunPathRotation", norm_buf[spans[2].key_offset .. spans[2].key_offset + spans[2].key_len]);
+    try std.testing.expectEqualStrings("-35.0", norm_buf[spans[2].val_offset .. spans[2].val_offset + spans[2].val_len]);
+
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.buffer_too_small),
+        anvil_shader_parse_properties(src.ptr, @intCast(src.len), &norm_buf, 12, &norm_len, &spans, spans.len, &spans_count),
+    );
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.buffer_too_small),
+        anvil_shader_parse_properties(src.ptr, @intCast(src.len), &norm_buf, norm_buf.len, &norm_len, &spans, 2, &spans_count),
+    );
+}
+
+test "glsl preprocessor resolves nested includes, extracts directives, adapts legacy GLSL, and enforces fault controls" {
+    const p0 = "shaders/lib/math.glsl";
+    const d0 = "float anvilGain(float x) { return x * 1.0; }\n";
+    const p1 = "shaders/lib/lighting.glsl";
+    const d1 = "#include \"./math.glsl\"\nvec3 anvilApplyLighting(vec3 c, float s) { return c * anvilGain(s); }\n";
+    const p2 = "shaders/gbuffers_terrain.fsh";
+    const d2 =
+        "#version 120\n" ++
+        "#include \"/lib/lighting.glsl\"\n" ++
+        "uniform sampler2D texture;\n" ++
+        "uniform float sunAngle;\n" ++
+        "varying vec2 texcoord;\n" ++
+        "\x2f\x2a RENDERTARGETS: 0,1,3 \x2a\x2f\n" ++
+        "const int shadowMapResolution = 2048;\n" ++
+        "const float shadowDistance = 128.0;\n" ++
+        "const float sunPathRotation = -35.0;\n" ++
+        "const float ambientOcclusionLevel = 0.8;\n" ++
+        "const bool shadowHardwareFiltering = true;\n" ++
+        "void main() {\n" ++
+        "    vec4 sampleColor = texture2D(texture, texcoord);\n" ++
+        "    gl_FragData[0] = vec4(anvilApplyLighting(sampleColor.rgb, 1.0 + sunAngle * 0.0), sampleColor.a);\n" ++
+        "}\n";
+
+    const blob = p0 ++ d0 ++ p1 ++ d1 ++ p2 ++ d2;
+    const off_p0: u32 = 0;
+    const off_d0: u32 = off_p0 + @as(u32, p0.len);
+    const off_p1: u32 = off_d0 + @as(u32, d0.len);
+    const off_d1: u32 = off_p1 + @as(u32, p1.len);
+    const off_p2: u32 = off_d1 + @as(u32, d1.len);
+    const off_d2: u32 = off_p2 + @as(u32, p2.len);
+
+    const files = [_]ShaderFileEntry{
+        .{ .path_offset = off_p0, .path_len = @intCast(p0.len), .data_offset = off_d0, .data_len = @intCast(d0.len) },
+        .{ .path_offset = off_p1, .path_len = @intCast(p1.len), .data_offset = off_d1, .data_len = @intCast(d1.len) },
+        .{ .path_offset = off_p2, .path_len = @intCast(p2.len), .data_offset = off_d2, .data_len = @intCast(d2.len) },
+    };
+
+    var cfg: ShaderPreprocessConfig = .{
+        .entry_file_index = 2,
+        .stage_kind = @intFromEnum(ShaderStageKind.fragment),
+        .max_include_depth = 32,
+        .target_glsl_version = 450,
+        .flags = ANVIL_SHADER_FLAG_ADAPT_LEGACY_GLSL,
+        .fault_mode = @intFromEnum(ShaderFaultMode.none),
+    };
+
+    var out_buf: [4096]u8 = undefined;
+    var out_len: u32 = 0;
+    var directives: ShaderDirectives = undefined;
+    var stats: ShaderStats = undefined;
+
+    const rc = anvil_shader_preprocess_glsl(
+        blob.ptr,
+        @intCast(blob.len),
+        &files,
+        files.len,
+        &cfg,
+        &out_buf,
+        out_buf.len,
+        &out_len,
+        &directives,
+        &stats,
+    );
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), rc);
+    try std.testing.expectEqual(@as(u32, 3), directives.drawbuffers_count);
+    try std.testing.expectEqual(@as(u8, 0), directives.render_targets[0]);
+    try std.testing.expectEqual(@as(u8, 1), directives.render_targets[1]);
+    try std.testing.expectEqual(@as(u8, 3), directives.render_targets[2]);
+    try std.testing.expectEqual(@as(u32, 0b1011), directives.rendertargets_mask);
+    try std.testing.expectEqual(@as(u32, 2048), directives.shadow_map_resolution);
+    try std.testing.expectEqual(@as(u32, @bitCast(@as(f32, 128.0))), directives.shadow_distance_f32_bits);
+    try std.testing.expectEqual(@as(u32, @bitCast(@as(f32, -35.0))), directives.sun_path_rotation_f32_bits);
+    try std.testing.expectEqual(@as(u32, @bitCast(@as(f32, 0.8))), directives.ambient_occlusion_level_f32_bits);
+    try std.testing.expectEqual(@as(u32, 2), directives.includes_resolved);
+    try std.testing.expect((directives.directive_flags & ANVIL_SHADER_FLAG_SHADOW_HW_FILTERING) != 0);
+    try std.testing.expect((directives.directive_flags & ANVIL_SHADER_FLAG_LEGACY_LOWERED) != 0);
+    try std.testing.expect(std.mem.startsWith(u8, out_buf[0..out_len], "#version 450\n"));
+    try std.testing.expect(std.mem.indexOf(u8, out_buf[0..out_len], "uniform AnvilPackUniforms") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf[0..out_len], "texture(anvil_sampler_texture, texcoord)") != null);
+
+    cfg.fault_mode = @intFromEnum(ShaderFaultMode.skip_includes);
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        anvil_shader_preprocess_glsl(blob.ptr, @intCast(blob.len), &files, files.len, &cfg, &out_buf, out_buf.len, &out_len, &directives, null),
+    );
+    try std.testing.expectEqual(@as(u32, 0), directives.includes_resolved);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf[0..out_len], "float anvilGain") == null);
+
+    cfg.fault_mode = @intFromEnum(ShaderFaultMode.drop_rendertargets);
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        anvil_shader_preprocess_glsl(blob.ptr, @intCast(blob.len), &files, files.len, &cfg, &out_buf, out_buf.len, &out_len, &directives, null),
+    );
+    try std.testing.expectEqual(@as(u32, 0), directives.drawbuffers_count);
+    try std.testing.expectEqual(@as(u32, 0), directives.rendertargets_mask);
+}
+
+test "shadow cascade culler matches across AVX2 and baseline SIMD levels plus fault control" {
+    defer _ = cpu_features.setSimdOverride(@intFromEnum(cpu_features.SimdOverride.auto));
+
+    var params: ShadowCascadeParams = std.mem.zeroes(ShadowCascadeParams);
+    params.cam_x = 10.0;
+    params.cam_y = 64.0;
+    params.cam_z = 10.0;
+    params.max_shadow_dist_sq = 400.0;
+    params.plane_count = 12;
+    params.fault_mode = @intFromEnum(ShaderFaultMode.none);
+
+    const plane_floats = [_][4]f32{
+        .{ 1.0, 0.0, 0.0, 16.0 },
+        .{ -1.0, 0.0, 0.0, 16.0 },
+        .{ 0.0, 1.0, 0.0, 16.0 },
+        .{ 0.0, -1.0, 0.0, 16.0 },
+        .{ 0.0, 0.0, 1.0, 16.0 },
+        .{ 0.0, 0.0, -1.0, 16.0 },
+        .{ 0.70710677, 0.0, 0.70710677, 14.0 },
+        .{ -0.70710677, 0.0, 0.70710677, 14.0 },
+        .{ 0.0, 0.70710677, 0.70710677, 14.0 },
+        .{ 0.0, -0.70710677, 0.70710677, 14.0 },
+        .{ 0.57735026, 0.57735026, -0.57735026, 18.0 },
+        .{ -0.57735026, -0.57735026, 0.57735026, 18.0 },
+    };
+    for (plane_floats, 0..) |pl, idx| {
+        params.planes_f32_bits[idx * 4 + 0] = @bitCast(pl[0]);
+        params.planes_f32_bits[idx * 4 + 1] = @bitCast(pl[1]);
+        params.planes_f32_bits[idx * 4 + 2] = @bitCast(pl[2]);
+        params.planes_f32_bits[idx * 4 + 3] = @bitCast(pl[3]);
+    }
+
+    const n = 27;
+    var min_x: [n]f64 = undefined;
+    var min_y: [n]f64 = undefined;
+    var min_z: [n]f64 = undefined;
+    var max_x: [n]f64 = undefined;
+    var max_y: [n]f64 = undefined;
+    var max_z: [n]f64 = undefined;
+    for (0..n) |i| {
+        const fi = @as(f64, @floatFromInt(i));
+        const ox = 2.0 + (fi - 10.0) * 1.75;
+        const oy = 64.0 + @mod(fi, 5.0) - 2.0;
+        const oz = 10.0 + (fi - 12.0) * 1.5;
+        min_x[i] = ox;
+        min_y[i] = oy;
+        min_z[i] = oz;
+        max_x[i] = ox + 1.0;
+        max_y[i] = oy + 1.5;
+        max_z[i] = oz + 1.0;
+    }
+
+    var flags_auto: [n]u8 = undefined;
+    var flags_base: [n]u8 = undefined;
+    var stats_auto: ShaderStats = undefined;
+    var stats_base: ShaderStats = undefined;
+
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        anvil_cull_shadow_cascade(&params, &min_x, &min_y, &min_z, &max_x, &max_y, &max_z, n, &flags_auto, &stats_auto),
+    );
+
+    _ = cpu_features.setSimdOverride(@intFromEnum(cpu_features.SimdOverride.force_baseline));
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        anvil_cull_shadow_cascade(&params, &min_x, &min_y, &min_z, &max_x, &max_y, &max_z, n, &flags_base, &stats_base),
+    );
+    try std.testing.expectEqualSlices(u8, &flags_base, &flags_auto);
+    try std.testing.expectEqual(stats_base.shadow_casters_emitted, stats_auto.shadow_casters_emitted);
+    try std.testing.expect(stats_auto.shadow_casters_emitted > 0);
+
+    params.fault_mode = @intFromEnum(ShaderFaultMode.cull_all_shadow_casters);
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        anvil_cull_shadow_cascade(&params, &min_x, &min_y, &min_z, &max_x, &max_y, &max_z, n, &flags_auto, &stats_auto),
+    );
+    try std.testing.expectEqual(@as(u64, 0), stats_auto.shadow_casters_emitted);
+    for (flags_auto) |f| {
+        try std.testing.expectEqual(@as(u8, 0), f);
+    }
+}
+
+test {
+    std.testing.refAllDecls(@This());
 }
