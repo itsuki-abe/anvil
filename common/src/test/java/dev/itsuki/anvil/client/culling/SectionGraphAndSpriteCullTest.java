@@ -5,6 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import net.minecraft.client.renderer.chunk.SectionMesh;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertAll;
 
 import com.mojang.blaze3d.platform.Transparency;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
@@ -1777,6 +1781,201 @@ class SectionGraphAndSpriteCullTest {
             assertNotNull(harness.getOctree());
             assertEquals(0, harness.syncRebuilds() - beforePostMoveStationary);
             assertFalse(harness.consumeFrustumUpdate());
+        } finally {
+            globalReg.activateRuntime(true, "loaded", prevClientActive);
+        }
+    }
+
+    @Test
+    void sectionOcclusionGraphFrustumCaptureFreezesCapturedDebugGraphAndRecoversOnUncapture() throws Exception {
+        AnvilBootstrap.initializeRuntime();
+        ModuleRegistry globalReg = ModuleRegistry.global();
+        boolean prevClientActive = globalReg.isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING);
+        globalReg.activateRuntime(true, "loaded", true);
+        globalReg.setForceFallbackOverride(false);
+        globalReg.setModuleDispatchFallbackOverride(AnvilModuleId.CLIENT_CULLING, false);
+
+        SectionOcclusionGraph pureGraph = new SectionOcclusionGraph();
+        ViewArea pureArea = buildHeadlessViewArea(pureGraph, 4, -4, 19);
+        SectionOcclusionGraph vanillaGraph = new SectionOcclusionGraph();
+        ViewArea viewArea = buildHeadlessViewArea(vanillaGraph, 4, -4, 19);
+        SectionMesh sealedOpaqueMesh = (d1, d2) -> false;
+
+        try (HarnessBinding harness = new HarnessBinding(vanillaGraph)) {
+            pureGraph.waitAndReset(pureArea);
+            pureArea.repositionCamera(SectionPos.of(0, 4, 0));
+            pureGraph.invalidate();
+
+            harness.waitAndReset(viewArea);
+            viewArea.repositionCamera(SectionPos.of(0, 4, 0));
+            harness.invalidate();
+
+            for (SectionRenderDispatcher.RenderSection sec : pureArea.getSections()) {
+                long node = sec.getSectionNode();
+                int dx = Math.abs(SectionPos.x(node));
+                int dy = Math.abs(SectionPos.y(node) - 4);
+                int dz = Math.abs(SectionPos.z(node));
+                sec.sectionMesh.set((dx + dy + dz == 1) ? sealedOpaqueMesh : CompiledSectionMesh.EMPTY);
+            }
+            for (SectionRenderDispatcher.RenderSection sec : viewArea.getSections()) {
+                long node = sec.getSectionNode();
+                int dx = Math.abs(SectionPos.x(node));
+                int dy = Math.abs(SectionPos.y(node) - 4);
+                int dz = Math.abs(SectionPos.z(node));
+                sec.sectionMesh.set((dx + dy + dz == 1) ? sealedOpaqueMesh : CompiledSectionMesh.EMPTY);
+            }
+
+            SectionRenderDispatcher.RenderSection pureOutsideSection = pureArea.getRenderSectionAt(new BlockPos(40, 72, 8));
+            SectionRenderDispatcher.RenderSection originSection = viewArea.getRenderSectionAt(new BlockPos(8, 72, 8));
+            SectionRenderDispatcher.RenderSection outsideSection = viewArea.getRenderSectionAt(new BlockPos(40, 72, 8));
+            assertNotNull(pureOutsideSection);
+            assertNotNull(originSection);
+            assertNotNull(outsideSection);
+
+            Matrix4f proj = new Matrix4f().ortho(-512.0F, 512.0F, -512.0F, 512.0F, -512.0F, 512.0F);
+            TestAccessorFrustum capturedFrustum = new TestAccessorFrustum(new Matrix4f(), proj);
+            capturedFrustum.prepare(8.0D, 72.0D, 8.0D);
+
+            CameraRenderState originCam = new CameraRenderState();
+            originCam.pos = new Vec3(8.0D, 72.0D, 8.0D);
+            originCam.blockPos = new BlockPos(8, 72, 8);
+            originCam.smartCull = true;
+            originCam.isFrustumCaptured = false;
+            originCam.cullFrustum = capturedFrustum;
+
+            ChunkLoadingRenderState initialLoading = new ChunkLoadingRenderState();
+            for (int cx = -4; cx <= 4; cx++) {
+                for (int cz = -4; cz <= 4; cz++) {
+                    initialLoading.addedLoadedChunks.add(ChunkPos.pack(cx, cz));
+                }
+            }
+
+            pureGraph.update(originCam, 90, initialLoading);
+            for (int spin = 0; spin < 200 && !pureGraph.consumeFrustumUpdate(); spin++) {
+                Thread.sleep(5L);
+            }
+            Octree pureCapturedOctree = pureGraph.getOctree();
+            assertNotNull(pureCapturedOctree);
+            assertNull(pureGraph.getNode(pureOutsideSection));
+
+            harness.update(originCam, 90, initialLoading);
+            assertTrue(harness.consumeFrustumUpdate());
+
+            List<SectionRenderDispatcher.RenderSection> visible = new ArrayList<>(64);
+            List<SectionRenderDispatcher.RenderSection> nearby = new ArrayList<>(64);
+            harness.addSectionsInFrustum(capturedFrustum, visible, nearby);
+            assertFalse(visible.isEmpty());
+            List<SectionRenderDispatcher.RenderSection> capturedVisible = List.copyOf(visible);
+
+            for (SectionRenderDispatcher.RenderSection sec : capturedVisible) {
+                assertNotNull(harness.getNode(sec));
+            }
+            Octree capturedOctree = harness.getOctree();
+            SectionOcclusionGraph.Node capturedOriginNode = harness.getNode(originSection);
+            assertNotNull(capturedOctree);
+            assertNotNull(capturedOriginNode);
+            assertNull(harness.getNode(outsideSection));
+            assertEquals(1, harness.syncRebuilds());
+            assertFalse(harness.consumeFrustumUpdate());
+
+            CameraRenderState capturedMovedCam = new CameraRenderState();
+            capturedMovedCam.pos = new Vec3(15.0D, 72.0D, 8.0D);
+            capturedMovedCam.blockPos = new BlockPos(15, 72, 8);
+            capturedMovedCam.smartCull = false;
+            capturedMovedCam.isFrustumCaptured = true;
+            capturedMovedCam.cullFrustum = capturedFrustum;
+
+            pureGraph.update(capturedMovedCam, 90, new ChunkLoadingRenderState());
+            assertSame(pureCapturedOctree, pureGraph.getOctree());
+            assertNull(pureGraph.getNode(pureOutsideSection));
+
+            int beforeCapturedMove = harness.syncRebuilds();
+            harness.update(capturedMovedCam, 90, new ChunkLoadingRenderState());
+            for (SectionRenderDispatcher.RenderSection sec : capturedVisible) {
+                harness.getNode(sec);
+            }
+            Octree afterMoveOctree = harness.getOctree();
+            SectionOcclusionGraph.Node afterMoveOriginNode = harness.getNode(originSection);
+            SectionOcclusionGraph.Node afterMoveOutsideNode = harness.getNode(outsideSection);
+            int moveRebuilds = harness.syncRebuilds() - beforeCapturedMove;
+
+            pureGraph.invalidate();
+            for (int frame = 0; frame < 10; frame++) {
+                pureGraph.update(capturedMovedCam, 90, new ChunkLoadingRenderState());
+            }
+            assertSame(pureCapturedOctree, pureGraph.getOctree());
+            assertNull(pureGraph.getNode(pureOutsideSection));
+
+            harness.invalidate();
+            harness.schedulePropagationFrom(originSection);
+            int beforeInvalidateLoop = harness.syncRebuilds();
+            for (int frame = 0; frame < 10; frame++) {
+                harness.update(capturedMovedCam, 90, new ChunkLoadingRenderState());
+                for (SectionRenderDispatcher.RenderSection sec : capturedVisible) {
+                    harness.getNode(sec);
+                }
+                harness.getOctree();
+            }
+            int stationaryRebuilds = harness.syncRebuilds() - beforeInvalidateLoop;
+            Octree afterInvalidateOctree = harness.getOctree();
+            SectionOcclusionGraph.Node afterInvalidateOutsideNode = harness.getNode(outsideSection);
+
+            assertAll(
+                () -> assertEquals(0, moveRebuilds, "rebuildsOnCapturedObserverMove"),
+                () -> assertSame(capturedOctree, afterMoveOctree, "capturedOctreePreservedOnMove"),
+                () -> assertSame(capturedOriginNode, afterMoveOriginNode, "capturedOriginNodePreservedOnMove"),
+                () -> assertNull(afterMoveOutsideNode, "outsideNodeRemainsNullOnCapturedMove"),
+                () -> assertEquals(0, stationaryRebuilds, "rebuildsAcross10StationaryFramesAfterInvalidate"),
+                () -> assertSame(capturedOctree, afterInvalidateOctree, "capturedOctreePreservedAfterInvalidate"),
+                () -> assertNull(afterInvalidateOutsideNode, "outsideNodeRemainsNullAfterInvalidate")
+            );
+
+            TestAccessorFrustum uncapturedMovedFrustum = new TestAccessorFrustum(new Matrix4f(), proj);
+            uncapturedMovedFrustum.prepare(15.0D, 72.0D, 8.0D);
+            CameraRenderState uncapturedMovedCam = new CameraRenderState();
+            uncapturedMovedCam.pos = new Vec3(15.0D, 72.0D, 8.0D);
+            uncapturedMovedCam.blockPos = new BlockPos(15, 72, 8);
+            uncapturedMovedCam.smartCull = false;
+            uncapturedMovedCam.isFrustumCaptured = false;
+            uncapturedMovedCam.cullFrustum = uncapturedMovedFrustum;
+
+            int beforeUncapture = harness.syncRebuilds();
+            harness.update(uncapturedMovedCam, 90, new ChunkLoadingRenderState());
+            assertTrue(harness.consumeFrustumUpdate());
+            visible.clear();
+            nearby.clear();
+            harness.addSectionsInFrustum(uncapturedMovedFrustum, visible, nearby);
+            assertTrue(visible.contains(outsideSection));
+            for (SectionRenderDispatcher.RenderSection sec : visible) {
+                assertNotNull(harness.getNode(sec));
+            }
+            Octree uncapturedOctree = harness.getOctree();
+            assertEquals(1, harness.syncRebuilds() - beforeUncapture);
+            assertNotSame(capturedOctree, uncapturedOctree);
+            assertNotNull(harness.getNode(outsideSection));
+            assertFalse(harness.consumeFrustumUpdate());
+
+            harness.update(originCam, 90, new ChunkLoadingRenderState());
+            assertTrue(harness.consumeFrustumUpdate());
+            visible.clear();
+            nearby.clear();
+            harness.addSectionsInFrustum(capturedFrustum, visible, nearby);
+            List<SectionRenderDispatcher.RenderSection> lazyCapturedVisible = List.copyOf(visible);
+
+            int beforeLazyCapture = harness.syncRebuilds();
+            harness.update(capturedMovedCam, 90, new ChunkLoadingRenderState());
+            harness.invalidate();
+            for (int frame = 0; frame < 10; frame++) {
+                if (frame > 0) {
+                    harness.update(capturedMovedCam, 90, new ChunkLoadingRenderState());
+                }
+                for (SectionRenderDispatcher.RenderSection sec : lazyCapturedVisible) {
+                    assertNotNull(harness.getNode(sec));
+                }
+                assertNotNull(harness.getOctree());
+            }
+            assertEquals(1, harness.syncRebuilds() - beforeLazyCapture);
+            assertNull(harness.getNode(outsideSection));
         } finally {
             globalReg.activateRuntime(true, "loaded", prevClientActive);
         }
