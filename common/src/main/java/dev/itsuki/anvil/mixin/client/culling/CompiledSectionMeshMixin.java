@@ -35,7 +35,7 @@ public abstract class CompiledSectionMeshMixin implements AnvilCompiledSectionMe
                 this.anvil$visibilityMask = raw.length > 0 ? (raw[0] & CullingLayouts.ANVIL_SEC_VIS_MASK_ALL) : 0L;
             }
         }
-        if (results != null && !results.renderedLayers.isEmpty()) {
+        if (results != null && !results.renderedLayers.isEmpty() && !AnvilAnimatedSpriteTracker.isChunkRenderConflictYielded()) {
             AnvilAnimatedSpriteTracker.AtlasUvTable table = AnvilAnimatedSpriteTracker.currentBlocksUvTable();
             if (table != null) {
                 this.anvil$animatedSpriteWords = table.scanMeshBakedQuadTrailers(results.renderedLayers);

@@ -29,6 +29,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.client.Camera;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.core.SectionPos;
+import net.minecraft.client.renderer.state.level.ChunkLoadingRenderState;
+import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
+import net.minecraft.client.renderer.ViewArea;
+import net.minecraft.client.renderer.SectionOcclusionGraph;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.SubmitNodeStorage;
@@ -233,6 +240,8 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
                 restoredImg,
                 "culling-restored-" + context.requestedBackend()
             );
+
+            context.runOnClient(CullingClientHarnessSuite::verifyLiveSectionGraphFallbackLifecycle);
 
             DeterministicClientScene.SceneInfo scene = context.scene();
             int expectedFgEntities = scene.foregroundArmorStandIds().size();
@@ -463,6 +472,130 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
             closeQuietly(sectionFaultImg);
             closeQuietly(nativeImg);
             closeQuietly(fallbackImg);
+        }
+    }
+
+    private static void verifyLiveSectionGraphFallbackLifecycle(Minecraft mc) {
+        SectionOcclusionGraph probe = new SectionOcclusionGraph();
+        ViewArea probeArea = new ViewArea(
+            mc.levelRenderer.sectionRenderDispatcher(),
+            mc.level.getMinY(),
+            mc.level.getMaxY(),
+            mc.level.getMinSectionY(),
+            mc.level.getMaxSectionY(),
+            2,
+            probe
+        );
+        try {
+            int centerSecY = 4;
+            int detachedSecX = 1;
+            int detachedSecY = 5;
+            int detachedSecZ = 0;
+            double detachedCamX = detachedSecX * 16.0D + 8.0D;
+            double detachedCamY = detachedSecY * 16.0D + 6.0D;
+            double detachedCamZ = detachedSecZ * 16.0D + 8.0D;
+
+            Frustum baseFrustum = mc.gameRenderer.mainCamera().getCullFrustum();
+            Frustum detachedFrustum = new Frustum(baseFrustum);
+            detachedFrustum.prepare(detachedCamX, detachedCamY, detachedCamZ);
+
+            CameraRenderState detachedCam = new CameraRenderState();
+            detachedCam.pos = new Vec3(detachedCamX, detachedCamY, detachedCamZ);
+            detachedCam.blockPos = new BlockPos(detachedSecX * 16 + 8, detachedSecY * 16 + 6, detachedSecZ * 16 + 8);
+            detachedCam.smartCull = true;
+            detachedCam.cullFrustum = detachedFrustum;
+
+            ChunkLoadingRenderState allNearLoaded = new ChunkLoadingRenderState();
+            for (int dx = -2; dx <= 2; dx++) {
+                for (int dz = -2; dz <= 2; dz++) {
+                    allNearLoaded.addedLoadedChunks.add(ChunkPos.pack(dx, dz));
+                }
+            }
+
+            probe.waitAndReset(probeArea);
+            probeArea.repositionCamera(SectionPos.of(0, centerSecY, 0));
+            for (SectionRenderDispatcher.RenderSection sec : probeArea.getSections()) {
+                sec.sectionMesh.set(CompiledSectionMesh.EMPTY);
+            }
+            probe.update(detachedCam, 90, allNearLoaded);
+
+            ObjectArrayList<SectionRenderDispatcher.RenderSection> postResetVis = new ObjectArrayList<>();
+            ObjectArrayList<SectionRenderDispatcher.RenderSection> postResetNear = new ObjectArrayList<>();
+            probe.addSectionsInFrustum(detachedFrustum, postResetVis, postResetNear);
+            if (postResetVis.isEmpty()) {
+                throw new AssertionError(
+                    "Expected non-empty Vanilla fallback sections immediately after waitAndReset on detached camera, got 0"
+                );
+            }
+
+            Frustum originFrustum = new Frustum(baseFrustum);
+            originFrustum.prepare(8.0D, centerSecY * 16.0D + 6.0D, 8.0D);
+            CameraRenderState originCam = new CameraRenderState();
+            originCam.pos = new Vec3(8.0D, centerSecY * 16.0D + 6.0D, 8.0D);
+            originCam.blockPos = new BlockPos(8, centerSecY * 16 + 6, 8);
+            originCam.smartCull = true;
+            originCam.cullFrustum = originFrustum;
+
+            probe.waitAndReset(probeArea);
+            probeArea.repositionCamera(SectionPos.of(0, centerSecY, 0));
+            for (SectionRenderDispatcher.RenderSection sec : probeArea.getSections()) {
+                sec.sectionMesh.set(CompiledSectionMesh.EMPTY);
+            }
+            probe.update(originCam, 90, allNearLoaded);
+            ObjectArrayList<SectionRenderDispatcher.RenderSection> nativeVis = new ObjectArrayList<>();
+            ObjectArrayList<SectionRenderDispatcher.RenderSection> nativeNear = new ObjectArrayList<>();
+            probe.addSectionsInFrustum(originFrustum, nativeVis, nativeNear);
+            if (nativeVis.isEmpty()) {
+                throw new AssertionError("Expected native traversal to populate visible sections at origin");
+            }
+
+            ObjectArrayList<SectionRenderDispatcher.RenderSection> shellSections = new ObjectArrayList<>(6);
+            for (SectionRenderDispatcher.RenderSection sec : probeArea.getSections()) {
+                long node = sec.getSectionNode();
+                int manhattan = Math.abs(SectionPos.x(node) - detachedSecX)
+                    + Math.abs(SectionPos.y(node) - detachedSecY)
+                    + Math.abs(SectionPos.z(node) - detachedSecZ);
+                if (manhattan == 1) {
+                    sec.sectionMesh.set(CompiledSectionMesh.UNCOMPILED);
+                    shellSections.add(sec);
+                } else {
+                    sec.sectionMesh.set(CompiledSectionMesh.EMPTY);
+                }
+            }
+            if (shellSections.size() != 6) {
+                throw new AssertionError("Expected 6 shell neighbors around detached camera section, got " + shellSections.size());
+            }
+
+            probe.update(detachedCam, 90, new ChunkLoadingRenderState());
+            ObjectArrayList<SectionRenderDispatcher.RenderSection> fallbackFrame1Vis = new ObjectArrayList<>();
+            ObjectArrayList<SectionRenderDispatcher.RenderSection> fallbackFrame1Near = new ObjectArrayList<>();
+            probe.addSectionsInFrustum(detachedFrustum, fallbackFrame1Vis, fallbackFrame1Near);
+            if (fallbackFrame1Vis.isEmpty() || fallbackFrame1Vis.size() >= postResetVis.size()) {
+                throw new AssertionError(
+                    "Expected uncompiled 6-neighbor shell to restrict Frame-1 fallback visibility below "
+                        + postResetVis.size() + ", got " + fallbackFrame1Vis.size()
+                );
+            }
+
+            for (SectionRenderDispatcher.RenderSection shellSec : shellSections) {
+                shellSec.sectionMesh.set(CompiledSectionMesh.EMPTY);
+                probe.schedulePropagationFrom(shellSec);
+            }
+            probe.update(detachedCam, 90, new ChunkLoadingRenderState());
+
+            ObjectArrayList<SectionRenderDispatcher.RenderSection> fallbackFrame2Vis = new ObjectArrayList<>();
+            ObjectArrayList<SectionRenderDispatcher.RenderSection> fallbackFrame2Near = new ObjectArrayList<>();
+            probe.addSectionsInFrustum(detachedFrustum, fallbackFrame2Vis, fallbackFrame2Near);
+            if (fallbackFrame2Vis.size() != postResetVis.size()) {
+                throw new AssertionError(
+                    "Expected Frame-2 Vanilla partial propagation during fallback to restore all "
+                        + postResetVis.size() + " visible sections from " + fallbackFrame1Vis.size()
+                        + ", got " + fallbackFrame2Vis.size()
+                );
+            }
+        } finally {
+            probe.waitAndReset(null);
+            probeArea.releaseAllBuffers();
         }
     }
 

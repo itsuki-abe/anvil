@@ -286,6 +286,43 @@ class ShaderV4PipelineTest {
         assertEquals(ShaderLayouts.ANVIL_SHADER_FAULT_NONE, AnvilShaderPipelineController.shadowFaultMode());
     }
 
+    @Test
+    void yieldsToSodiumAndEmbeddiumChunkRenderConflictWhileKeepingJavaFallbackActive() {
+        for (String chunkConflictMod : List.of("sodium", "embeddium")) {
+            ModuleRegistry conflictReg = new ModuleRegistry();
+            conflictReg.evaluateEarly(chunkConflictMod::equals, key -> null);
+            conflictReg.activateRuntime(true, "zig native active", true);
+            assertEquals(
+                PipelineStatus.YIELDED_CONFLICT,
+                AnvilShaderPipelineController.evaluateRegistryStatus(conflictReg),
+                "Expected SHADER_PIPELINE to yield when CHUNK_RENDER yields to " + chunkConflictMod
+            );
+            assertEquals(
+                PipelineStatus.YIELDED_CONFLICT,
+                AnvilShaderPipelineController.activateSource(buildMultiStageV4Source(), conflictReg)
+            );
+            assertNull(AnvilShaderPipelineController.activePack());
+            assertTrue(AnvilShaderPipelineController.fallbackReason().contains(chunkConflictMod));
+        }
+
+        ModuleRegistry disabledChunkReg = new ModuleRegistry();
+        disabledChunkReg.evaluateEarly(id -> false, key -> "anvil.module.chunk_render".equals(key) ? "false" : null);
+        disabledChunkReg.activateRuntime(true, "zig native active", true);
+        assertEquals(PipelineStatus.INACTIVE, AnvilShaderPipelineController.evaluateRegistryStatus(disabledChunkReg));
+
+        ModuleRegistry fallbackChunkReg = new ModuleRegistry();
+        fallbackChunkReg.evaluateEarly(id -> false, key -> null);
+        fallbackChunkReg.activateRuntime(true, "zig native active", true);
+        fallbackChunkReg.setModuleDispatchFallbackOverride(AnvilModuleId.CHUNK_RENDER, true);
+        assertEquals(PipelineStatus.INACTIVE, AnvilShaderPipelineController.evaluateRegistryStatus(fallbackChunkReg));
+        assertEquals(
+            PipelineStatus.ACTIVE_PACK,
+            AnvilShaderPipelineController.activateSource(buildMultiStageV4Source(), fallbackChunkReg)
+        );
+        assertNotNull(AnvilShaderPipelineController.activePack());
+        AnvilShaderPipelineController.deactivatePack();
+    }
+
     private static AnvilShaderpackSource buildMultiStageV4Source() {
         Map<String, byte[]> files = new LinkedHashMap<>();
         files.put(
@@ -321,6 +358,7 @@ class ShaderV4PipelineTest {
             String.join(
                 "\n",
                 "#version 120",
+                "#include \"/lib/shadow.glsl\"",
                 "uniform sampler2D texture;",
                 "varying vec2 texcoord;",
                 "void main() {",

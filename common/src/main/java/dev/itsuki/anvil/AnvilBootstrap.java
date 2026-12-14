@@ -24,14 +24,14 @@ public final class AnvilBootstrap {
 
     public static synchronized void initializeEarly() {
         if (platform == null) {
-            platform = PlatformBridge.load();
+            platform = PlatformBridge.current();
         }
         ModuleRegistry.global().evaluateEarly(platform::isModLoaded, System::getProperty);
     }
 
     public static synchronized boolean isClientEnvironment() {
         if (platform == null) {
-            platform = PlatformBridge.load();
+            platform = PlatformBridge.current();
         }
         return platform.isClientEnvironment();
     }

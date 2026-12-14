@@ -1,48 +1,48 @@
 const std = @import("std");
 
-pub const FAULT_NONE: u32 = 0;
-pub const FAULT_SKIP_INCLUDES: u32 = 1;
-pub const FAULT_DROP_RENDERTARGETS: u32 = 2;
-pub const FAULT_CULL_ALL_SHADOW_CASTERS: u32 = 3;
+const FAULT_NONE: u32 = 0;
+const FAULT_SKIP_INCLUDES: u32 = 1;
+const FAULT_DROP_RENDERTARGETS: u32 = 2;
+const FAULT_CULL_ALL_SHADOW_CASTERS: u32 = 3;
 
-pub const STAGE_VERTEX: u32 = 0;
-pub const STAGE_FRAGMENT: u32 = 1;
+const STAGE_VERTEX: u32 = 0;
+const STAGE_FRAGMENT: u32 = 1;
 
-pub const FLAG_ADAPT_LEGACY_GLSL: u32 = 1;
-pub const FLAG_DIRECTIVE_RENDERTARGETS: u32 = 1;
-pub const FLAG_DIRECTIVE_DRAWBUFFERS: u32 = 2;
-pub const FLAG_SHADOW_HW_FILTERING: u32 = 4;
-pub const FLAG_LEGACY_LOWERED: u32 = 8;
+const FLAG_ADAPT_LEGACY_GLSL: u32 = 1;
+const FLAG_DIRECTIVE_RENDERTARGETS: u32 = 1;
+const FLAG_DIRECTIVE_DRAWBUFFERS: u32 = 2;
+const FLAG_SHADOW_HW_FILTERING: u32 = 4;
+const FLAG_LEGACY_LOWERED: u32 = 8;
 
-pub const FLAG_V4_FULLSCREEN_PASS: u32 = 256;
-pub const FLAG_V4_LOWER_SHADOW_SAMPLER: u32 = 512;
-pub const FLAG_V4_PULLED_TERRAIN_PASS: u32 = 1024;
+const FLAG_V4_FULLSCREEN_PASS: u32 = 256;
+const FLAG_V4_LOWER_SHADOW_SAMPLER: u32 = 512;
+const FLAG_V4_PULLED_TERRAIN_PASS: u32 = 1024;
 
-pub const GLSL_TYPE_UNKNOWN: u32 = 0;
-pub const GLSL_TYPE_FLOAT: u32 = 1;
-pub const GLSL_TYPE_VEC2: u32 = 2;
-pub const GLSL_TYPE_VEC3: u32 = 3;
-pub const GLSL_TYPE_VEC4: u32 = 4;
-pub const GLSL_TYPE_INT: u32 = 5;
-pub const GLSL_TYPE_IVEC2: u32 = 6;
-pub const GLSL_TYPE_IVEC3: u32 = 7;
-pub const GLSL_TYPE_IVEC4: u32 = 8;
-pub const GLSL_TYPE_UINT: u32 = 9;
-pub const GLSL_TYPE_UVEC2: u32 = 10;
-pub const GLSL_TYPE_UVEC3: u32 = 11;
-pub const GLSL_TYPE_UVEC4: u32 = 12;
-pub const GLSL_TYPE_BOOL: u32 = 13;
-pub const GLSL_TYPE_BVEC2: u32 = 14;
-pub const GLSL_TYPE_BVEC3: u32 = 15;
-pub const GLSL_TYPE_BVEC4: u32 = 16;
-pub const GLSL_TYPE_MAT2: u32 = 17;
-pub const GLSL_TYPE_MAT3: u32 = 18;
-pub const GLSL_TYPE_MAT4: u32 = 19;
+const GLSL_TYPE_UNKNOWN: u32 = 0;
+const GLSL_TYPE_FLOAT: u32 = 1;
+const GLSL_TYPE_VEC2: u32 = 2;
+const GLSL_TYPE_VEC3: u32 = 3;
+const GLSL_TYPE_VEC4: u32 = 4;
+const GLSL_TYPE_INT: u32 = 5;
+const GLSL_TYPE_IVEC2: u32 = 6;
+const GLSL_TYPE_IVEC3: u32 = 7;
+const GLSL_TYPE_IVEC4: u32 = 8;
+const GLSL_TYPE_UINT: u32 = 9;
+const GLSL_TYPE_UVEC2: u32 = 10;
+const GLSL_TYPE_UVEC3: u32 = 11;
+const GLSL_TYPE_UVEC4: u32 = 12;
+const GLSL_TYPE_BOOL: u32 = 13;
+const GLSL_TYPE_BVEC2: u32 = 14;
+const GLSL_TYPE_BVEC3: u32 = 15;
+const GLSL_TYPE_BVEC4: u32 = 16;
+const GLSL_TYPE_MAT2: u32 = 17;
+const GLSL_TYPE_MAT3: u32 = 18;
+const GLSL_TYPE_MAT4: u32 = 19;
 
-pub const UNSUPPORTED_GEOMETRY: u32 = 1;
-pub const UNSUPPORTED_TESSELLATION: u32 = 2;
-pub const UNSUPPORTED_COMPUTE: u32 = 4;
-pub const UNSUPPORTED_EXT: u32 = 8;
+const UNSUPPORTED_GEOMETRY: u32 = 1;
+const UNSUPPORTED_TESSELLATION: u32 = 2;
+const UNSUPPORTED_COMPUTE: u32 = 4;
+const UNSUPPORTED_EXT: u32 = 8;
 
 pub const FileEntry = extern struct {
     path_offset: u32,
@@ -343,7 +343,7 @@ fn nextPhysicalLine(src: []const u8, cursor: *usize) ?[]const u8 {
     return src[start..clean_end];
 }
 
-pub fn canonicalizePath(raw: []const u8, out_buf: *[512]u8) ?[]const u8 {
+fn canonicalizePath(raw: []const u8, out_buf: *[512]u8) ?[]const u8 {
     var seg_starts: [64]usize = undefined;
     var seg_lens: [64]usize = undefined;
     var seg_count: usize = 0;

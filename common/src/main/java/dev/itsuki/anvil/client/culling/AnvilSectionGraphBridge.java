@@ -23,6 +23,8 @@ import org.joml.Vector4f;
 
 public final class AnvilSectionGraphBridge implements AutoCloseable {
     private static final Direction[] DIRECTIONS = Direction.values();
+    private static final double COORD_WORLD_LIMIT = 6.0e7D;
+    private static final int MAX_SECTIONS_EXCLUSIVE = 1 << 29;
 
     private final AnvilSectionGraphBuffer buffer = new AnvilSectionGraphBuffer();
     private final AtomicBoolean propagationDirty = new AtomicBoolean(false);
@@ -39,16 +41,77 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
     private int snapCamBlockY;
     private int snapCamBlockZ;
     private boolean snapSmartCull = true;
+    private Frustum snapCullFrustum;
 
     private volatile boolean managingNativeGraph;
+    private volatile boolean vanillaGraphNeedsSync;
     private boolean lastDispatchNativeActive;
     private int lastObservedOcclusionFaultMode = CullingLayouts.ANVIL_OCCLUSION_FAULT_NONE;
 
-    public void bindViewArea(ViewArea viewArea) {
+    private static boolean isValidNativeCameraCoord(double x, double y, double z) {
+        return Double.isFinite(x)
+            && Double.isFinite(y)
+            && Double.isFinite(z)
+            && Math.abs(x) < COORD_WORLD_LIMIT
+            && Math.abs(y) < COORD_WORLD_LIMIT
+            && Math.abs(z) < COORD_WORLD_LIMIT;
+    }
+
+    static boolean canManageViewAndCamera(
+        int totalSections,
+        int viewDistance,
+        int sectionCountY,
+        int minSecY,
+        int maxSecY,
+        SectionPos centerPos,
+        CameraRenderState camera
+    ) {
+        if (centerPos == null || camera == null || camera.pos == null || camera.blockPos == null) {
+            return false;
+        }
+        if (totalSections <= 0
+            || totalSections >= MAX_SECTIONS_EXCLUSIVE
+            || viewDistance < 1
+            || viewDistance > 128
+            || sectionCountY <= 0
+            || sectionCountY > 2048
+            || maxSecY < minSecY) {
+            return false;
+        }
+        long sizeXz = (long) viewDistance * 2L + 1L;
+        if (sizeXz * sizeXz * (long) sectionCountY != (long) totalSections) {
+            return false;
+        }
+        double cx = camera.pos.x;
+        double cy = camera.pos.y;
+        double cz = camera.pos.z;
+        if (!isValidNativeCameraCoord(cx, cy, cz)) {
+            return false;
+        }
+        if (camera.cullFrustum != null
+            && !isValidNativeCameraCoord(
+                camera.cullFrustum.getCamX(),
+                camera.cullFrustum.getCamY(),
+                camera.cullFrustum.getCamZ()
+            )) {
+            return false;
+        }
+        return SectionPos.blockToSectionCoord(cx) == centerPos.x()
+            && SectionPos.blockToSectionCoord(cy) == centerPos.y()
+            && SectionPos.blockToSectionCoord(cz) == centerPos.z();
+    }
+
+    void resetForViewAreaState(boolean hasViewArea, boolean nativeDispatchActive) {
         this.propagationDirty.set(false);
         this.expectedChunks.clear();
         this.hasCameraSnapshot = false;
+        this.snapCullFrustum = null;
         this.managingNativeGraph = false;
+        this.vanillaGraphNeedsSync = hasViewArea && nativeDispatchActive;
+    }
+
+    public void bindViewArea(ViewArea viewArea, boolean nativeDispatchActive) {
+        resetForViewAreaState(viewArea != null, nativeDispatchActive);
         this.boundViewArea = viewArea;
         if (viewArea == null) {
             this.sectionsByIndex = null;
@@ -73,11 +136,70 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
         this.snapCamBlockY = camera.blockPos.getY();
         this.snapCamBlockZ = camera.blockPos.getZ();
         this.snapSmartCull = camera.smartCull;
+        this.snapCullFrustum = camera.cullFrustum;
         this.hasCameraSnapshot = true;
+    }
+
+    public boolean beginUpdate(ViewArea viewArea, CameraRenderState camera, boolean nativeDispatchActive) {
+        if (viewArea == null) {
+            recordCameraSnapshot(camera);
+            enterVanillaFallback();
+            return false;
+        }
+        return beginUpdateForGrid(
+            viewArea.size(),
+            viewArea.getViewDistance(),
+            viewArea.sectionCount(),
+            viewArea.minSectionY(),
+            viewArea.maxSectionY(),
+            viewArea.getCameraSectionPos(),
+            camera,
+            nativeDispatchActive
+        );
+    }
+
+    boolean beginUpdateForGrid(
+        int totalSections,
+        int viewDistance,
+        int sectionCountY,
+        int minSecY,
+        int maxSecY,
+        SectionPos centerPos,
+        CameraRenderState camera,
+        boolean nativeDispatchActive
+    ) {
+        recordCameraSnapshot(camera);
+        if (!nativeDispatchActive
+            || !canManageViewAndCamera(
+                totalSections,
+                viewDistance,
+                sectionCountY,
+                minSecY,
+                maxSecY,
+                centerPos,
+                camera
+            )) {
+            enterVanillaFallback();
+            return false;
+        }
+        this.vanillaGraphNeedsSync = true;
+        return true;
+    }
+
+    private void enterVanillaFallback() {
+        if (this.managingNativeGraph) {
+            this.managingNativeGraph = false;
+            this.vanillaGraphNeedsSync = true;
+        }
+        if (this.propagationDirty.getAndSet(false)) {
+            this.vanillaGraphNeedsSync = true;
+        }
+        this.expectedChunks.clear();
     }
 
     public void markPropagationDirty() {
         this.propagationDirty.set(true);
+        this.vanillaGraphNeedsSync = true;
     }
 
     public boolean consumePropagationDirty() {
@@ -88,9 +210,17 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
         return managingNativeGraph;
     }
 
-    public void markHandedBackToVanilla() {
+    public boolean isVanillaGraphSyncNeeded() {
+        return vanillaGraphNeedsSync;
+    }
+
+    public boolean consumeVanillaGraphSync() {
+        boolean needed = this.vanillaGraphNeedsSync || this.managingNativeGraph;
         this.managingNativeGraph = false;
+        this.vanillaGraphNeedsSync = false;
+        this.propagationDirty.set(false);
         this.expectedChunks.clear();
+        return needed;
     }
 
     public boolean checkModeOrFaultChanged(boolean currentDispatchActive) {
@@ -113,6 +243,7 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
             state.pos = new Vec3(this.snapCamX, this.snapCamY, this.snapCamZ);
             state.blockPos = new BlockPos(this.snapCamBlockX, this.snapCamBlockY, this.snapCamBlockZ);
             state.smartCull = this.snapSmartCull;
+            state.cullFrustum = this.snapCullFrustum;
         } else if (mc != null && mc.gameRenderer != null) {
             Camera cam = mc.gameRenderer.mainCamera();
             state.pos = cam.position();
@@ -123,7 +254,7 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
             state.blockPos = BlockPos.ZERO;
             state.smartCull = true;
         }
-        if (mc != null && mc.gameRenderer != null) {
+        if (state.cullFrustum == null && mc != null && mc.gameRenderer != null) {
             state.cullFrustum = mc.gameRenderer.mainCamera().getCullFrustum();
         }
         return state;
@@ -143,7 +274,15 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
             return false;
         }
         if (this.boundViewArea != viewArea || this.sectionsByIndex == null || this.sectionsByIndex.length != viewArea.size()) {
-            bindViewArea(viewArea);
+            boolean keepSync = this.vanillaGraphNeedsSync || this.managingNativeGraph;
+            CameraRenderState savedSnap = this.hasCameraSnapshot ? buildFallbackCameraState() : null;
+            bindViewArea(viewArea, true);
+            if (savedSnap != null) {
+                recordCameraSnapshot(savedSnap);
+            }
+            if (keepSync) {
+                this.vanillaGraphNeedsSync = true;
+            }
         }
         SectionRenderDispatcher.RenderSection[] sections = this.sectionsByIndex;
         int total = sections.length;
@@ -152,6 +291,9 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
         }
 
         SectionPos centerPos = viewArea.getCameraSectionPos();
+        if (centerPos == null) {
+            return false;
+        }
         double camX;
         double camY;
         double camZ;
@@ -188,14 +330,21 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
             smartCull = mc.smartCull;
         }
 
-        if (SectionPos.blockToSectionCoord(camY) != centerPos.y()) {
+        if (SectionPos.blockToSectionCoord(camX) != centerPos.x()
+            || SectionPos.blockToSectionCoord(camY) != centerPos.y()
+            || SectionPos.blockToSectionCoord(camZ) != centerPos.z()) {
+            return false;
+        }
+        if (!isValidNativeCameraCoord(camX, camY, camZ)
+            || !isValidNativeCameraCoord(frustum.getCamX(), frustum.getCamY(), frustum.getCamZ())) {
             return false;
         }
 
         int viewDistance = viewArea.getViewDistance();
         int sizeXz = viewDistance * 2 + 1;
         int sizeY = viewArea.sectionCount();
-        if (sizeXz * sizeXz * sizeY != total) {
+        if (viewDistance < 1 || viewDistance > 128 || sizeY <= 0 || sizeY > 2048
+            || (long) sizeXz * (long) sizeXz * (long) sizeY != (long) total) {
             return false;
         }
 
@@ -342,6 +491,7 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
         }
 
         this.managingNativeGraph = true;
+        this.vanillaGraphNeedsSync = true;
         return true;
     }
 
@@ -363,6 +513,8 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
     @Override
     public void close() {
         this.managingNativeGraph = false;
+        this.vanillaGraphNeedsSync = false;
+        this.snapCullFrustum = null;
         this.boundViewArea = null;
         this.sectionsByIndex = null;
         this.expectedChunks.clear();

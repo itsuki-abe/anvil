@@ -14,7 +14,11 @@ public interface PlatformBridge {
         return false;
     }
 
-    static PlatformBridge load() {
+    static PlatformBridge current() {
+        return Holder.INSTANCE;
+    }
+
+    private static PlatformBridge load() {
         ServiceLoader<PlatformBridge> loader = ServiceLoader.load(
             PlatformBridge.class,
             PlatformBridge.class.getClassLoader()
@@ -23,6 +27,12 @@ public interface PlatformBridge {
             return bridge;
         }
         return StandalonePlatformBridge.INSTANCE;
+    }
+
+    final class Holder {
+        private static final PlatformBridge INSTANCE = load();
+
+        private Holder() {}
     }
 
     final class StandalonePlatformBridge implements PlatformBridge {

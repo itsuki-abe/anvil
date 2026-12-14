@@ -788,6 +788,7 @@ public final class ShaderClientHarnessSuite implements ClientSliceSuite {
             String.join(
                 "\n",
                 "#version 120",
+                "#include \"/lib/shadow_eval.glsl\"",
                 "uniform sampler2D texture;",
                 "varying vec2 texcoord;",
                 "void main() {",

@@ -6,6 +6,7 @@ import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.module.ModuleRegistry;
+import dev.itsuki.anvil.module.ModuleState;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
@@ -369,8 +370,12 @@ public final class AnvilAnimatedSpriteTracker {
         return activeBlocksUvTable;
     }
 
+    public static boolean isChunkRenderConflictYielded() {
+        return ModuleRegistry.global().state(AnvilModuleId.CHUNK_RENDER) == ModuleState.YIELDED_CONFLICT;
+    }
+
     public static void onRenderThreadSpriteTouched(int spriteId) {
-        if (suppressRenderThreadTouch || spriteId < 0) {
+        if (suppressRenderThreadTouch || spriteId < 0 || !isBlocksSpriteCullingActive(ModuleRegistry.global())) {
             return;
         }
         BoundBlocksRuntime rt = activeRuntime;
@@ -436,13 +441,18 @@ public final class AnvilAnimatedSpriteTracker {
         return uploaded;
     }
 
+    static boolean isBlocksSpriteCullingActive(ModuleRegistry registry) {
+        return registry.isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING)
+            && registry.state(AnvilModuleId.CHUNK_RENDER) != ModuleState.YIELDED_CONFLICT;
+    }
+
     public static boolean tryCycleBlocksAtlas(TextureAtlas atlas) {
         BoundBlocksRuntime rt = activeRuntime;
         if (rt == null || rt.atlas != atlas) {
             return false;
         }
         Minecraft mc = Minecraft.getInstance();
-        boolean nativeActive = ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING);
+        boolean nativeActive = isBlocksSpriteCullingActive(ModuleRegistry.global());
         if (!nativeActive || mc == null || mc.level == null) {
             if (rt.cycle.collectAllStale(rt.scratchDrawMask)) {
                 drawSelectedStatesToAtlas(rt, rt.scratchDrawMask);
@@ -485,7 +495,7 @@ public final class AnvilAnimatedSpriteTracker {
         if (rt == null || !rt.cycle.hasAnyStale()) {
             return;
         }
-        if (!ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING)) {
+        if (!isBlocksSpriteCullingActive(ModuleRegistry.global())) {
             if (rt.cycle.collectAllStale(rt.scratchDrawMask)) {
                 drawSelectedStatesToAtlas(rt, rt.scratchDrawMask);
             }

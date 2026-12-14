@@ -22,7 +22,9 @@ public abstract class LevelStorageSourceMixin {
         String levelId,
         CallbackInfoReturnable<LevelStorageSource.LevelStorageAccess> cir
     ) {
-        AnvilFastQuitManager.global().awaitWorldDirectory(this.getLevelPath(levelId));
+        if (!AnvilFastQuitManager.isFastQuitLoaded()) {
+            AnvilFastQuitManager.global().awaitWorldDirectory(this.getLevelPath(levelId));
+        }
     }
 
     @Inject(
@@ -33,6 +35,8 @@ public abstract class LevelStorageSourceMixin {
         String levelId,
         CallbackInfoReturnable<LevelStorageSource.LevelStorageAccess> cir
     ) {
-        AnvilFastQuitManager.global().awaitWorldDirectory(this.getLevelPath(levelId));
+        if (!AnvilFastQuitManager.isFastQuitLoaded()) {
+            AnvilFastQuitManager.global().awaitWorldDirectory(this.getLevelPath(levelId));
+        }
     }
 }

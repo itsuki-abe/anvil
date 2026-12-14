@@ -49,6 +49,10 @@ import org.joml.Matrix4f;
 import org.joml.Vector3d;
 import org.joml.Vector3f;
 import org.joml.Vector4f;
+import dev.itsuki.anvil.module.AnvilModuleId;
+import dev.itsuki.anvil.module.ModuleRegistry;
+import java.util.Set;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -976,5 +980,78 @@ class SectionGraphAndSpriteCullTest {
         assertTrue(drawOut[1]);
         assertFalse(cycle.stepTick(new boolean[] { false, true, false }, new long[] { 0L }, drawOut));
         assertFalse(drawOut[1]);
+    }
+
+    @Test
+    void sectionGraphBridgeSyncsVanillaAfterResetAndYieldsUpdateDuringMultiFrameFallback() {
+        try (AnvilSectionGraphBridge bridge = new AnvilSectionGraphBridge()) {
+            bridge.resetForViewAreaState(true, true);
+            assertFalse(bridge.isManagingNativeGraph());
+            assertTrue(
+                bridge.consumeVanillaGraphSync(),
+                "Expected post-waitAndReset fallback before any native traversal to sync Vanilla graph once"
+            );
+            assertFalse(bridge.consumeVanillaGraphSync());
+
+            CameraRenderState originCam = new CameraRenderState();
+            originCam.pos = new Vec3(8.0D, 70.0D, 8.0D);
+            originCam.blockPos = new BlockPos(8, 70, 8);
+            originCam.smartCull = true;
+
+            assertTrue(
+                bridge.beginUpdateForGrid(600, 2, 24, -4, 19, SectionPos.of(0, 4, 0), originCam, true),
+                "Expected valid origin camera and matching center section to stay on native update path"
+            );
+            assertTrue(bridge.isVanillaGraphSyncNeeded());
+
+            CameraRenderState farCam = new CameraRenderState();
+            farCam.pos = new Vec3(60_000_008.0D, 70.0D, 8.0D);
+            farCam.blockPos = new BlockPos(60_000_008, 70, 8);
+            farCam.smartCull = true;
+
+            assertFalse(
+                bridge.beginUpdateForGrid(600, 2, 24, -4, 19, SectionPos.of(3_750_000, 4, 0), farCam, true),
+                "Expected far camera >= 6.0e7 to decline native update cancellation so Vanilla update runs"
+            );
+            assertTrue(bridge.isVanillaGraphSyncNeeded());
+            assertTrue(bridge.consumeVanillaGraphSync());
+            assertFalse(bridge.isVanillaGraphSyncNeeded());
+
+            assertFalse(
+                bridge.beginUpdateForGrid(600, 2, 24, -4, 19, SectionPos.of(3_750_000, 4, 0), farCam, true),
+                "Expected subsequent fallback frames to keep letting Vanilla update drain propagation queues"
+            );
+            assertFalse(bridge.isVanillaGraphSyncNeeded());
+            assertFalse(bridge.consumeVanillaGraphSync());
+        }
+    }
+
+    @Test
+    void spriteTrackerAndClientHelpersYieldOnSodiumDynamicFpsAndFastQuitConflicts() {
+        for (String chunkConflictMod : Set.of("sodium", "embeddium")) {
+            ModuleRegistry conflictReg = new ModuleRegistry();
+            conflictReg.evaluateEarly(chunkConflictMod::equals, key -> null);
+            conflictReg.activateRuntime(true, "loaded", true);
+            assertFalse(
+                AnvilAnimatedSpriteTracker.isBlocksSpriteCullingActive(conflictReg),
+                "Expected AOVT block sprite culling to yield when CHUNK_RENDER yields to " + chunkConflictMod
+            );
+        }
+
+        ModuleRegistry fallbackChunkReg = new ModuleRegistry();
+        fallbackChunkReg.evaluateEarly(id -> false, key -> null);
+        fallbackChunkReg.activateRuntime(true, "loaded", true);
+        fallbackChunkReg.setModuleDispatchFallbackOverride(AnvilModuleId.CHUNK_RENDER, true);
+        assertTrue(AnvilAnimatedSpriteTracker.isBlocksSpriteCullingActive(fallbackChunkReg));
+
+        ModuleRegistry disabledChunkReg = new ModuleRegistry();
+        disabledChunkReg.evaluateEarly(id -> false, key -> "anvil.module.chunk_render".equals(key) ? "false" : null);
+        disabledChunkReg.activateRuntime(true, "loaded", true);
+        assertTrue(AnvilAnimatedSpriteTracker.isBlocksSpriteCullingActive(disabledChunkReg));
+
+        assertTrue(AnvilDynamicFpsController.shouldYieldToLoadedMod("dynamic_fps"::equals));
+        assertFalse(AnvilDynamicFpsController.shouldYieldToLoadedMod(id -> false));
+        assertTrue(AnvilFastQuitManager.shouldYieldToLoadedMod("fastquit"::equals));
+        assertFalse(AnvilFastQuitManager.shouldYieldToLoadedMod(id -> false));
     }
 }

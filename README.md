@@ -30,8 +30,8 @@ nix develop -c ./gradlew :fabric:build :neoforge:build
 
 The build writes two production JARs that bundle all six native targets and exclude test classes:
 
-- `fabric/build/libs/anvil-fabric-26.4-0.1.0.jar` is `1,434,990` bytes and targets Fabric Loader `0.20.1` or newer with Fabric API `0.169.3+26.4`.
-- `neoforge/build/libs/anvil-neoforge-26.4-0.1.0.jar` is `1,433,604` bytes and targets NeoForge `26.4.0.25-beta` or newer.
+- `fabric/build/libs/anvil-fabric-26.4-0.1.0.jar` is `1,438,633` bytes and targets Fabric Loader `0.20.1` or newer with Fabric API `0.169.3+26.4`.
+- `neoforge/build/libs/anvil-neoforge-26.4-0.1.0.jar` is `1,437,231` bytes and targets NeoForge `26.4.0.25-beta` or newer.
 
 ## Supported platforms
 
@@ -48,7 +48,7 @@ At startup, `NativeLoader` hashes the embedded binary with SHA-256 and extracts 
 
 ## Configure modules and conflict yield
 
-`AnvilMixinPlugin` checks environment side, loaded mod IDs, and JVM properties before Mixin injection. Dedicated servers load only the six static Mixins and fifteen dynamic server Mixins while keeping all thirty-five dynamic client Mixins unloaded. When another installed mod owns a domain, Anvil sets that module to `YIELDED_CONFLICT` and skips its Mixins.
+`AnvilMixinPlugin` checks environment side, loaded mod IDs, and JVM properties before Mixin injection. Dedicated servers load only the six static Mixins and fifteen dynamic server Mixins while keeping all thirty-five dynamic client Mixins unloaded. When another installed mod owns a domain, Anvil sets that module to `YIELDED_CONFLICT` and skips its Mixins. When `CHUNK_RENDER` yields to `sodium` or `embeddium`, `AnvilAnimatedSpriteTracker` and `AnvilShaderPipelineController` also yield their hooks. When `dynamic_fps` or `fastquit` is loaded, `AnvilDynamicFpsController` or `AnvilFastQuitManager` yields its hooks.
 
 | Module | Server state | GPU client state | Yield mod IDs | Accelerated subsystem |
 | --- | --- | --- | --- | --- |
@@ -106,7 +106,7 @@ Server runs on Fabric and NeoForge activate six modules simultaneously and verif
 | `CLIENT_CULLING` section-graph Octree, AOVT sprite cull, and entity DDA | Fabric `26.4` OpenGL 4.6 | `33.7659 ms` | `20.4368 ms` | `1.6522x` |
 | `BATCH_IMMEDIATE` `BakedQuad` vertex packing and `NativeImage` RGBA batch | Fabric `26.4` Vulkan 1.4 | `2.0181 ms` | `0.9029 ms` | `2.2351x` |
 | `BATCH_IMMEDIATE` `BakedQuad` vertex packing and `NativeImage` RGBA batch | Fabric `26.4` OpenGL 4.6 | `2.1036 ms` | `0.8834 ms` | `2.3811x` |
-| `SHADER_PIPELINE` GLSL v4 reflection, shadow cascade cull, and RenderPearl pipeline | Fabric `26.4` Vulkan 1.4 | `12.9018 ms` | `4.1135 ms` | `3.1364x` |
-| `SHADER_PIPELINE` GLSL v4 reflection, shadow cascade cull, and RenderPearl pipeline | Fabric `26.4` OpenGL 4.6 | `12.7722 ms` | `5.4348 ms` | `2.3501x` |
+| `SHADER_PIPELINE` GLSL v4 reflection and `2,048`-box shadow cascade cull | Fabric `26.4` Vulkan 1.4 | `12.9018 ms` | `4.1135 ms` | `3.1364x` |
+| `SHADER_PIPELINE` GLSL v4 reflection and `2,048`-box shadow cascade cull | Fabric `26.4` OpenGL 4.6 | `12.7722 ms` | `5.4348 ms` | `2.3501x` |
 
 Read the [Anvil architecture explanation](docs/architecture.md) for C-ABI v4 struct rules, memory ownership, server and client kernel algorithms, run ranges, and Java Flight Recorder limiter data.

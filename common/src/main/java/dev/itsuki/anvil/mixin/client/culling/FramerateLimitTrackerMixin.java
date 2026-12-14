@@ -22,6 +22,9 @@ public abstract class FramerateLimitTrackerMixin {
 
     @Inject(method = "getFramerateLimit()I", at = @At("RETURN"), cancellable = true)
     private void anvil$applyDynamicFpsLimit(CallbackInfoReturnable<Integer> cir) {
+        if (AnvilDynamicFpsController.isDynamicFpsLoaded()) {
+            return;
+        }
         Window window = this.minecraft.getWindow();
         if (window == null) {
             return;

@@ -1035,6 +1035,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
                     pass,
                     cp.samplerUniforms(),
                     mainDepthView,
+                    shadowDepthView,
                     blockAtlasView,
                     lightmapView,
                     nearestSampler,
@@ -1063,6 +1064,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
                     pass,
                     finalProgram.samplerUniforms(),
                     mainDepthView,
+                    shadowDepthView,
                     blockAtlasView,
                     lightmapView,
                     nearestSampler,
@@ -1315,6 +1317,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
                     pass,
                     shadowProgram.samplerUniforms(),
                     fallbackBlackView,
+                    fallbackBlackView,
                     blockAtlasView,
                     lightmapView,
                     nearestSampler,
@@ -1340,6 +1343,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
         RenderPass pass,
         Set<String> samplerNames,
         GpuTextureView mainDepthView,
+        GpuTextureView shadowSamplerView,
         GpuTextureView blockAtlasView,
         GpuTextureView lightmapView,
         GpuSampler nearestSampler,
@@ -1365,7 +1369,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
             } else if (name.startsWith("depthtex") || "gdepthtex".equals(name)) {
                 pass.setUniform(name, mainDepthView, nearestSampler);
             } else if (name.startsWith("shadowtex") || "shadow".equals(name) || "watershadow".equals(name)) {
-                pass.setUniform(name, shadowDepthView, nearestSampler);
+                pass.setUniform(name, shadowSamplerView != null ? shadowSamplerView : fallbackBlackView, nearestSampler);
             } else if ("anvil_sampler_texture".equals(name)) {
                 pass.setUniform(name, blockAtlasView, nearestSampler);
             } else if ("lightmap".equals(name)) {

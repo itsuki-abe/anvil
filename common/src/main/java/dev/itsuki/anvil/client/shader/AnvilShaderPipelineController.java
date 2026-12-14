@@ -44,9 +44,20 @@ public final class AnvilShaderPipelineController {
         return activeCompiledPack;
     }
 
+    private static boolean isRegistryConflictYielded(ModuleRegistry registry) {
+        return registry.state(AnvilModuleId.SHADER_PIPELINE) == ModuleState.YIELDED_CONFLICT
+            || registry.state(AnvilModuleId.CHUNK_RENDER) == ModuleState.YIELDED_CONFLICT;
+    }
+
+    private static String conflictDetail(ModuleRegistry registry) {
+        if (registry.state(AnvilModuleId.SHADER_PIPELINE) == ModuleState.YIELDED_CONFLICT) {
+            return registry.descriptor(AnvilModuleId.SHADER_PIPELINE).detail();
+        }
+        return registry.descriptor(AnvilModuleId.CHUNK_RENDER).detail();
+    }
+
     public static PipelineStatus status() {
-        ModuleState modState = ModuleRegistry.global().descriptor(AnvilModuleId.SHADER_PIPELINE).state();
-        if (modState == ModuleState.YIELDED_CONFLICT) {
+        if (isRegistryConflictYielded(ModuleRegistry.global())) {
             return PipelineStatus.YIELDED_CONFLICT;
         }
         return currentStatus;
@@ -58,8 +69,7 @@ public final class AnvilShaderPipelineController {
 
     static PipelineStatus evaluateRegistryStatus(ModuleRegistry registry) {
         Objects.requireNonNull(registry, "registry");
-        ModuleState st = registry.descriptor(AnvilModuleId.SHADER_PIPELINE).state();
-        if (st == ModuleState.YIELDED_CONFLICT) {
+        if (isRegistryConflictYielded(registry)) {
             return PipelineStatus.YIELDED_CONFLICT;
         }
         return PipelineStatus.INACTIVE;
@@ -147,17 +157,21 @@ public final class AnvilShaderPipelineController {
     }
 
     static PipelineStatus activateSource(AnvilShaderpackSource source) {
+        return activateSource(source, ModuleRegistry.global());
+    }
+
+    static PipelineStatus activateSource(AnvilShaderpackSource source, ModuleRegistry registry) {
         Objects.requireNonNull(source, "source");
+        Objects.requireNonNull(registry, "registry");
         synchronized (LOCK) {
             configuredPropertyChecked = true;
-            ModuleRegistry registry = ModuleRegistry.global();
-            ModuleState modState = registry.descriptor(AnvilModuleId.SHADER_PIPELINE).state();
-            if (modState == ModuleState.YIELDED_CONFLICT) {
+            ModuleState modState = registry.state(AnvilModuleId.SHADER_PIPELINE);
+            if (isRegistryConflictYielded(registry)) {
                 closeRendererLocked();
                 activeCompiledPack = null;
                 activePackSource = null;
                 currentStatus = PipelineStatus.YIELDED_CONFLICT;
-                lastFallbackReason = registry.descriptor(AnvilModuleId.SHADER_PIPELINE).detail();
+                lastFallbackReason = conflictDetail(registry);
                 return currentStatus;
             }
             if (!modState.allowsMixinInjection()) {
@@ -238,8 +252,7 @@ public final class AnvilShaderPipelineController {
             activeCompiledPack = null;
             activePackSource = null;
             shadowFaultMode = ShaderLayouts.ANVIL_SHADER_FAULT_NONE;
-            ModuleState modState = ModuleRegistry.global().descriptor(AnvilModuleId.SHADER_PIPELINE).state();
-            currentStatus = modState == ModuleState.YIELDED_CONFLICT
+            currentStatus = isRegistryConflictYielded(ModuleRegistry.global())
                 ? PipelineStatus.YIELDED_CONFLICT
                 : PipelineStatus.INACTIVE;
             lastFallbackReason = "";
@@ -275,8 +288,9 @@ public final class AnvilShaderPipelineController {
         if (activeCompiledPack == null || mainRenderTarget == null) {
             return;
         }
-        ModuleState modState = ModuleRegistry.global().descriptor(AnvilModuleId.SHADER_PIPELINE).state();
-        if (modState == ModuleState.YIELDED_CONFLICT || !modState.allowsMixinInjection()) {
+        ModuleRegistry registry = ModuleRegistry.global();
+        ModuleState modState = registry.state(AnvilModuleId.SHADER_PIPELINE);
+        if (isRegistryConflictYielded(registry) || !modState.allowsMixinInjection()) {
             return;
         }
 

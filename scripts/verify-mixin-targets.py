@@ -5,6 +5,7 @@ import os
 import re
 import struct
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -415,11 +416,41 @@ def run_self_test(sample_mc: dict, fabric: JarIndex, neoforge: JarIndex) -> None
     _, _, iss = audit_mixin_class(bad_inv, fabric, neoforge)
     assert any("FABRIC @At INVOKE MISSING" in x for x in iss) and any("NEOFORGE @At INVOKE MISSING" in x for x in iss), iss
 
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        art = Path(tmp_dir) / "neoforge/build/moddev/artifacts"
+        art.mkdir(parents=True)
+        patched = art / "minecraft-patched-26.4.0.25-beta.jar"
+        sources = art / "minecraft-patched-26.4.0.25-beta-sources.jar"
+        patched.write_bytes(b"PK")
+        sources.write_bytes(b"PK")
+        resolved_clean = discover_default_neoforge_jar(Path(tmp_dir))
+        assert resolved_clean == patched, f"expected {patched}, got {resolved_clean}"
+        merged = art / "minecraft-patched-26.4.0.25-beta-merged.jar"
+        merged.write_bytes(b"PK")
+        resolved_warm = discover_default_neoforge_jar(Path(tmp_dir))
+        assert resolved_warm == merged, f"expected {merged}, got {resolved_warm}"
+
 
 def discover_default_fabric_jar() -> Path:
     gradle_home = Path(os.environ.get("GRADLE_USER_HOME", str(Path.home() / ".gradle")))
     cand = gradle_home / "caches/fabric-loom/minecraftMaven/net/minecraft/minecraft-merged-deobf/26.4/minecraft-merged-deobf-26.4.jar"
     return cand
+
+
+def discover_default_neoforge_jar(root: Path) -> Path:
+    artifacts_dir = root / "neoforge/build/moddev/artifacts"
+    if artifacts_dir.is_dir():
+        merged = sorted(p for p in artifacts_dir.glob("minecraft-patched-*-merged.jar") if p.is_file())
+        if merged:
+            return merged[-1]
+        patched = sorted(
+            p
+            for p in artifacts_dir.glob("minecraft-patched-*.jar")
+            if p.is_file() and not p.name.endswith("-sources.jar") and not p.name.endswith("-merged.jar")
+        )
+        if patched:
+            return patched[-1]
+    return artifacts_dir / "minecraft-patched-26.4.0.25-beta.jar"
 
 
 def main() -> int:
@@ -429,7 +460,7 @@ def main() -> int:
     parser.add_argument(
         "--neoforge-jar",
         type=Path,
-        default=root / "neoforge/build/moddev/artifacts/minecraft-patched-26.4.0.25-beta-merged.jar",
+        default=discover_default_neoforge_jar(root),
     )
     parser.add_argument(
         "--mixin-classes-dir",
@@ -460,7 +491,7 @@ def main() -> int:
     if args.self_test:
         sample = next(m for m in parsed_mixins if any(at == "Lorg/spongepowered/asm/mixin/Mixin;" and "value" in v for at, v in m["anns"]))
         run_self_test(sample, fabric, neoforge)
-        print("  OK self-test controls verified (missing class, @Shadow field, @Inject target, and @At INVOKE detected on both loaders)")
+        print("  OK self-test controls verified (missing class, @Shadow field, @Inject target, @At INVOKE, and clean NeoForge JAR fallback verified)")
 
     total_targets = 0
     total_members = 0
