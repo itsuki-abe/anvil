@@ -15,23 +15,23 @@
   "fault_controls_passed": 2,
   "measured_pairs": 7,
   "fallback_java_ms": {
-    "median": 24.7090,
-    "min": 24.1052,
-    "max": 26.1160,
-    "samples": [24.7001, 25.0908, 24.1052, 26.1160, 24.7090, 24.2937, 24.9083]
+    "median": 25.8724,
+    "min": 24.8856,
+    "max": 27.0320,
+    "samples": [27.0320, 25.7593, 26.1169, 25.8724, 24.8856, 26.0402, 25.4509]
   },
   "active_native_ms": {
-    "median": 11.0238,
-    "min": 10.7565,
-    "max": 11.5898,
-    "samples": [11.5898, 11.4860, 10.7565, 11.1179, 11.0238, 10.8829, 11.0164]
+    "median": 11.1708,
+    "min": 10.5806,
+    "max": 11.9179,
+    "samples": [11.9179, 11.1708, 10.9627, 10.9219, 11.3321, 11.4239, 10.5806]
   },
-  "speedup_ratio": 2.2414,
+  "speedup_ratio": 2.3161,
   "work_counters": {
     "live_visgraphs_resolved": 16,
     "live_bfs_voxels_visited": 21012,
-    "live_sort_batches_executed": 507,
-    "live_quads_sorted": 44562,
+    "live_sort_batches_executed": 794,
+    "live_quads_sorted": 69818,
     "visgraphs_resolved": 3584,
     "bfs_voxels_visited": 4630752,
     "sort_batches_executed": 896,

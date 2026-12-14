@@ -37,6 +37,7 @@ public final class AnvilBatchPacker {
         ALL_SCRATCHES.add(s);
         return s;
     });
+    private static Scratch primaryThreadScratch;
     private static volatile int faultMode = BatchLayouts.ANVIL_BATCH_FAULT_NONE;
 
     private AnvilBatchPacker() {}
@@ -376,8 +377,7 @@ public final class AnvilBatchPacker {
         BakedQuad quad,
         QuadInstance quadInstance
     ) {
-        BatchNative api = BatchNative.tryResolveRuntime();
-        if (api == null) {
+        if (!BatchNative.isRuntimeAvailable()) {
             return false;
         }
         int quadBytes = formatKind == BatchLayouts.ANVIL_BATCH_FMT_ENTITY_36B
@@ -405,7 +405,7 @@ public final class AnvilBatchPacker {
             if (dstAddr == 0L) {
                 return false;
             }
-            int rc = api.packBakedQuadsAddr(
+            int rc = BatchNative.runtimePackBakedQuadsAddr(
                 scratch.poseHdrAddr,
                 scratch.quadsAddr,
                 1,
@@ -439,8 +439,7 @@ public final class AnvilBatchPacker {
         if (runCount <= 0) {
             return true;
         }
-        BatchNative api = BatchNative.tryResolveRuntime();
-        if (api == null) {
+        if (!BatchNative.isRuntimeAvailable()) {
             return false;
         }
         int quadBytes = formatKind == BatchLayouts.ANVIL_BATCH_FMT_ENTITY_36B
@@ -491,7 +490,7 @@ public final class AnvilBatchPacker {
                 return false;
             }
             quadInstance.setColor(lastColor);
-            int rc = api.packBakedQuadsAddr(
+            int rc = BatchNative.runtimePackBakedQuadsAddr(
                 scratch.poseHdrAddr,
                 scratch.quadsAddr,
                 runCount,
@@ -518,8 +517,7 @@ public final class AnvilBatchPacker {
         int tintColor,
         int[] tintLayers
     ) {
-        BatchNative api = BatchNative.tryResolveRuntime();
-        if (api == null) {
+        if (!BatchNative.isRuntimeAvailable()) {
             return false;
         }
         int totalQuads = 0;
@@ -582,7 +580,7 @@ public final class AnvilBatchPacker {
                 return false;
             }
             quadInstance.setColor(lastColor);
-            int rc = api.packBakedQuadsAddr(
+            int rc = BatchNative.runtimePackBakedQuadsAddr(
                 scratch.poseHdrAddr,
                 scratch.quadsAddr,
                 cursor,
@@ -609,11 +607,38 @@ public final class AnvilBatchPacker {
         int x1,
         int y1
     ) {
-        BatchNative api = BatchNative.tryResolveRuntime();
-        if (api == null) {
+        if (!BatchNative.isRuntimeAvailable()) {
             return null;
         }
-        return computeTransparencyDirect(api, pixelsPtr, imgWidth, imgHeight, x0, y0, x1, y1, faultMode);
+        int fault = faultMode;
+        if (x0 >= x1 || y0 >= y1) {
+            if (fault == BatchLayouts.ANVIL_BATCH_FAULT_INVERT_TRANSPARENCY) {
+                return Transparency.TRANSPARENT_AND_TRANSLUCENT;
+            }
+            return Transparency.NONE;
+        }
+        long byteLen = (long) imgWidth * (long) imgHeight * 4L;
+        Scratch scratch = acquireScratch();
+        try {
+            writeImageConfigBuf(scratch.imageCfgBuf, imgWidth, imgHeight, x0, y0, x1, y1, 0, fault);
+            int rc = BatchNative.runtimeComputeTransparencyRgbaAddr(
+                pixelsPtr,
+                byteLen,
+                scratch.imageCfgAddr,
+                scratch.outMaskAddr,
+                scratch.statsAddr
+            );
+            if (rc != AnvilLayouts.ANVIL_OK) {
+                return null;
+            }
+            scratch.recordStatsFromBuf();
+            int mask = scratch.outMaskBuf.getInt(0);
+            boolean hasZero = (mask & BatchLayouts.ANVIL_IMAGE_ALPHA_HAS_ZERO) != 0;
+            boolean hasTranslucent = (mask & BatchLayouts.ANVIL_IMAGE_ALPHA_HAS_TRANSLUCENT) != 0;
+            return Transparency.of(hasZero, hasTranslucent);
+        } finally {
+            releaseScratch(scratch);
+        }
     }
 
     public static Transparency computeTransparencyDirect(
@@ -658,11 +683,25 @@ public final class AnvilBatchPacker {
     }
 
     public static int[] abgrToArgbCopyRuntime(long pixelsPtr, int pixelCount) {
-        BatchNative api = BatchNative.tryResolveRuntime();
-        if (api == null) {
+        if (!BatchNative.isRuntimeAvailable() || pixelCount < 0) {
             return null;
         }
-        return abgrToArgbCopyDirect(api, pixelsPtr, pixelCount, faultMode);
+        int[] out = new int[pixelCount];
+        if (pixelCount == 0) {
+            return out;
+        }
+        MemorySegment dstSeg = MemorySegment.ofArray(out);
+        Scratch scratch = acquireScratch();
+        try {
+            int rc = BatchNative.runtimeAbgrToArgbCopyAddr(pixelsPtr, dstSeg, pixelCount, faultMode, scratch.statsAddr);
+            if (rc != AnvilLayouts.ANVIL_OK) {
+                return null;
+            }
+            scratch.recordStatsFromBuf();
+            return out;
+        } finally {
+            releaseScratch(scratch);
+        }
     }
 
     public static int[] abgrToArgbCopyDirect(BatchNative api, long pixelsPtr, int pixelCount, int fault) {
@@ -697,11 +736,22 @@ public final class AnvilBatchPacker {
         int y1,
         int colorArgb
     ) {
-        BatchNative api = BatchNative.tryResolveRuntime();
-        if (api == null) {
+        if (!BatchNative.isRuntimeAvailable()) {
             return false;
         }
-        return fillRectDirect(api, pixelsPtr, imgWidth, imgHeight, x0, y0, x1, y1, colorArgb, faultMode);
+        long byteLen = (long) imgWidth * (long) imgHeight * 4L;
+        Scratch scratch = acquireScratch();
+        try {
+            writeImageConfigBuf(scratch.imageCfgBuf, imgWidth, imgHeight, x0, y0, x1, y1, colorArgb, faultMode);
+            int rc = BatchNative.runtimeFillRectRgbaAddr(pixelsPtr, byteLen, scratch.imageCfgAddr, scratch.statsAddr);
+            if (rc != AnvilLayouts.ANVIL_OK) {
+                return false;
+            }
+            scratch.recordStatsFromBuf();
+            return true;
+        } finally {
+            releaseScratch(scratch);
+        }
     }
 
     public static boolean fillRectDirect(
@@ -761,7 +811,16 @@ public final class AnvilBatchPacker {
     }
 
     private static Scratch acquireScratch() {
+        Thread current = Thread.currentThread();
+        Scratch fast = primaryThreadScratch;
+        if (fast != null && fast.ownerThread == current && !fast.busy) {
+            fast.busy = true;
+            return fast;
+        }
         Scratch tl = SCRATCH.get();
+        if (primaryThreadScratch == null && tl.ownerThread == current) {
+            primaryThreadScratch = tl;
+        }
         if (!tl.busy) {
             tl.busy = true;
             return tl;
@@ -798,6 +857,7 @@ public final class AnvilBatchPacker {
     }
 
     private static final class Scratch {
+        final Thread ownerThread;
         final boolean registered;
         final ByteBuffer slabBuf;
         final ByteBuffer poseHdrBuf;
@@ -823,6 +883,7 @@ public final class AnvilBatchPacker {
         final AtomicLong simdVectorsEvaluated = new AtomicLong();
 
         Scratch(boolean registered) {
+            this.ownerThread = Thread.currentThread();
             this.registered = registered;
             this.slabBuf = allocateAlignedDirectBuffer(256);
             this.poseHdrBuf = slabBuf.slice(0, (int) BatchLayouts.BATCH_POSE_HEADER_LAYOUT.byteSize()).order(ByteOrder.LITTLE_ENDIAN);

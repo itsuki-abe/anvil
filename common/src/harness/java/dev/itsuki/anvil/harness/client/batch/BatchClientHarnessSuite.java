@@ -47,7 +47,7 @@ public final class BatchClientHarnessSuite implements ClientSliceSuite {
     private static final Logger LOGGER = LoggerFactory.getLogger("BatchClientHarnessSuite");
     private static final BlockPos FOREGROUND_SECTION_PROBE = new BlockPos(10, 64, 12);
 
-    private static final int WARMUP_PAIRS = 3;
+    private static final int WARMUP_PAIRS = 24;
     private static final int MEASURED_PAIRS = 7;
     private static final int BENCH_QUADS_PER_SUBMIT = 32;
     private static final int BENCH_ENTITY_SUBMITS = 192;

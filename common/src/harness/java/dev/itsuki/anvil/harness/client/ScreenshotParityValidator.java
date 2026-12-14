@@ -108,10 +108,10 @@ public final class ScreenshotParityValidator {
             int cx = reference.getWidth() / 2;
             int cy = reference.getHeight() / 2;
             int orig = mutated.getPixel(cx, cy);
-            mutated.setPixel(cx, cy, orig ^ 0x00FF00FF);
+            mutated.setPixel(cx, cy, orig ^ 0x00808080);
 
             ParityMetrics metrics = assertVisualDifference(reference, mutated, "single-pixel-mutation");
-            if (metrics.mismatchedPixels() != 1L || metrics.maxChannelDiff() != 255) {
+            if (metrics.mismatchedPixels() != 1L || metrics.maxChannelDiff() != 128) {
                 throw new AssertionError(
                     "Unexpected single-pixel mutation metrics: " + metrics
                 );

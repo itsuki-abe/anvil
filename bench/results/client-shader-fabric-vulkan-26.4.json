@@ -11,23 +11,23 @@
   "screenshot_width": 854,
   "screenshot_height": 480,
   "screenshot_mse": 0.0000,
-  "negative_control_mse": 0.0454,
+  "negative_control_mse": 0.0300,
   "fault_controls_passed": 3,
   "warmup_pairs": 3,
   "measured_pairs": 7,
   "fallback_java_ms": {
-    "median": 6.9991,
-    "min": 6.5593,
-    "max": 7.3874,
-    "samples": [7.2524, 7.1552, 6.9991, 6.7570, 7.3874, 6.6248, 6.5593]
+    "median": 10.3702,
+    "min": 6.4592,
+    "max": 11.8659,
+    "samples": [11.8537, 11.8659, 11.4241, 10.3702, 6.7249, 6.4592, 6.4723]
   },
   "active_native_ms": {
-    "median": 2.6885,
-    "min": 2.4076,
-    "max": 2.9340,
-    "samples": [2.7580, 2.9340, 2.6885, 2.8215, 2.5519, 2.6583, 2.4076]
+    "median": 2.6381,
+    "min": 2.2928,
+    "max": 3.1451,
+    "samples": [2.7284, 3.1451, 2.6381, 3.0583, 2.4499, 2.5727, 2.2928]
   },
-  "speedup_ratio": 2.6033,
+  "speedup_ratio": 3.9309,
   "work_counters": {
     "shaders_preprocessed": 896,
     "bytes_scanned": 962752,

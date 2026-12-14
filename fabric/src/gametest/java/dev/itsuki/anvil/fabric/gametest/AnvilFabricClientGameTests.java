@@ -222,13 +222,16 @@ public final class AnvilFabricClientGameTests implements FabricClientGameTest {
                         mc.gameRenderer.mainCamera(),
                         mc.getBlockColors()
                     );
+                    mc.levelExtractor.allChanged();
                 }
             });
             connection.waitForServerboundPackets();
             connection.waitForClientboundPackets();
+            context.waitTicks(2);
             connection.waitForChunksRender();
             context.waitFor(mc -> mc.levelRenderer.sectionRenderDispatcher().isQueueEmpty()
-                && mc.levelRenderer.hasRenderedAllSections());
+                && mc.levelRenderer.hasRenderedAllSections()
+                && mc.levelExtractor.countRenderedSections() > 0);
             if (settleTicks > 0) {
                 context.waitTicks(settleTicks);
             }

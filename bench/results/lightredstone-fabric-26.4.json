@@ -6,9 +6,9 @@
   "measured_pairs": 7,
   "error_count": 0,
   "checksum_matched": true,
-  "fallback_java_ms": { "median": 5.332, "min": 5.221, "max": 5.560 },
-  "active_native_ms": { "median": 2.021, "min": 1.875, "max": 2.255 },
-  "speedup_ratio": 2.638,
+  "fallback_java_ms": { "median": 5.601, "min": 5.435, "max": 5.736 },
+  "active_native_ms": { "median": 2.068, "min": 1.998, "max": 2.654 },
+  "speedup_ratio": 2.708,
   "work_counters": {
     "batches_executed": 6,
     "nodes_checked": 288,

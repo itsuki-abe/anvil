@@ -17,26 +17,26 @@
   "passes_per_sample": 200,
   "limiter": "single-core render-thread foreground model submission and state extraction for the 16 unoccluded objects plus 9-ray voxel DDA verification across 80 occluded behind-wall objects",
   "fallback_java_ms": {
-    "median": 15.9629,
-    "min": 13.8798,
-    "max": 17.7456,
-    "samples": [13.8798, 17.7431, 15.9629, 15.4436, 15.5228, 17.2140, 17.7456]
+    "median": 25.8385,
+    "min": 24.8209,
+    "max": 29.5894,
+    "samples": [26.2052, 29.5894, 25.8385, 24.8209, 25.0855, 24.9558, 25.8506]
   },
   "active_native_ms": {
-    "median": 8.7730,
-    "min": 7.5705,
-    "max": 22.2883,
-    "samples": [7.6718, 8.7730, 8.9383, 22.2883, 7.5705, 13.0256, 7.7022]
+    "median": 8.1877,
+    "min": 7.8507,
+    "max": 8.7257,
+    "samples": [8.3068, 8.3700, 7.9848, 7.8507, 8.7257, 8.1877, 8.1347]
   },
-  "speedup_ratio": 1.8195,
+  "speedup_ratio": 3.1558,
   "extract_only_ms": {
-    "fallback_java_median": 7.1241,
-    "active_native_median": 5.7178,
-    "speedup_ratio": 1.2460
+    "fallback_java_median": 17.8180,
+    "active_native_median": 5.9001,
+    "speedup_ratio": 3.0200
   },
   "work_counters": {
     "pixels_verified": 409920,
-    "live_frame_occlusion_culled": 6560,
+    "live_frame_occlusion_culled": 9120,
     "batches_executed": 2800,
     "candidates_tested": 134400,
     "frustum_passed": 134400,

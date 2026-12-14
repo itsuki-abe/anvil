@@ -10,9 +10,6 @@ import java.lang.invoke.MethodHandle;
 import java.util.Objects;
 
 public final class BatchNative {
-    private static volatile SymbolLookup cachedLookup;
-    private static volatile BatchNative cachedInstance;
-
     private final MethodHandle packBakedQuads;
     private final MethodHandle packBakedQuadsAddr;
     private final MethodHandle computeTransparencyRgba;
@@ -83,32 +80,107 @@ public final class BatchNative {
         );
     }
 
+    private static final class RuntimeHolder {
+        static final BatchNative INSTANCE = new BatchNative(Objects.requireNonNull(AnvilBootstrap.symbolLookup()));
+        static final MethodHandle PACK_BAKED_QUADS_ADDR = INSTANCE.packBakedQuadsAddr;
+        static final MethodHandle COMPUTE_TRANSPARENCY_RGBA_ADDR = INSTANCE.computeTransparencyRgbaAddr;
+        static final MethodHandle ABGR_TO_ARGB_COPY_ADDR = INSTANCE.abgrToArgbCopyAddr;
+        static final MethodHandle FILL_RECT_RGBA_ADDR = INSTANCE.fillRectRgbaAddr;
+    }
+
     public static BatchNative bind(SymbolLookup lookup) {
         Objects.requireNonNull(lookup, "lookup");
         return new BatchNative(lookup);
     }
 
+    public static boolean isRuntimeAvailable() {
+        return AnvilBootstrap.symbolLookup() != null;
+    }
+
     public static BatchNative tryResolveRuntime() {
-        BatchNative cur = cachedInstance;
-        SymbolLookup lookup = AnvilBootstrap.symbolLookup();
-        if (cur != null && cachedLookup == lookup) {
-            return cur;
-        }
-        if (lookup == null) {
+        if (AnvilBootstrap.symbolLookup() == null) {
             return null;
         }
-        synchronized (BatchNative.class) {
-            SymbolLookup activeLookup = AnvilBootstrap.symbolLookup();
-            if (activeLookup == null) {
-                return null;
-            }
-            if (cachedInstance != null && cachedLookup == activeLookup) {
-                return cachedInstance;
-            }
-            BatchNative bound = new BatchNative(activeLookup);
-            cachedLookup = activeLookup;
-            cachedInstance = bound;
-            return bound;
+        return RuntimeHolder.INSTANCE;
+    }
+
+    public static int runtimePackBakedQuadsAddr(
+        long poseHdrAddr,
+        long quadsAddr,
+        int quadCount,
+        long dstVertexBytesAddr,
+        int dstCapBytes,
+        long outStatsAddr
+    ) {
+        try {
+            return (int) RuntimeHolder.PACK_BAKED_QUADS_ADDR.invokeExact(
+                poseHdrAddr,
+                quadsAddr,
+                quadCount,
+                dstVertexBytesAddr,
+                dstCapBytes,
+                outStatsAddr
+            );
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static int runtimeComputeTransparencyRgbaAddr(
+        long pixelsAbgrAddr,
+        long pixelsByteLen,
+        long cfgAddr,
+        long outTransparencyMaskAddr,
+        long outStatsAddr
+    ) {
+        try {
+            return (int) RuntimeHolder.COMPUTE_TRANSPARENCY_RGBA_ADDR.invokeExact(
+                pixelsAbgrAddr,
+                pixelsByteLen,
+                cfgAddr,
+                outTransparencyMaskAddr,
+                outStatsAddr
+            );
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static int runtimeAbgrToArgbCopyAddr(
+        long srcPixelsAbgrAddr,
+        MemorySegment dstArgbIntsSeg,
+        int pixelCount,
+        int faultMode,
+        long outStatsAddr
+    ) {
+        try {
+            return (int) RuntimeHolder.ABGR_TO_ARGB_COPY_ADDR.invokeExact(
+                srcPixelsAbgrAddr,
+                dstArgbIntsSeg,
+                pixelCount,
+                faultMode,
+                outStatsAddr
+            );
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static int runtimeFillRectRgbaAddr(
+        long dstPixelsAbgrAddr,
+        long pixelsByteLen,
+        long cfgAddr,
+        long outStatsAddr
+    ) {
+        try {
+            return (int) RuntimeHolder.FILL_RECT_RGBA_ADDR.invokeExact(
+                dstPixelsAbgrAddr,
+                pixelsByteLen,
+                cfgAddr,
+                outStatsAddr
+            );
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
         }
     }
 
