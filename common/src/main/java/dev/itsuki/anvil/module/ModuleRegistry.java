@@ -19,6 +19,7 @@ public final class ModuleRegistry {
     public static final String MIXIN_PACKAGE_PREFIX = "dev.itsuki.anvil.mixin.";
     private static final String MIXIN_RESOURCE_DIR = "dev/itsuki/anvil/mixin/";
     private static final String MANIFEST_RESOURCE_DIR = "META-INF/anvil-mixins/";
+    private static final String CLIENT_MANIFEST_RESOURCE_DIR = "META-INF/anvil-client-mixins/";
 
     private static final List<String> SLICE_MANIFESTS = List.of(
         "worldgen",
@@ -27,6 +28,13 @@ public final class ModuleRegistry {
         "network",
         "spatialv2",
         "spatial"
+    );
+
+    private static final List<String> CLIENT_SLICE_MANIFESTS = List.of(
+        "chunkrender",
+        "culling",
+        "batch",
+        "shader"
     );
 
     private static final List<String> CANDIDATE_MIXINS = List.of(
@@ -91,8 +99,17 @@ public final class ModuleRegistry {
         if (rel.startsWith("spatial.") || rel.startsWith("spatialv2.")) {
             return AnvilModuleId.ENTITY_SPATIAL;
         }
-        if (rel.startsWith("culling.")) {
+        if (rel.startsWith("client.chunkrender.") || rel.startsWith("chunkrender.")) {
+            return AnvilModuleId.CHUNK_RENDER;
+        }
+        if (rel.startsWith("client.culling.") || rel.startsWith("culling.")) {
             return AnvilModuleId.CLIENT_CULLING;
+        }
+        if (rel.startsWith("client.batch.") || rel.startsWith("batch.")) {
+            return AnvilModuleId.BATCH_IMMEDIATE;
+        }
+        if (rel.startsWith("client.shader.") || rel.startsWith("shader.")) {
+            return AnvilModuleId.SHADER_PIPELINE;
         }
         if (rel.indexOf('.') < 0) {
             if ("AnvilMixinPlugin".equals(rel)) {
@@ -104,17 +121,43 @@ public final class ModuleRegistry {
     }
 
     public List<String> discoverDynamicMixins(ClassLoader classLoader, Class<?> moduleAnchor) {
+        return discoverDynamicMixins(classLoader, moduleAnchor, false);
+    }
+
+    public List<String> discoverDynamicMixins(ClassLoader classLoader, Class<?> moduleAnchor, boolean clientSide) {
         ClassLoader effectiveLoader = classLoader != null ? classLoader : ModuleRegistry.class.getClassLoader();
         Class<?> anchor = (moduleAnchor != null && effectiveLoader == moduleAnchor.getClassLoader()) ? moduleAnchor : null;
         Set<String> discovered = new LinkedHashSet<>();
 
-        for (String slice : SLICE_MANIFESTS) {
-            String manifestPath = MANIFEST_RESOURCE_DIR + slice + ".txt";
+        scanManifestGroup(MANIFEST_RESOURCE_DIR, SLICE_MANIFESTS, false, clientSide, effectiveLoader, anchor, discovered);
+
+        for (String candidate : CANDIDATE_MIXINS) {
+            maybeRegisterCandidate(candidate, clientSide, effectiveLoader, anchor, discovered);
+        }
+
+        if (clientSide) {
+            scanManifestGroup(CLIENT_MANIFEST_RESOURCE_DIR, CLIENT_SLICE_MANIFESTS, true, true, effectiveLoader, anchor, discovered);
+        }
+
+        return discovered.isEmpty() ? null : List.copyOf(discovered);
+    }
+
+    private void scanManifestGroup(
+        String resourceDir,
+        List<String> slices,
+        boolean clientManifest,
+        boolean clientSide,
+        ClassLoader effectiveLoader,
+        Class<?> anchor,
+        Set<String> discovered
+    ) {
+        for (String slice : slices) {
+            String manifestPath = resourceDir + slice + ".txt";
             Set<String> seenUrls = new LinkedHashSet<>();
             if (anchor != null) {
                 URL moduleUrl = anchor.getResource("/" + manifestPath);
                 if (moduleUrl != null && seenUrls.add(moduleUrl.toExternalForm())) {
-                    readManifestUrl(moduleUrl, slice, effectiveLoader, anchor, discovered);
+                    readManifestUrl(moduleUrl, slice, clientManifest, clientSide, effectiveLoader, anchor, discovered);
                 }
             }
             try {
@@ -122,23 +165,19 @@ public final class ModuleRegistry {
                 while (urls.hasMoreElements()) {
                     URL url = urls.nextElement();
                     if (seenUrls.add(url.toExternalForm())) {
-                        readManifestUrl(url, slice, effectiveLoader, anchor, discovered);
+                        readManifestUrl(url, slice, clientManifest, clientSide, effectiveLoader, anchor, discovered);
                     }
                 }
             } catch (IOException ignored) {
             }
         }
-
-        for (String candidate : CANDIDATE_MIXINS) {
-            maybeRegisterCandidate(candidate, effectiveLoader, anchor, discovered);
-        }
-
-        return discovered.isEmpty() ? null : List.copyOf(discovered);
     }
 
     private void readManifestUrl(
         URL url,
         String slice,
+        boolean clientManifest,
+        boolean clientSide,
         ClassLoader loader,
         Class<?> anchor,
         Set<String> discovered
@@ -154,17 +193,33 @@ public final class ModuleRegistry {
                 if (entry.startsWith(MIXIN_PACKAGE_PREFIX)) {
                     entry = entry.substring(MIXIN_PACKAGE_PREFIX.length());
                 }
+                if (clientManifest) {
+                    if (entry.indexOf('.') < 0) {
+                        String clientCandidate = "client." + slice + "." + entry;
+                        if (hasMixinClassResource(loader, anchor, clientCandidate)) {
+                            maybeRegisterCandidate(clientCandidate, clientSide, loader, anchor, discovered);
+                            continue;
+                        }
+                        entry = slice + "." + entry;
+                    } else if (entry.startsWith(slice + ".")
+                        && !hasMixinClassResource(loader, anchor, entry)
+                        && hasMixinClassResource(loader, anchor, "client." + entry)) {
+                        entry = "client." + entry;
+                    }
+                    maybeRegisterCandidate(entry, clientSide, loader, anchor, discovered);
+                    continue;
+                }
                 if (entry.indexOf('.') < 0) {
                     if ("spatialv2".equals(slice)) {
                         String spatialCandidate = "spatial." + entry;
                         if (hasMixinClassResource(loader, anchor, spatialCandidate)) {
-                            maybeRegisterCandidate(spatialCandidate, loader, anchor, discovered);
+                            maybeRegisterCandidate(spatialCandidate, clientSide, loader, anchor, discovered);
                             continue;
                         }
                     }
                     entry = slice + "." + entry;
                 }
-                maybeRegisterCandidate(entry, loader, anchor, discovered);
+                maybeRegisterCandidate(entry, clientSide, loader, anchor, discovered);
             }
         } catch (IOException ignored) {
         }
@@ -172,6 +227,7 @@ public final class ModuleRegistry {
 
     private void maybeRegisterCandidate(
         String relativeMixinName,
+        boolean clientSide,
         ClassLoader loader,
         Class<?> anchor,
         Set<String> discovered
@@ -179,7 +235,7 @@ public final class ModuleRegistry {
         if (!hasMixinClassResource(loader, anchor, relativeMixinName)) {
             return;
         }
-        if (shouldApplyMixin(MIXIN_PACKAGE_PREFIX + relativeMixinName)) {
+        if (shouldApplyMixin(MIXIN_PACKAGE_PREFIX + relativeMixinName, clientSide)) {
             discovered.add(relativeMixinName);
         }
     }
@@ -231,6 +287,10 @@ public final class ModuleRegistry {
     }
 
     public synchronized void activateRuntime(boolean nativeAvailable, String nativeDetail) {
+        activateRuntime(nativeAvailable, nativeDetail, false);
+    }
+
+    public synchronized void activateRuntime(boolean nativeAvailable, String nativeDetail, boolean clientEnvAvailable) {
         if (!earlyEvaluated) {
             evaluateEarly(modId -> false, System::getProperty);
         }
@@ -241,13 +301,12 @@ public final class ModuleRegistry {
             if (current.state() == ModuleState.YIELDED_CONFLICT || current.state() == ModuleState.DISABLED_CONFIG) {
                 continue;
             }
-            if (nativeAvailable && id.nativeKernelImplemented()) {
+            if (id.clientOnly() && !clientEnvAvailable) {
+                descriptors.put(id, new AnvilModuleDescriptor(id, ModuleState.FALLBACK_JAVA, "gpu client required"));
+            } else if (nativeAvailable && id.nativeKernelImplemented()) {
                 descriptors.put(id, new AnvilModuleDescriptor(id, ModuleState.ACTIVE_NATIVE, "zig native active"));
             } else if (!id.nativeKernelImplemented()) {
-                String unimplementedDetail = id == AnvilModuleId.CLIENT_CULLING
-                    ? "gpu client required"
-                    : "phase1 scheduled";
-                descriptors.put(id, new AnvilModuleDescriptor(id, ModuleState.FALLBACK_JAVA, unimplementedDetail));
+                descriptors.put(id, new AnvilModuleDescriptor(id, ModuleState.FALLBACK_JAVA, "not implemented"));
             } else {
                 descriptors.put(id, new AnvilModuleDescriptor(id, ModuleState.FALLBACK_JAVA, fallbackReason));
             }
@@ -256,9 +315,16 @@ public final class ModuleRegistry {
     }
 
     public synchronized boolean shouldApplyMixin(String mixinClassName) {
+        return shouldApplyMixin(mixinClassName, false);
+    }
+
+    public synchronized boolean shouldApplyMixin(String mixinClassName, boolean clientSide) {
         AnvilModuleId owner = resolveMixinOwner(mixinClassName);
         if (owner == null) {
             return true;
+        }
+        if (owner.clientOnly() && !clientSide) {
+            return false;
         }
         return descriptors.get(owner).state().allowsMixinInjection();
     }

@@ -10,6 +10,10 @@ public interface PlatformBridge {
 
     Path cacheDir();
 
+    default boolean isClientEnvironment() {
+        return false;
+    }
+
     static PlatformBridge load() {
         ServiceLoader<PlatformBridge> loader = ServiceLoader.load(
             PlatformBridge.class,

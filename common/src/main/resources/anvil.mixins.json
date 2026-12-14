@@ -12,6 +12,7 @@
     "LevelMixin",
     "PersistentEntitySectionManagerMixin"
   ],
+  "client": [],
   "injectors": {
     "defaultRequire": 1
   }

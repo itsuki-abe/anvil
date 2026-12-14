@@ -5,11 +5,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.itsuki.anvil.nativebridge.AnvilLayouts;
+import dev.itsuki.anvil.nativebridge.AnvilNative;
 import dev.itsuki.anvil.nativebridge.NativeLoadResult;
 import dev.itsuki.anvil.nativebridge.NativeLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -112,6 +115,31 @@ class NativeLoaderTest {
             } else {
                 System.setProperty("anvil.forceJavaFallback", prev);
             }
+        }
+    }
+
+    @Test
+    void reportsAbiVersion3AndExportsAllPhase2ClientSymbols(@TempDir Path tempDir) {
+        assertEquals(3, AnvilLayouts.ANVIL_ABI_VERSION);
+        NativeLoadResult loaded = NativeLoader.load(tempDir, NativeLoaderTest.class.getClassLoader());
+        assertTrue(loaded.available(), () -> "Expected libanvil to load: " + loaded.reason());
+        AnvilNative bound = AnvilNative.bind(loaded.lookup());
+        assertEquals(3, bound.abiVersion());
+
+        for (String symbol : List.of(
+            "anvil_visgraph_resolve",
+            "anvil_decode_pulled_quad_centroids",
+            "anvil_sort_translucent_quads",
+            "anvil_cull_aabbs_frustum_occlusion",
+            "anvil_batch_pack_baked_quads",
+            "anvil_image_compute_transparency_rgba",
+            "anvil_image_abgr_to_argb_copy",
+            "anvil_image_fill_rect_rgba",
+            "anvil_shader_parse_properties",
+            "anvil_shader_preprocess_glsl",
+            "anvil_cull_shadow_cascade"
+        )) {
+            assertTrue(loaded.lookup().find(symbol).isPresent(), () -> "Missing C-ABI v3 symbol: " + symbol);
         }
     }
 }

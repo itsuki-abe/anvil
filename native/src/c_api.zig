@@ -10,6 +10,10 @@ comptime {
     _ = anvil.asset_exports;
     _ = anvil.network_exports;
     _ = anvil.spatial_phase1b_exports;
+    _ = anvil.chunkrender_exports;
+    _ = anvil.culling_exports;
+    _ = anvil.batch_exports;
+    _ = anvil.shader_exports;
 }
 
 fn baseAllocator() std.mem.Allocator {
@@ -571,4 +575,54 @@ test "anvil_world_clear frees all section buckets, resets dirty bits, and return
     try std.testing.expectEqual(@as(u32, 0), count);
     try std.testing.expectEqual(@as(u64, 0), stats.sections_visited);
     try std.testing.expectEqual(@as(u64, 0), stats.dirty_slots_flushed);
+}
+
+test "phase2 c_api reports ABI v3 and exports all 11 client slice stub entrypoints" {
+    try std.testing.expectEqual(@as(u32, 3), anvil_abi_version());
+
+    var words: [64]u64 = [_]u64{0} ** 64;
+    var vis_out: [64]u64 = [_]u64{0} ** 64;
+    const vis_cfg: anvil.chunkrender_exports.VisGraphConfig = .{ .fault_mode = 0, .flags = 0 };
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.invalid_arg), anvil.chunkrender_exports.anvil_visgraph_resolve(null, &vis_cfg, &vis_out, null));
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.fallback_required), anvil.chunkrender_exports.anvil_visgraph_resolve(&words, &vis_cfg, &vis_out, null));
+
+    var raw_bytes: [16]u8 = [_]u8{0} ** 16;
+    var raw_u32: [16]u32 = [_]u32{0} ** 16;
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.fallback_required), anvil.chunkrender_exports.anvil_decode_pulled_quad_centroids(&raw_bytes, 16, 1, 16, 128, &raw_u32));
+
+    const sort_cfg: anvil.chunkrender_exports.QuadSortConfig = .{
+        .quad_count = 1,
+        .sort_mode = 0,
+        .origin_x_bits = 0,
+        .origin_y_bits = 0,
+        .origin_z_bits = 0,
+        .index_bytes = 2,
+        .fault_mode = 0,
+        .flags = 0,
+    };
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.fallback_required), anvil.chunkrender_exports.anvil_sort_translucent_quads(&raw_u32, &sort_cfg, &words, 64, &raw_bytes, 16, null));
+
+    const cull_params: anvil.culling_exports.CullParams = std.mem.zeroes(anvil.culling_exports.CullParams);
+    var coords: [1]f64 = .{0.0};
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.fallback_required), anvil.culling_exports.anvil_cull_aabbs_frustum_occlusion(&cull_params, &coords, &coords, &coords, &coords, &coords, &coords, 1, null, 0, &raw_bytes, null));
+
+    const pose_hdr: anvil.batch_exports.BatchPoseHeader = std.mem.zeroes(anvil.batch_exports.BatchPoseHeader);
+    const quad_in: [1]anvil.batch_exports.BakedQuadInput = .{std.mem.zeroes(anvil.batch_exports.BakedQuadInput)};
+    const img_cfg: anvil.batch_exports.ImageOpConfig = std.mem.zeroes(anvil.batch_exports.ImageOpConfig);
+    var mask_out: u32 = 0;
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.fallback_required), anvil.batch_exports.anvil_batch_pack_baked_quads(&pose_hdr, &quad_in, 1, &raw_bytes, 16, null));
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.fallback_required), anvil.batch_exports.anvil_image_compute_transparency_rgba(&raw_bytes, 16, &img_cfg, &mask_out, null));
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.fallback_required), anvil.batch_exports.anvil_image_abgr_to_argb_copy(&raw_bytes, &raw_u32, 4, 0, null));
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.fallback_required), anvil.batch_exports.anvil_image_fill_rect_rgba(&raw_bytes, 16, &img_cfg, null));
+
+    var spans: [2]anvil.shader_exports.ShaderPropertySpan = .{ std.mem.zeroes(anvil.shader_exports.ShaderPropertySpan), std.mem.zeroes(anvil.shader_exports.ShaderPropertySpan) };
+    var out_len: u32 = 0;
+    var out_cnt: u32 = 0;
+    const files: [1]anvil.shader_exports.ShaderFileEntry = .{std.mem.zeroes(anvil.shader_exports.ShaderFileEntry)};
+    const pp_cfg: anvil.shader_exports.ShaderPreprocessConfig = std.mem.zeroes(anvil.shader_exports.ShaderPreprocessConfig);
+    var directives: anvil.shader_exports.ShaderDirectives = std.mem.zeroes(anvil.shader_exports.ShaderDirectives);
+    const shadow_params: anvil.shader_exports.ShadowCascadeParams = std.mem.zeroes(anvil.shader_exports.ShadowCascadeParams);
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.fallback_required), anvil.shader_exports.anvil_shader_parse_properties(&raw_bytes, 16, &raw_bytes, 16, &out_len, &spans, 2, &out_cnt));
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.fallback_required), anvil.shader_exports.anvil_shader_preprocess_glsl(&raw_bytes, 16, &files, 1, &pp_cfg, &raw_bytes, 16, &out_len, &directives, null));
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.fallback_required), anvil.shader_exports.anvil_cull_shadow_cascade(&shadow_params, &coords, &coords, &coords, &coords, &coords, &coords, 1, &raw_bytes, null));
 }

@@ -4,17 +4,25 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
 
-echo "[1/5] Running pure Zig 0.16.0 unit, boundary, fault-injection, and benchmark checks..."
+TMP_BIN="$(mktemp "${TMPDIR:-/tmp}/verify-c-abi.XXXXXX")"
+TMP_UNSTRIPPED_DIR="$(mktemp -d "${TMPDIR:-/tmp}/anvil-unstripped-x64.XXXXXX")"
+trap 'rm -rf "${TMP_BIN}" "${TMP_UNSTRIPPED_DIR}"' EXIT
+
+echo "[1/6] Running pure Zig 0.16.0 unit, boundary, fault-injection, and benchmark checks..."
 (
 	cd native
 	zig build test
+	zig build -Dtarget=x86_64-linux-gnu -Doptimize=ReleaseFast -Dstrip=false --prefix "${TMP_UNSTRIPPED_DIR}"
 	zig build -Doptimize=ReleaseFast
 	zig build run-bench -Doptimize=ReleaseFast
 	zig build cross -Doptimize=ReleaseFast
 )
 
-echo "[2/5] Verifying 6 cross-compiled native targets and zero-libc dynamic headers..."
-python3 - << 'PY'
+echo "[2/6] Verifying 6 cross-compiled native targets, zero-libc dynamic headers, and AVX2 symbol isolation..."
+UNSTRIPPED_X64_SO="${TMP_UNSTRIPPED_DIR}/lib/libanvil.so" python3 - << 'PY'
+import os
+import re
+import shutil
 import struct
 import subprocess
 from pathlib import Path
@@ -59,11 +67,48 @@ for rel_path, expected_tokens in targets.items():
     if rel_path.endswith(".so"):
         check_elf64_zero_needed(p)
     print(f"  OK {rel_path} ({p.stat().st_size} bytes): {desc}")
+
+objdump_bin = shutil.which("objdump")
+if objdump_bin is not None:
+    stripped_so = Path("native/zig-out/natives/linux-x86_64/libanvil.so")
+    unstripped_so = Path(os.environ["UNSTRIPPED_X64_SO"])
+    stripped_dis = subprocess.run([objdump_bin, "-d", str(stripped_so)], capture_output=True, text=True)
+    unstripped_dis = subprocess.run([objdump_bin, "-d", str(unstripped_so)], capture_output=True, text=True)
+    if stripped_dis.returncode == 0 and unstripped_dis.returncode == 0:
+        stripped_ymm = sum(1 for ln in stripped_dis.stdout.splitlines() if "%ymm" in ln)
+        stripped_zmm = sum(1 for ln in stripped_dis.stdout.splitlines() if "%zmm" in ln)
+        if stripped_zmm != 0:
+            raise AssertionError(f"{stripped_so}: unexpected %zmm AVX-512 instructions ({stripped_zmm})")
+        if stripped_ymm == 0:
+            raise AssertionError(f"{stripped_so}: expected >0 %ymm AVX2 instructions, got 0")
+
+        current_sym = "<none>"
+        leaked = {}
+        isolated_ymm = 0
+        sym_re = re.compile(r"^[0-9a-f]+\s+<([^>]+)>:")
+        for line in unstripped_dis.stdout.splitlines():
+            m = sym_re.match(line)
+            if m:
+                current_sym = m.group(1)
+                continue
+            if "%zmm" in line:
+                raise AssertionError(f"{unstripped_so}: unexpected %zmm instruction in {current_sym}: {line}")
+            if "%ymm" in line:
+                if current_sym.startswith("avx2_"):
+                    isolated_ymm += 1
+                else:
+                    leaked[current_sym] = leaked.get(current_sym, 0) + 1
+        if leaked:
+            raise AssertionError(f"AVX/AVX2 %ymm instructions leaked outside avx2_* modules: {leaked}")
+        if isolated_ymm == 0:
+            raise AssertionError(f"{unstripped_so}: expected >0 isolated %ymm instructions in avx2_* modules")
+        print(
+            f"  OK AVX2 %ymm isolation verified: {stripped_ymm} stripped / {isolated_ymm} unstripped ReleaseFast "
+            f"%ymm instructions strictly inside avx2_*, 0 %zmm"
+        )
 PY
 
-echo "[3/5] Verifying C-ABI struct layout and symbol linkage via zig cc..."
-TMP_BIN="$(mktemp "${TMPDIR:-/tmp}/verify-c-abi.XXXXXX")"
-trap 'rm -f "${TMP_BIN}"' EXIT
+echo "[3/6] Verifying C-ABI struct layout and symbol linkage via zig cc..."
 HOST_LIB_DIR="${ROOT_DIR}/native/zig-out/lib"
 zig cc scripts/verify-c-abi.c \
 	-Inative/include \
@@ -73,11 +118,11 @@ zig cc scripts/verify-c-abi.c \
 	-o "${TMP_BIN}"
 "${TMP_BIN}"
 
-echo "[4/5] Running Gradle JUnit 6 FFM tests, headless Fabric + NeoForge 26.4 GameTestServers, and JAR builds..."
+echo "[4/6] Running Gradle JUnit 6 FFM tests, headless Fabric + NeoForge 26.4 GameTestServers, and JAR builds..."
 rm -rf fabric/runs/gametest/anvil-bench-*.json fabric/runs/gametest/world neoforge/runs/gametest/anvil-bench-*.json neoforge/runs/gametest/world
 ./gradlew :common:test --rerun :fabric:runGameTest :neoforge:runGameTestServer :fabric:build :neoforge:build
 
-echo "[5/5] Verifying benchmark JSON reports, JAR class hygiene, and 6-target native SHA-256 digests..."
+echo "[5/6] Verifying benchmark JSON reports, JAR class hygiene, and 6-target native SHA-256 digests..."
 python3 - << 'PY'
 import hashlib
 import json
@@ -201,5 +246,12 @@ for loader, pattern in [
                 raise AssertionError(f"{jar_path}: SHA-256 mismatch for {rel}")
     print(f"  OK {jar_path} ({jar_path.stat().st_size} bytes): 0 harness/gametest classes, all 6 natives verified by SHA-256")
 PY
+
+if [[ "$(uname -s)" == "Linux" ]]; then
+	echo "[6/6] Running headless Wayland client GameTests across Vulkan and OpenGL backends..."
+	./scripts/verify-client.sh
+else
+	echo "[6/6] Skipping Linux headless Wayland client GameTests on $(uname -s)..."
+fi
 
 echo "ALL ANVIL VERIFICATION GATES PASSED."
