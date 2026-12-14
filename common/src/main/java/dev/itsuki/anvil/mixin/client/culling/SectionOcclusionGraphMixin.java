@@ -109,6 +109,13 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
         );
     }
 
+    @Inject(method = "invalidate", at = @At("RETURN"))
+    private void anvil$onInvalidate(CallbackInfo ci) {
+        if (this.anvil$graphBridge.isManagingNativeGraph()) {
+            this.anvil$graphBridge.markVanillaGraphDirty();
+        }
+    }
+
     @Inject(method = "expectedChunks", at = @At("HEAD"), cancellable = true)
     private void anvil$expectedChunks(CallbackInfoReturnable<LongCollection> cir) {
         if (ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING)
@@ -158,18 +165,23 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
             }
             return;
         }
+        boolean loadingChanged = !chunkLoadingRenderState.addedLoadedChunks.isEmpty()
+            || !chunkLoadingRenderState.removedLoadedChunks.isEmpty()
+            || !chunkLoadingRenderState.addedEmptySections.isEmpty()
+            || !chunkLoadingRenderState.removedEmptySections.isEmpty()
+            || !chunkLoadingRenderState.loadedExpectedChunks.isEmpty();
         this.updateLoadedChunks(chunkLoadingRenderState.addedLoadedChunks, chunkLoadingRenderState.removedLoadedChunks);
         this.updateEmptySections(chunkLoadingRenderState.addedEmptySections, chunkLoadingRenderState.removedEmptySections);
+        if (loadingChanged || this.needsFullUpdate) {
+            this.anvil$graphBridge.markVanillaGraphDirty();
+        }
         if (!camera.isFrustumCaptured) {
             this.invalidateIfNeeded(camera, fov);
             boolean changed = this.needsFullUpdate
                 || this.anvil$graphBridge.consumePropagationDirty()
-                || !chunkLoadingRenderState.addedLoadedChunks.isEmpty()
-                || !chunkLoadingRenderState.removedLoadedChunks.isEmpty()
-                || !chunkLoadingRenderState.addedEmptySections.isEmpty()
-                || !chunkLoadingRenderState.removedEmptySections.isEmpty()
-                || !chunkLoadingRenderState.loadedExpectedChunks.isEmpty();
+                || loadingChanged;
             if (changed) {
+                this.anvil$graphBridge.markVanillaGraphDirty();
                 this.needsFullUpdate = false;
                 this.needsFrustumUpdate.set(true);
             }
@@ -209,21 +221,40 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
         }
     }
 
+    @Unique
+    private void anvil$syncVanillaGraphForDebug() {
+        if (this.viewArea == null) {
+            return;
+        }
+        CameraRenderState cameraState = this.anvil$graphBridge.consumeVanillaGraphSyncForDebug();
+        if (cameraState == null) {
+            return;
+        }
+        boolean managingNative = this.anvil$graphBridge.isManagingNativeGraph();
+        boolean prevNeedsFullUpdate = this.needsFullUpdate;
+        boolean prevNeedsFrustum = this.needsFrustumUpdate.get();
+        this.anvil$syncRebuildVanillaGraph(cameraState);
+        if (managingNative) {
+            if (prevNeedsFullUpdate) {
+                this.needsFullUpdate = true;
+            }
+            if (!prevNeedsFrustum) {
+                this.needsFrustumUpdate.set(false);
+            }
+        }
+    }
+
     @Inject(method = "getNode", at = @At("HEAD"))
     private void anvil$ensureDebugNodeState(
         SectionRenderDispatcher.RenderSection section,
         CallbackInfoReturnable<SectionOcclusionGraph.Node> cir
     ) {
-        if (this.anvil$graphBridge.isManagingNativeGraph() || this.anvil$graphBridge.isVanillaGraphSyncNeeded()) {
-            this.anvil$syncRebuildVanillaGraph(this.anvil$graphBridge.buildFallbackCameraState());
-        }
+        this.anvil$syncVanillaGraphForDebug();
     }
 
     @Inject(method = "getOctree", at = @At("HEAD"))
     private void anvil$ensureDebugOctreeState(CallbackInfoReturnable<Octree> cir) {
-        if (this.anvil$graphBridge.isManagingNativeGraph() || this.anvil$graphBridge.isVanillaGraphSyncNeeded()) {
-            this.anvil$syncRebuildVanillaGraph(this.anvil$graphBridge.buildFallbackCameraState());
-        }
+        this.anvil$syncVanillaGraphForDebug();
     }
 
     @Override
