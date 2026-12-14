@@ -163,7 +163,9 @@ public final class AnvilShaderpackSource {
             || lower.endsWith(".glsl")
             || lower.endsWith(".inc")
             || lower.endsWith(".gsh")
-            || lower.endsWith(".csh");
+            || lower.endsWith(".csh")
+            || lower.endsWith(".tcs")
+            || lower.endsWith(".tes");
     }
 
     public String packName() {

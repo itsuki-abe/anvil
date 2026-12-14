@@ -1,18 +1,48 @@
 const std = @import("std");
 
-pub const FAULT_NONE: u32 = 0;
-pub const FAULT_SKIP_INCLUDES: u32 = 1;
-pub const FAULT_DROP_RENDERTARGETS: u32 = 2;
-pub const FAULT_CULL_ALL_SHADOW_CASTERS: u32 = 3;
+const FAULT_NONE: u32 = 0;
+const FAULT_SKIP_INCLUDES: u32 = 1;
+const FAULT_DROP_RENDERTARGETS: u32 = 2;
+const FAULT_CULL_ALL_SHADOW_CASTERS: u32 = 3;
 
-pub const STAGE_VERTEX: u32 = 0;
-pub const STAGE_FRAGMENT: u32 = 1;
+const STAGE_VERTEX: u32 = 0;
+const STAGE_FRAGMENT: u32 = 1;
 
-pub const FLAG_ADAPT_LEGACY_GLSL: u32 = 1;
-pub const FLAG_DIRECTIVE_RENDERTARGETS: u32 = 1;
-pub const FLAG_DIRECTIVE_DRAWBUFFERS: u32 = 2;
-pub const FLAG_SHADOW_HW_FILTERING: u32 = 4;
-pub const FLAG_LEGACY_LOWERED: u32 = 8;
+const FLAG_ADAPT_LEGACY_GLSL: u32 = 1;
+const FLAG_DIRECTIVE_RENDERTARGETS: u32 = 1;
+const FLAG_DIRECTIVE_DRAWBUFFERS: u32 = 2;
+const FLAG_SHADOW_HW_FILTERING: u32 = 4;
+const FLAG_LEGACY_LOWERED: u32 = 8;
+
+const FLAG_V4_FULLSCREEN_PASS: u32 = 256;
+const FLAG_V4_LOWER_SHADOW_SAMPLER: u32 = 512;
+const FLAG_V4_PULLED_TERRAIN_PASS: u32 = 1024;
+
+const GLSL_TYPE_UNKNOWN: u32 = 0;
+const GLSL_TYPE_FLOAT: u32 = 1;
+const GLSL_TYPE_VEC2: u32 = 2;
+const GLSL_TYPE_VEC3: u32 = 3;
+const GLSL_TYPE_VEC4: u32 = 4;
+const GLSL_TYPE_INT: u32 = 5;
+const GLSL_TYPE_IVEC2: u32 = 6;
+const GLSL_TYPE_IVEC3: u32 = 7;
+const GLSL_TYPE_IVEC4: u32 = 8;
+const GLSL_TYPE_UINT: u32 = 9;
+const GLSL_TYPE_UVEC2: u32 = 10;
+const GLSL_TYPE_UVEC3: u32 = 11;
+const GLSL_TYPE_UVEC4: u32 = 12;
+const GLSL_TYPE_BOOL: u32 = 13;
+const GLSL_TYPE_BVEC2: u32 = 14;
+const GLSL_TYPE_BVEC3: u32 = 15;
+const GLSL_TYPE_BVEC4: u32 = 16;
+const GLSL_TYPE_MAT2: u32 = 17;
+const GLSL_TYPE_MAT3: u32 = 18;
+const GLSL_TYPE_MAT4: u32 = 19;
+
+const UNSUPPORTED_GEOMETRY: u32 = 1;
+const UNSUPPORTED_TESSELLATION: u32 = 2;
+const UNSUPPORTED_COMPUTE: u32 = 4;
+const UNSUPPORTED_EXT: u32 = 8;
 
 pub const FileEntry = extern struct {
     path_offset: u32,
@@ -44,6 +74,24 @@ pub const Directives = extern struct {
     reserved: u32,
 };
 
+pub const UniformVarV4 = extern struct {
+    name_offset: u32,
+    name_len: u32,
+    glsl_type_id: u32,
+    std140_offset: u32,
+    std140_size: u32,
+    array_count: u32,
+};
+
+pub const ProgramLayoutV4 = extern struct {
+    pack_ubo_total_bytes: u32,
+    uniform_var_count: u32,
+    sampled_colortex_mask: u32,
+    sampled_depthtex_mask: u32,
+    sampled_shadowtex_mask: u32,
+    unsupported_feature_flags: u32,
+};
+
 pub const PreprocessError = error{
     InvalidArg,
     BufferTooSmall,
@@ -53,6 +101,14 @@ pub const PreprocessError = error{
 pub const PreprocessResult = struct {
     out_len: u32,
     directives: Directives,
+    bytes_scanned: u64,
+    includes_expanded: u64,
+};
+
+pub const PreprocessResultV4 = struct {
+    out_len: u32,
+    directives: Directives,
+    layout: ProgramLayoutV4,
     bytes_scanned: u64,
     includes_expanded: u64,
 };
@@ -99,15 +155,27 @@ const UniformField = struct {
     array_suffix: []const u8,
 };
 
+const Std140TypeInfo = struct {
+    type_id: u32,
+    base_align: u32,
+    elem_size: u32,
+    is_matrix: bool,
+    matrix_cols: u32,
+};
+
 const Pass1State = struct {
     fault_mode: u32,
     directives: Directives = std.mem.zeroes(Directives),
     saw_compatibility: bool = false,
     frag_outputs_mask: u8 = 0,
     bytes_scanned: u64 = 0,
+    sampled_colortex_mask: u32 = 0,
+    sampled_depthtex_mask: u32 = 0,
+    sampled_shadowtex_mask: u32 = 0,
+    unsupported_feature_flags: u32 = 0,
     uniforms: [MAX_UNIFORMS]UniformField = undefined,
     uniform_count: usize = 0,
-    uniform_arena: [4096]u8 = undefined,
+    uniform_arena: [8192]u8 = undefined,
     uniform_arena_pos: usize = 0,
 
     fn copyToArena(self: *Pass1State, s: []const u8) PreprocessError![]const u8 {
@@ -145,10 +213,17 @@ const Pass1State = struct {
 const Pass2State = struct {
     stage_kind: u32,
     fault_mode: u32,
+    flags: u32,
+    v4_mode: bool,
     do_adapt: bool,
     next_attr_location: u32 = 5,
     used_varying_mask: u32 = 0,
 };
+
+fn alignUp(v: u32, alignment: u32) u32 {
+    const mask = alignment - 1;
+    return (v + mask) & ~mask;
+}
 
 fn isDigit(b: u8) bool {
     return b >= '0' and b <= '9';
@@ -212,6 +287,17 @@ fn containsIdentifier(s: []const u8, kw: []const u8) bool {
     return false;
 }
 
+fn endsWithIgnoreCase(s: []const u8, suffix: []const u8) bool {
+    if (s.len < suffix.len) return false;
+    const tail = s[s.len - suffix.len ..];
+    for (tail, suffix) |a, b| {
+        const la: u8 = if (a >= 'A' and a <= 'Z') a + 32 else a;
+        const lb: u8 = if (b >= 'A' and b <= 'Z') b + 32 else b;
+        if (la != lb) return false;
+    }
+    return true;
+}
+
 fn findNextLineFeedSimd16(s: []const u8) ?usize {
     const nl_vec: Vec16u8 = @splat('\n');
     var i: usize = 0;
@@ -257,7 +343,7 @@ fn nextPhysicalLine(src: []const u8, cursor: *usize) ?[]const u8 {
     return src[start..clean_end];
 }
 
-pub fn canonicalizePath(raw: []const u8, out_buf: *[512]u8) ?[]const u8 {
+fn canonicalizePath(raw: []const u8, out_buf: *[512]u8) ?[]const u8 {
     var seg_starts: [64]usize = undefined;
     var seg_lens: [64]usize = undefined;
     var seg_count: usize = 0;
@@ -526,6 +612,40 @@ fn parseVersionDirective(rest: []const u8, state: *Pass1State) void {
     }
 }
 
+fn parseExtensionDirective(rest: []const u8, state: *Pass1State) void {
+    const s = trimHorizontal(rest);
+    if (std.mem.indexOf(u8, s, "geometry_shader") != null) {
+        state.unsupported_feature_flags |= UNSUPPORTED_GEOMETRY;
+    }
+    if (std.mem.indexOf(u8, s, "tessellation_shader") != null) {
+        state.unsupported_feature_flags |= UNSUPPORTED_TESSELLATION;
+    }
+    if (std.mem.indexOf(u8, s, "compute_shader") != null or std.mem.indexOf(u8, s, "shader_image_load_store") != null) {
+        state.unsupported_feature_flags |= UNSUPPORTED_COMPUTE;
+    }
+    if (std.mem.indexOf(u8, s, "ray_tracing") != null or
+        std.mem.indexOf(u8, s, "ray_query") != null or
+        std.mem.indexOf(u8, s, "mesh_shader") != null)
+    {
+        state.unsupported_feature_flags |= UNSUPPORTED_EXT;
+    }
+}
+
+fn scanUnsupportedTokens(trimmed: []const u8, state: *Pass1State) void {
+    if (containsIdentifier(trimmed, "EmitVertex") or containsIdentifier(trimmed, "EndPrimitive")) {
+        state.unsupported_feature_flags |= UNSUPPORTED_GEOMETRY;
+    }
+    if (containsIdentifier(trimmed, "gl_TessLevelOuter") or containsIdentifier(trimmed, "gl_TessLevelInner")) {
+        state.unsupported_feature_flags |= UNSUPPORTED_TESSELLATION;
+    }
+    if (containsIdentifier(trimmed, "local_size_x") or
+        containsIdentifier(trimmed, "imageStore") or
+        containsIdentifier(trimmed, "imageLoad"))
+    {
+        state.unsupported_feature_flags |= UNSUPPORTED_COMPUTE;
+    }
+}
+
 fn parseConstDirective(trimmed: []const u8, state: *Pass1State) void {
     if (!startsWithKeyword(trimmed, "const") or trimmed.len == 0 or trimmed[trimmed.len - 1] != ';') {
         return;
@@ -584,7 +704,46 @@ fn isOpaqueGlslType(t: []const u8) bool {
         std.mem.startsWith(u8, t, "subpassInput");
 }
 
-fn collectLooseUniforms(trimmed: []const u8, state: *Pass1State) PreprocessError!void {
+fn recordSamplerName(name: []const u8, state: *Pass1State) void {
+    if (std.mem.startsWith(u8, name, "colortex")) {
+        const suffix = name["colortex".len..];
+        if (std.fmt.parseUnsigned(u32, suffix, 10)) |idx| {
+            if (idx < 32) state.sampled_colortex_mask |= (@as(u32, 1) << @intCast(idx));
+        } else |_| {}
+    } else if (std.mem.eql(u8, name, "gcolor")) {
+        state.sampled_colortex_mask |= 1;
+    } else if (std.mem.eql(u8, name, "gdepth")) {
+        state.sampled_colortex_mask |= 2;
+    } else if (std.mem.eql(u8, name, "gnormal")) {
+        state.sampled_colortex_mask |= 4;
+    } else if (std.mem.eql(u8, name, "composite")) {
+        state.sampled_colortex_mask |= 8;
+    } else if (std.mem.eql(u8, name, "gaux1")) {
+        state.sampled_colortex_mask |= 16;
+    } else if (std.mem.eql(u8, name, "gaux2")) {
+        state.sampled_colortex_mask |= 32;
+    } else if (std.mem.eql(u8, name, "gaux3")) {
+        state.sampled_colortex_mask |= 64;
+    } else if (std.mem.eql(u8, name, "gaux4")) {
+        state.sampled_colortex_mask |= 128;
+    } else if (std.mem.startsWith(u8, name, "depthtex")) {
+        const suffix = name["depthtex".len..];
+        if (std.fmt.parseUnsigned(u32, suffix, 10)) |idx| {
+            if (idx < 32) state.sampled_depthtex_mask |= (@as(u32, 1) << @intCast(idx));
+        } else |_| {}
+    } else if (std.mem.eql(u8, name, "gdepthtex")) {
+        state.sampled_depthtex_mask |= 1;
+    } else if (std.mem.startsWith(u8, name, "shadowtex")) {
+        const suffix = name["shadowtex".len..];
+        if (std.fmt.parseUnsigned(u32, suffix, 10)) |idx| {
+            if (idx < 32) state.sampled_shadowtex_mask |= (@as(u32, 1) << @intCast(idx));
+        } else |_| {}
+    } else if (std.mem.eql(u8, name, "shadow") or std.mem.eql(u8, name, "watershadow")) {
+        state.sampled_shadowtex_mask |= 1;
+    }
+}
+
+fn collectUniformsAndSamplers(trimmed: []const u8, state: *Pass1State) PreprocessError!void {
     if (!startsWithKeyword(trimmed, "uniform") or trimmed[trimmed.len - 1] != ';' or std.mem.indexOfScalar(u8, trimmed, '{') != null) {
         return;
     }
@@ -592,7 +751,16 @@ fn collectLooseUniforms(trimmed: []const u8, state: *Pass1State) PreprocessError
     rest = stripPrecisionQualifier(rest);
     const sp = findFirstWhitespace(rest) orelse return;
     const type_name = rest[0..sp];
-    if (isOpaqueGlslType(type_name)) return;
+    const opaque_type = isOpaqueGlslType(type_name);
+    if (opaque_type) {
+        if (std.mem.startsWith(u8, type_name, "image") or
+            std.mem.startsWith(u8, type_name, "iimage") or
+            std.mem.startsWith(u8, type_name, "uimage") or
+            std.mem.eql(u8, type_name, "atomic_uint"))
+        {
+            state.unsupported_feature_flags |= UNSUPPORTED_COMPUTE;
+        }
+    }
 
     const decls = rest[sp + 1 ..];
     var start: usize = 0;
@@ -618,9 +786,17 @@ fn collectLooseUniforms(trimmed: []const u8, state: *Pass1State) PreprocessError
                 if (std.mem.indexOfScalar(u8, item, '[')) |br| {
                     const name = trimHorizontal(item[0..br]);
                     const arr = trimHorizontal(item[br..]);
-                    try state.addUniformIfAbsent(type_name, name, arr);
+                    if (opaque_type) {
+                        recordSamplerName(name, state);
+                    } else {
+                        try state.addUniformIfAbsent(type_name, name, arr);
+                    }
                 } else {
-                    try state.addUniformIfAbsent(type_name, item, "");
+                    if (opaque_type) {
+                        recordSamplerName(item, state);
+                    } else {
+                        try state.addUniformIfAbsent(type_name, item, "");
+                    }
                 }
             }
             start = i + 1;
@@ -680,6 +856,14 @@ fn walkPass1(
     const cur_canon = canonicalizePath(blob[entry.path_offset .. entry.path_offset + entry.path_len], &cur_canon_buf) orelse
         return error.InvalidArg;
 
+    if (endsWithIgnoreCase(cur_canon, ".gsh")) {
+        state.unsupported_feature_flags |= UNSUPPORTED_GEOMETRY;
+    } else if (endsWithIgnoreCase(cur_canon, ".tcs") or endsWithIgnoreCase(cur_canon, ".tes")) {
+        state.unsupported_feature_flags |= UNSUPPORTED_TESSELLATION;
+    } else if (endsWithIgnoreCase(cur_canon, ".csh")) {
+        state.unsupported_feature_flags |= UNSUPPORTED_COMPUTE;
+    }
+
     const content = blob[entry.data_offset .. entry.data_offset + entry.data_len];
     _ = countDelimiterHitsSimd16(content);
     state.bytes_scanned += content.len;
@@ -713,12 +897,17 @@ fn walkPass1(
                 parseVersionDirective(after_hash[7..], state);
                 continue;
             }
+            if (startsWithKeyword(after_hash, "extension")) {
+                parseExtensionDirective(after_hash[9..], state);
+                continue;
+            }
             continue;
         }
 
         parseConstDirective(trimmed, state);
-        try collectLooseUniforms(trimmed, state);
+        try collectUniformsAndSamplers(trimmed, state);
         scanFragOutputs(trimmed, state);
+        scanUnsupportedTokens(trimmed, state);
     }
 }
 
@@ -728,7 +917,7 @@ fn prevNonSpaceChar(s: []const u8, idx: usize) u8 {
     return if (k > 0) s[k - 1] else 0;
 }
 
-fn writeRewrittenExpressions(out: *OutWriter, line: []const u8) PreprocessError!void {
+fn writeRewrittenExpressions(out: *OutWriter, line: []const u8, lower_shadow_sampler: bool) PreprocessError!void {
     var i: usize = 0;
     const n = line.len;
     while (i < n) {
@@ -742,6 +931,10 @@ fn writeRewrittenExpressions(out: *OutWriter, line: []const u8) PreprocessError!
             const after_sp = skipHorizontal(line, i);
             const followed_by_call = (after_sp < n and line[after_sp] == '(');
 
+            if (lower_shadow_sampler and !preceded_by_dot and std.mem.eql(u8, ident, "sampler2DShadow")) {
+                try out.writeAll("sampler2D");
+                continue;
+            }
             if (std.mem.eql(u8, ident, "gl_FragColor")) {
                 try out.writeAll("anvil_fragData0");
                 continue;
@@ -844,7 +1037,7 @@ fn assignVaryingLocation(name: []const u8, slots: u32, state: *Pass2State) u32 {
     return preferred & 15;
 }
 
-fn tryRewriteUniformLine(trimmed: []const u8, out: *OutWriter) PreprocessError!bool {
+fn tryRewriteUniformLine(trimmed: []const u8, state: *const Pass2State, out: *OutWriter) PreprocessError!bool {
     if (!startsWithKeyword(trimmed, "uniform") or trimmed[trimmed.len - 1] != ';' or std.mem.indexOfScalar(u8, trimmed, '{') != null) {
         return false;
     }
@@ -855,11 +1048,13 @@ fn tryRewriteUniformLine(trimmed: []const u8, out: *OutWriter) PreprocessError!b
     if (!isOpaqueGlslType(type_name)) {
         return true;
     }
+    const lower_shadow = state.v4_mode and ((state.flags & FLAG_V4_LOWER_SHADOW_SAMPLER) != 0);
+    const emitted_type = if (lower_shadow and std.mem.eql(u8, type_name, "sampler2DShadow")) "sampler2D" else type_name;
     const decls = trimHorizontal(rest[sp + 1 ..]);
     try out.writeAll("uniform ");
-    try out.writeAll(type_name);
+    try out.writeAll(emitted_type);
     try out.writeByte(' ');
-    try writeRewrittenExpressions(out, decls);
+    try writeRewrittenExpressions(out, decls, lower_shadow);
     try out.writeAll(";\n");
     return true;
 }
@@ -876,6 +1071,18 @@ fn tryRewriteAttributeLine(trimmed: []const u8, state: *Pass2State, out: *OutWri
     if (std.mem.indexOfScalar(u8, decl, '=')) |eq| {
         decl = trimHorizontal(decl[0..eq]);
     }
+    const lower_shadow = state.v4_mode and ((state.flags & FLAG_V4_LOWER_SHADOW_SAMPLER) != 0);
+    const vbo_free = state.v4_mode and ((state.flags & (FLAG_V4_FULLSCREEN_PASS | FLAG_V4_PULLED_TERRAIN_PASS)) != 0);
+    if (vbo_free) {
+        try out.writeAll(type_name);
+        try out.writeByte(' ');
+        try writeRewrittenExpressions(out, decl, lower_shadow);
+        try out.writeAll(" = ");
+        try out.writeAll(type_name);
+        try out.writeAll("(0.0);\n");
+        return true;
+    }
+
     const loc = state.next_attr_location;
     state.next_attr_location += locationSlotsForType(type_name);
     try out.writeAll("layout(location = ");
@@ -883,7 +1090,7 @@ fn tryRewriteAttributeLine(trimmed: []const u8, state: *Pass2State, out: *OutWri
     try out.writeAll(") in ");
     try out.writeAll(type_name);
     try out.writeByte(' ');
-    try writeRewrittenExpressions(out, decl);
+    try writeRewrittenExpressions(out, decl, lower_shadow);
     try out.writeAll(";\n");
     return true;
 }
@@ -925,6 +1132,7 @@ fn tryRewriteVaryingLine(trimmed: []const u8, state: *Pass2State, out: *OutWrite
     const slots = locationSlotsForType(type_name);
     const loc = assignVaryingLocation(var_name, slots, state);
     const dir = if (state.stage_kind == STAGE_VERTEX) "out" else "in";
+    const lower_shadow = state.v4_mode and ((state.flags & FLAG_V4_LOWER_SHADOW_SAMPLER) != 0);
 
     try out.writeAll("layout(location = ");
     try out.writeU32(loc);
@@ -937,12 +1145,12 @@ fn tryRewriteVaryingLine(trimmed: []const u8, state: *Pass2State, out: *OutWrite
     try out.writeByte(' ');
     try out.writeAll(type_name);
     try out.writeByte(' ');
-    try writeRewrittenExpressions(out, decl);
+    try writeRewrittenExpressions(out, decl, lower_shadow);
     try out.writeAll(";\n");
     return true;
 }
 
-fn emitAdaptedHeader(
+fn emitAdaptedHeaderV3(
     out: *OutWriter,
     target_version: u32,
     stage_kind: u32,
@@ -1012,6 +1220,160 @@ fn emitAdaptedHeader(
     }
 }
 
+fn emitAdaptedHeaderV4(
+    out: *OutWriter,
+    target_version: u32,
+    stage_kind: u32,
+    flags: u32,
+    frag_outputs_mask: u8,
+    uniforms: []const UniformField,
+) PreprocessError!void {
+    try out.writeAll("#version ");
+    try out.writeU32(target_version);
+    try out.writeByte('\n');
+    try out.writeAll(
+        "layout(std140, binding = 0) uniform AnvilIrisBuiltins {\n" ++
+            "    mat4 anvil_ModelViewMatrix;\n" ++
+            "    mat4 anvil_ProjectionMatrix;\n" ++
+            "    mat4 anvil_ModelViewProjectionMatrix;\n" ++
+            "    mat3 anvil_NormalMatrix;\n" ++
+            "    vec4 anvil_ChunkOffset;\n" ++
+            "    vec3 anvil_CameraPosition;\n" ++
+            "    float anvil_FrameTimeCounter;\n" ++
+            "    mat4 anvil_GbufferProjectionInverse;\n" ++
+            "    mat4 anvil_GbufferModelViewInverse;\n" ++
+            "    mat4 anvil_ShadowModelViewProjection;\n" ++
+            "    vec3 anvil_SunPosition;\n" ++
+            "    float anvil_ShadowBias;\n" ++
+            "};\n" ++
+            "#define gl_ModelViewMatrix anvil_ModelViewMatrix\n" ++
+            "#define gl_ProjectionMatrix anvil_ProjectionMatrix\n" ++
+            "#define gl_ModelViewProjectionMatrix anvil_ModelViewProjectionMatrix\n" ++
+            "#define gl_NormalMatrix anvil_NormalMatrix\n",
+    );
+
+    if ((flags & FLAG_V4_LOWER_SHADOW_SAMPLER) != 0) {
+        try out.writeAll(
+            "vec4 anvil_shadow2D(sampler2D s, vec3 c) { return vec4(c.z >= texture(s, c.xy).r - anvil_ShadowBias ? 1.0 : 0.0); }\n" ++
+                "vec4 anvil_shadow2DLod(sampler2D s, vec3 c, float l) { return vec4(c.z >= textureLod(s, c.xy, l).r - anvil_ShadowBias ? 1.0 : 0.0); }\n",
+        );
+    } else {
+        try out.writeAll(
+            "vec4 anvil_shadow2D(sampler2DShadow s, vec3 c) { return vec4(texture(s, c)); }\n" ++
+                "vec4 anvil_shadow2DLod(sampler2DShadow s, vec3 c, float l) { return vec4(textureLod(s, c, l)); }\n",
+        );
+    }
+
+    if (stage_kind == STAGE_VERTEX) {
+        if ((flags & FLAG_V4_FULLSCREEN_PASS) != 0) {
+            try out.writeAll(
+                "#define anvil_fullscreen_uv vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2)\n" ++
+                    "#define gl_Vertex vec4(anvil_fullscreen_uv, 0.0, 1.0)\n" ++
+                    "#define gl_Color vec4(1.0, 1.0, 1.0, 1.0)\n" ++
+                    "#define gl_Normal vec3(0.0, 0.0, 1.0)\n" ++
+                    "#define gl_MultiTexCoord0 vec4(anvil_fullscreen_uv, 0.0, 1.0)\n" ++
+                    "#define gl_MultiTexCoord1 vec4(0.0, 0.0, 0.0, 1.0)\n" ++
+                    "#define ftransform() (anvil_ModelViewProjectionMatrix * gl_Vertex)\n",
+            );
+        } else if ((flags & FLAG_V4_PULLED_TERRAIN_PASS) != 0) {
+            try out.writeAll(
+                "layout(std140, binding = 2) uniform ChunkSection {\n" ++
+                    "    ivec3 anvil_ChunkPosition;\n" ++
+                    "    float anvil_ChunkVisibility;\n" ++
+                    "    ivec2 anvil_BufferStartOffsets;\n" ++
+                    "};\n" ++
+                    "uniform usamplerBuffer TerrainVertexBuffer;\n" ++
+                    "vec4 anvil_unpackUnorm4x8(uint p) {\n" ++
+                    "    return vec4(float(p & 0xFFu), float((p >> 8u) & 0xFFu), float((p >> 16u) & 0xFFu), float((p >> 24u) & 0xFFu)) / 255.0;\n" ++
+                    "}\n" ++
+                    "vec4 anvil_pullPosition() {\n" ++
+                    "    int faceId = gl_VertexIndex >> 2;\n" ++
+                    "    int cornerId = gl_VertexIndex & 3;\n" ++
+                    "    int startOff = anvil_BufferStartOffsets.x + faceId * 2;\n" ++
+                    "    uvec4 pd1 = texelFetch(TerrainVertexBuffer, startOff);\n" ++
+                    "    uvec4 pd2 = texelFetch(TerrainVertexBuffer, startOff + 1);\n" ++
+                    "    int posPacked = int(pd1.x);\n" ++
+                    "    int bakedOff = anvil_BufferStartOffsets.y + int(pd2.y) * 8 + cornerId * 2;\n" ++
+                    "    vec4 b1 = uintBitsToFloat(texelFetch(TerrainVertexBuffer, bakedOff));\n" ++
+                    "    vec3 localPos = vec3(float((posPacked & 0xFF) - 7), float(((posPacked >> 8) & 0xFF) - 7), float(((posPacked >> 16) & 0xFF) - 7)) / 15.0 + b1.xyz;\n" ++
+                    "    vec3 relPos = localPos + (vec3(anvil_ChunkPosition) - anvil_CameraPosition) + anvil_ChunkOffset.xyz;\n" ++
+                    "    return vec4(relPos, 1.0);\n" ++
+                    "}\n" ++
+                    "vec4 anvil_pullColor() {\n" ++
+                    "    int faceId = gl_VertexIndex >> 2;\n" ++
+                    "    int cornerId = gl_VertexIndex & 3;\n" ++
+                    "    int startOff = anvil_BufferStartOffsets.x + faceId * 2;\n" ++
+                    "    uvec4 pd1 = texelFetch(TerrainVertexBuffer, startOff);\n" ++
+                    "    uint br = (pd1.z >> (8u * uint(cornerId))) & 0xFFu;\n" ++
+                    "    return vec4(anvil_unpackUnorm4x8(pd1.y).yzw * (float(br) / 255.0), 1.0);\n" ++
+                    "}\n" ++
+                    "vec4 anvil_pullTexCoord0() {\n" ++
+                    "    int faceId = gl_VertexIndex >> 2;\n" ++
+                    "    int cornerId = gl_VertexIndex & 3;\n" ++
+                    "    int startOff = anvil_BufferStartOffsets.x + faceId * 2;\n" ++
+                    "    uvec4 pd2 = texelFetch(TerrainVertexBuffer, startOff + 1);\n" ++
+                    "    int bakedOff = anvil_BufferStartOffsets.y + int(pd2.y) * 8 + cornerId * 2;\n" ++
+                    "    vec4 b1 = uintBitsToFloat(texelFetch(TerrainVertexBuffer, bakedOff));\n" ++
+                    "    float v = uintBitsToFloat(texelFetch(TerrainVertexBuffer, bakedOff + 1).r);\n" ++
+                    "    return vec4(b1.w, v, 0.0, 1.0);\n" ++
+                    "}\n" ++
+                    "#define gl_Vertex anvil_pullPosition()\n" ++
+                    "#define gl_Color anvil_pullColor()\n" ++
+                    "#define gl_Normal vec3(0.0, 1.0, 0.0)\n" ++
+                    "#define gl_MultiTexCoord0 anvil_pullTexCoord0()\n" ++
+                    "#define gl_MultiTexCoord1 vec4(0.0, 0.0, 0.0, 1.0)\n" ++
+                    "#define ftransform() (anvil_ModelViewProjectionMatrix * anvil_pullPosition())\n",
+            );
+        } else {
+            try out.writeAll(
+                "layout(location = 0) in vec4 anvil_in_Position;\n" ++
+                    "layout(location = 1) in vec4 anvil_in_Color;\n" ++
+                    "layout(location = 2) in vec3 anvil_in_Normal;\n" ++
+                    "layout(location = 3) in vec4 anvil_in_TexCoord0;\n" ++
+                    "layout(location = 4) in vec4 anvil_in_TexCoord1;\n" ++
+                    "#define gl_Vertex anvil_in_Position\n" ++
+                    "#define gl_Color anvil_in_Color\n" ++
+                    "#define gl_Normal anvil_in_Normal\n" ++
+                    "#define gl_MultiTexCoord0 anvil_in_TexCoord0\n" ++
+                    "#define gl_MultiTexCoord1 anvil_in_TexCoord1\n" ++
+                    "#define ftransform() (anvil_ModelViewProjectionMatrix * anvil_in_Position)\n",
+            );
+        }
+    } else {
+        try out.writeAll("#define gl_Color vec4(1.0, 1.0, 1.0, 1.0)\n");
+        const eff_mask: u8 = if (frag_outputs_mask == 0) 1 else frag_outputs_mask;
+        var k: u32 = 0;
+        while (k < 8) : (k += 1) {
+            if ((eff_mask & (@as(u8, 1) << @intCast(k))) != 0) {
+                if ((flags & FLAG_V4_PULLED_TERRAIN_PASS) != 0) {
+                    try out.writeAll("vec4 anvil_fragData");
+                    try out.writeU32(k);
+                    try out.writeAll(" = vec4(0.0);\n");
+                } else {
+                    try out.writeAll("layout(location = ");
+                    try out.writeU32(k);
+                    try out.writeAll(") out vec4 anvil_fragData");
+                    try out.writeU32(k);
+                    try out.writeAll(";\n");
+                }
+            }
+        }
+    }
+
+    if (uniforms.len > 0) {
+        try out.writeAll("layout(std140, binding = 1) uniform AnvilPackUniforms {\n");
+        for (uniforms) |uf| {
+            try out.writeAll("    ");
+            try out.writeAll(uf.type_name);
+            try out.writeByte(' ');
+            try out.writeAll(uf.name);
+            try out.writeAll(uf.array_suffix);
+            try out.writeAll(";\n");
+        }
+        try out.writeAll("};\n");
+    }
+}
+
 fn walkPass2(
     blob: []const u8,
     files: []const FileEntry,
@@ -1032,6 +1394,7 @@ fn walkPass2(
     var cursor: usize = 0;
     var in_block = false;
     var code_buf: [8192]u8 = undefined;
+    const lower_shadow = state.v4_mode and ((state.flags & FLAG_V4_LOWER_SHADOW_SAMPLER) != 0);
 
     while (nextPhysicalLine(content, &cursor)) |raw_line| {
         const stripped = try stripCommentsAndScanDirectives(raw_line, &in_block, &code_buf, null);
@@ -1060,7 +1423,7 @@ fn walkPass2(
                 continue;
             }
             if (state.do_adapt) {
-                try writeRewrittenExpressions(out, trimmed);
+                try writeRewrittenExpressions(out, trimmed, lower_shadow);
                 try out.writeByte('\n');
             } else {
                 try out.writeAll(raw_line);
@@ -1077,21 +1440,59 @@ fn walkPass2(
 
         if (trimmed.len == 0) continue;
 
-        if (try tryRewriteUniformLine(trimmed, out)) continue;
+        if (try tryRewriteUniformLine(trimmed, state, out)) continue;
         if (try tryRewriteAttributeLine(trimmed, state, out)) continue;
         if (try tryRewriteVaryingLine(trimmed, state, out)) continue;
 
-        try writeRewrittenExpressions(out, trimmed);
+        try writeRewrittenExpressions(out, trimmed, lower_shadow);
         try out.writeByte('\n');
     }
 }
 
-pub fn preprocessGlsl(
+fn classifyStd140Type(t: []const u8) Std140TypeInfo {
+    if (std.mem.eql(u8, t, "float")) return .{ .type_id = GLSL_TYPE_FLOAT, .base_align = 4, .elem_size = 4, .is_matrix = false, .matrix_cols = 0 };
+    if (std.mem.eql(u8, t, "vec2")) return .{ .type_id = GLSL_TYPE_VEC2, .base_align = 8, .elem_size = 8, .is_matrix = false, .matrix_cols = 0 };
+    if (std.mem.eql(u8, t, "vec3")) return .{ .type_id = GLSL_TYPE_VEC3, .base_align = 16, .elem_size = 12, .is_matrix = false, .matrix_cols = 0 };
+    if (std.mem.eql(u8, t, "vec4")) return .{ .type_id = GLSL_TYPE_VEC4, .base_align = 16, .elem_size = 16, .is_matrix = false, .matrix_cols = 0 };
+    if (std.mem.eql(u8, t, "int")) return .{ .type_id = GLSL_TYPE_INT, .base_align = 4, .elem_size = 4, .is_matrix = false, .matrix_cols = 0 };
+    if (std.mem.eql(u8, t, "ivec2")) return .{ .type_id = GLSL_TYPE_IVEC2, .base_align = 8, .elem_size = 8, .is_matrix = false, .matrix_cols = 0 };
+    if (std.mem.eql(u8, t, "ivec3")) return .{ .type_id = GLSL_TYPE_IVEC3, .base_align = 16, .elem_size = 12, .is_matrix = false, .matrix_cols = 0 };
+    if (std.mem.eql(u8, t, "ivec4")) return .{ .type_id = GLSL_TYPE_IVEC4, .base_align = 16, .elem_size = 16, .is_matrix = false, .matrix_cols = 0 };
+    if (std.mem.eql(u8, t, "uint")) return .{ .type_id = GLSL_TYPE_UINT, .base_align = 4, .elem_size = 4, .is_matrix = false, .matrix_cols = 0 };
+    if (std.mem.eql(u8, t, "uvec2")) return .{ .type_id = GLSL_TYPE_UVEC2, .base_align = 8, .elem_size = 8, .is_matrix = false, .matrix_cols = 0 };
+    if (std.mem.eql(u8, t, "uvec3")) return .{ .type_id = GLSL_TYPE_UVEC3, .base_align = 16, .elem_size = 12, .is_matrix = false, .matrix_cols = 0 };
+    if (std.mem.eql(u8, t, "uvec4")) return .{ .type_id = GLSL_TYPE_UVEC4, .base_align = 16, .elem_size = 16, .is_matrix = false, .matrix_cols = 0 };
+    if (std.mem.eql(u8, t, "bool")) return .{ .type_id = GLSL_TYPE_BOOL, .base_align = 4, .elem_size = 4, .is_matrix = false, .matrix_cols = 0 };
+    if (std.mem.eql(u8, t, "bvec2")) return .{ .type_id = GLSL_TYPE_BVEC2, .base_align = 8, .elem_size = 8, .is_matrix = false, .matrix_cols = 0 };
+    if (std.mem.eql(u8, t, "bvec3")) return .{ .type_id = GLSL_TYPE_BVEC3, .base_align = 16, .elem_size = 12, .is_matrix = false, .matrix_cols = 0 };
+    if (std.mem.eql(u8, t, "bvec4")) return .{ .type_id = GLSL_TYPE_BVEC4, .base_align = 16, .elem_size = 16, .is_matrix = false, .matrix_cols = 0 };
+    if (std.mem.eql(u8, t, "mat2") or std.mem.eql(u8, t, "mat2x2") or std.mem.eql(u8, t, "mat2x3") or std.mem.eql(u8, t, "mat2x4")) {
+        return .{ .type_id = GLSL_TYPE_MAT2, .base_align = 16, .elem_size = 32, .is_matrix = true, .matrix_cols = 2 };
+    }
+    if (std.mem.eql(u8, t, "mat3") or std.mem.eql(u8, t, "mat3x2") or std.mem.eql(u8, t, "mat3x3") or std.mem.eql(u8, t, "mat3x4")) {
+        return .{ .type_id = GLSL_TYPE_MAT3, .base_align = 16, .elem_size = 48, .is_matrix = true, .matrix_cols = 3 };
+    }
+    if (std.mem.eql(u8, t, "mat4") or std.mem.eql(u8, t, "mat4x2") or std.mem.eql(u8, t, "mat4x3") or std.mem.eql(u8, t, "mat4x4")) {
+        return .{ .type_id = GLSL_TYPE_MAT4, .base_align = 16, .elem_size = 64, .is_matrix = true, .matrix_cols = 4 };
+    }
+    return .{ .type_id = GLSL_TYPE_UNKNOWN, .base_align = 16, .elem_size = 16, .is_matrix = false, .matrix_cols = 0 };
+}
+
+fn parseArraySuffixCount(arr_suffix: []const u8) struct { is_array: bool, count: u32 } {
+    if (arr_suffix.len == 0) return .{ .is_array = false, .count = 1 };
+    const open = std.mem.indexOfScalar(u8, arr_suffix, '[') orelse return .{ .is_array = false, .count = 1 };
+    const close = std.mem.indexOfScalarPos(u8, arr_suffix, open + 1, ']') orelse return .{ .is_array = true, .count = 1 };
+    const inner = trimHorizontal(arr_suffix[open + 1 .. close]);
+    const parsed = std.fmt.parseUnsigned(u32, inner, 10) catch 1;
+    return .{ .is_array = true, .count = if (parsed == 0) 1 else parsed };
+}
+
+fn validateInputsAndRunPass1(
     blob: []const u8,
     files: []const FileEntry,
     cfg: PreprocessConfig,
-    out_glsl: []u8,
-) PreprocessError!PreprocessResult {
+    pass1: *Pass1State,
+) PreprocessError!u32 {
     if (files.len == 0 or cfg.entry_file_index >= files.len) {
         return error.InvalidArg;
     }
@@ -1120,10 +1521,20 @@ pub fn preprocessGlsl(
     else
         @min(cfg.max_include_depth, @as(u32, MAX_INCLUDE_STACK - 1));
 
-    var pass1: Pass1State = .{ .fault_mode = cfg.fault_mode };
     var active_stack: [MAX_INCLUDE_STACK]u32 = undefined;
     active_stack[0] = cfg.entry_file_index;
-    try walkPass1(blob, files, cfg.entry_file_index, 0, eff_max_depth, &active_stack, 1, &pass1);
+    try walkPass1(blob, files, cfg.entry_file_index, 0, eff_max_depth, &active_stack, 1, pass1);
+    return eff_max_depth;
+}
+
+pub fn preprocessGlsl(
+    blob: []const u8,
+    files: []const FileEntry,
+    cfg: PreprocessConfig,
+    out_glsl: []u8,
+) PreprocessError!PreprocessResult {
+    var pass1: Pass1State = .{ .fault_mode = cfg.fault_mode };
+    const eff_max_depth = try validateInputsAndRunPass1(blob, files, cfg, &pass1);
 
     const ver = pass1.directives.detected_source_version;
     const is_legacy = pass1.saw_compatibility or
@@ -1136,7 +1547,7 @@ pub fn preprocessGlsl(
     var writer: OutWriter = .{ .buf = out_glsl };
     if (do_adapt) {
         const target_ver: u32 = if (cfg.target_glsl_version == 0) 450 else cfg.target_glsl_version;
-        try emitAdaptedHeader(
+        try emitAdaptedHeaderV3(
             &writer,
             target_ver,
             cfg.stage_kind,
@@ -1148,14 +1559,128 @@ pub fn preprocessGlsl(
     var pass2: Pass2State = .{
         .stage_kind = cfg.stage_kind,
         .fault_mode = cfg.fault_mode,
+        .flags = cfg.flags,
+        .v4_mode = false,
         .do_adapt = do_adapt,
     };
+    var active_stack: [MAX_INCLUDE_STACK]u32 = undefined;
     active_stack[0] = cfg.entry_file_index;
     try walkPass2(blob, files, cfg.entry_file_index, 0, eff_max_depth, &active_stack, 1, &pass2, &writer);
 
     return .{
         .out_len = @intCast(writer.pos),
         .directives = pass1.directives,
+        .bytes_scanned = pass1.bytes_scanned,
+        .includes_expanded = pass1.directives.includes_resolved,
+    };
+}
+
+pub fn preprocessGlslV4(
+    blob: []const u8,
+    files: []const FileEntry,
+    cfg: PreprocessConfig,
+    out_glsl: []u8,
+    out_uniforms: []UniformVarV4,
+    out_uniform_names: []u8,
+) PreprocessError!PreprocessResultV4 {
+    var pass1: Pass1State = .{ .fault_mode = cfg.fault_mode };
+    const eff_max_depth = try validateInputsAndRunPass1(blob, files, cfg, &pass1);
+
+    const v4_flags = cfg.flags & (FLAG_V4_FULLSCREEN_PASS | FLAG_V4_LOWER_SHADOW_SAMPLER | FLAG_V4_PULLED_TERRAIN_PASS);
+    const ver = pass1.directives.detected_source_version;
+    const is_legacy = pass1.saw_compatibility or
+        ver == 0 or ver == 110 or ver == 120 or ver == 130 or ver == 140 or ver == 150 or ver == 330;
+    const do_adapt = ((cfg.flags & FLAG_ADAPT_LEGACY_GLSL) != 0 and (is_legacy or pass1.uniform_count > 0 or v4_flags != 0)) or (v4_flags != 0);
+    if (((cfg.flags & FLAG_ADAPT_LEGACY_GLSL) != 0) and is_legacy) {
+        pass1.directives.directive_flags |= FLAG_LEGACY_LOWERED;
+    }
+
+    var ubo_cursor: u32 = 0;
+    var names_pos: usize = 0;
+    var temp_vars: [MAX_UNIFORMS]UniformVarV4 = undefined;
+
+    for (pass1.uniforms[0..pass1.uniform_count], 0..) |uf, idx| {
+        const tinfo = classifyStd140Type(uf.type_name);
+        const arr_info = parseArraySuffixCount(uf.array_suffix);
+        var field_offset: u32 = 0;
+        var field_size: u32 = 0;
+        if (arr_info.is_array) {
+            const arr_align = @max(tinfo.base_align, @as(u32, 16));
+            const elem_stride = alignUp(tinfo.elem_size, 16);
+            field_offset = alignUp(ubo_cursor, arr_align);
+            field_size = elem_stride * arr_info.count;
+            ubo_cursor = alignUp(field_offset + field_size, 16);
+        } else if (tinfo.is_matrix) {
+            field_offset = alignUp(ubo_cursor, 16);
+            field_size = tinfo.matrix_cols * 16;
+            ubo_cursor = field_offset + field_size;
+        } else {
+            field_offset = alignUp(ubo_cursor, tinfo.base_align);
+            field_size = tinfo.elem_size;
+            ubo_cursor = field_offset + field_size;
+        }
+
+        temp_vars[idx] = .{
+            .name_offset = @intCast(names_pos),
+            .name_len = @intCast(uf.name.len),
+            .glsl_type_id = tinfo.type_id,
+            .std140_offset = field_offset,
+            .std140_size = field_size,
+            .array_count = arr_info.count,
+        };
+        names_pos += uf.name.len;
+    }
+
+    const pack_total_bytes: u32 = if (pass1.uniform_count == 0) 0 else alignUp(ubo_cursor, 16);
+    const layout: ProgramLayoutV4 = .{
+        .pack_ubo_total_bytes = pack_total_bytes,
+        .uniform_var_count = @intCast(pass1.uniform_count),
+        .sampled_colortex_mask = pass1.sampled_colortex_mask,
+        .sampled_depthtex_mask = pass1.sampled_depthtex_mask,
+        .sampled_shadowtex_mask = pass1.sampled_shadowtex_mask,
+        .unsupported_feature_flags = pass1.unsupported_feature_flags,
+    };
+
+    if (pass1.uniform_count > out_uniforms.len or names_pos > out_uniform_names.len) {
+        return error.BufferTooSmall;
+    }
+
+    for (pass1.uniforms[0..pass1.uniform_count], 0..) |uf, idx| {
+        const uv = temp_vars[idx];
+        out_uniforms[idx] = uv;
+        if (uf.name.len > 0) {
+            @memcpy(out_uniform_names[uv.name_offset .. uv.name_offset + uv.name_len], uf.name);
+        }
+    }
+
+    var writer: OutWriter = .{ .buf = out_glsl };
+    if (do_adapt) {
+        const target_ver: u32 = if (cfg.target_glsl_version == 0) 450 else cfg.target_glsl_version;
+        try emitAdaptedHeaderV4(
+            &writer,
+            target_ver,
+            cfg.stage_kind,
+            cfg.flags,
+            pass1.frag_outputs_mask,
+            pass1.uniforms[0..pass1.uniform_count],
+        );
+    }
+
+    var pass2: Pass2State = .{
+        .stage_kind = cfg.stage_kind,
+        .fault_mode = cfg.fault_mode,
+        .flags = cfg.flags,
+        .v4_mode = true,
+        .do_adapt = do_adapt,
+    };
+    var active_stack: [MAX_INCLUDE_STACK]u32 = undefined;
+    active_stack[0] = cfg.entry_file_index;
+    try walkPass2(blob, files, cfg.entry_file_index, 0, eff_max_depth, &active_stack, 1, &pass2, &writer);
+
+    return .{
+        .out_len = @intCast(writer.pos),
+        .directives = pass1.directives,
+        .layout = layout,
         .bytes_scanned = pass1.bytes_scanned,
         .includes_expanded = pass1.directives.includes_resolved,
     };

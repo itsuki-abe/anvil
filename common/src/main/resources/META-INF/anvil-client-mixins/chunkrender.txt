@@ -4,3 +4,8 @@ client.chunkrender.CompactVectorArrayAccessor
 client.chunkrender.VertexSortingMixin
 client.chunkrender.MeshDataMixin
 client.chunkrender.MeshDataSortStateMixin
+client.chunkrender.RenderSectionRegionAccessor
+client.chunkrender.SectionCopyAccessor
+client.chunkrender.SectionBufferBuilderAccessor
+client.chunkrender.SingleVariantAccessor
+client.chunkrender.SectionCompilerMixin

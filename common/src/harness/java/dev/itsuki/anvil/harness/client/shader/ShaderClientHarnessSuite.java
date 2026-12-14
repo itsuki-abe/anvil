@@ -9,6 +9,11 @@ import dev.itsuki.anvil.client.shader.AnvilCompiledShaderpack;
 import dev.itsuki.anvil.client.shader.AnvilCompiledShaderpack.PreprocessedStage;
 import dev.itsuki.anvil.client.shader.AnvilCompiledShaderpack.SpvStageArtifact;
 import dev.itsuki.anvil.client.shader.AnvilShaderDirectivesSnapshot;
+import dev.itsuki.anvil.client.shader.AnvilShaderPipelineController;
+import dev.itsuki.anvil.client.shader.AnvilShaderPipelineController.PipelineStatus;
+import dev.itsuki.anvil.client.shader.AnvilShaderPipelineRenderer;
+import dev.itsuki.anvil.client.shader.AnvilShaderProgramLayoutV4Snapshot;
+import dev.itsuki.anvil.client.shader.AnvilShaderProgramLayoutV4Snapshot.ReflectedUniformVar;
 import dev.itsuki.anvil.client.shader.AnvilShaderStatsSnapshot;
 import dev.itsuki.anvil.client.shader.AnvilShaderpackLoader;
 import dev.itsuki.anvil.client.shader.AnvilShaderpackLoader.PreprocessOutcome;
@@ -24,17 +29,22 @@ import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.module.ModuleRegistry;
 import dev.itsuki.anvil.nativebridge.AnvilLayouts;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
+import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.AABB;
@@ -71,6 +81,8 @@ public final class ShaderClientHarnessSuite implements ClientSliceSuite {
         registry.setForceFallbackOverride(false);
         registry.setModuleDispatchFallbackOverride(AnvilModuleId.SHADER_PIPELINE, false);
         AnvilShaderpackLoader.setFaultMode(ShaderLayouts.ANVIL_SHADER_FAULT_NONE);
+        AnvilShaderPipelineController.deactivatePack();
+        AnvilShaderPipelineRenderer.resetGpuCounters();
 
         if (!registry.isModuleDispatchNativeActive(AnvilModuleId.SHADER_PIPELINE)) {
             throw new AssertionError("Expected SHADER_PIPELINE to be ACTIVE_NATIVE");
@@ -78,6 +90,10 @@ public final class ShaderClientHarnessSuite implements ClientSliceSuite {
         ShaderNative nativeApi = ShaderNative.globalOrNull();
         if (nativeApi == null) {
             throw new AssertionError("Expected ShaderNative.globalOrNull() != null");
+        }
+        if (AnvilShaderPipelineController.activePack() != null
+            || AnvilShaderPipelineController.status() != PipelineStatus.INACTIVE) {
+            throw new AssertionError("Expected AnvilShaderPipelineController inactive by default");
         }
 
         NativeImage nativeShot = null;
@@ -91,6 +107,9 @@ public final class ShaderClientHarnessSuite implements ClientSliceSuite {
                 nativeShot,
                 "shader-" + context.requestedBackend()
             );
+            if (AnvilShaderPipelineRenderer.shadedFramesRendered() != 0L) {
+                throw new AssertionError("Expected zero GPU shaderpack frames when no pack is active");
+            }
             negPixel = ScreenshotParityValidator.verifySinglePixelMutationNegativeControl(nativeShot);
         } finally {
             if (nativeShot != null && !nativeShot.isClosed()) {
@@ -120,12 +139,12 @@ public final class ShaderClientHarnessSuite implements ClientSliceSuite {
                 }
 
                 AnvilShaderpackSource stagedSource = AnvilShaderpackSource.load(packZip);
-                AnvilCompiledShaderpack javaPack = AnvilShaderpackLoader.compileSourceWithApi(
+                AnvilCompiledShaderpack javaPack = AnvilShaderpackLoader.compileSourceV4WithApi(
                     stagedSource,
                     null,
                     ShaderLayouts.ANVIL_SHADER_FAULT_NONE
                 );
-                AnvilCompiledShaderpack zigPack = AnvilShaderpackLoader.compileSourceWithApi(
+                AnvilCompiledShaderpack zigPack = AnvilShaderpackLoader.compileSourceV4WithApi(
                     stagedSource,
                     nativeApi,
                     ShaderLayouts.ANVIL_SHADER_FAULT_NONE
@@ -142,8 +161,11 @@ public final class ShaderClientHarnessSuite implements ClientSliceSuite {
                 for (String stagePath : javaPack.stages().keySet()) {
                     PreprocessedStage exp = javaPack.stages().get(stagePath);
                     PreprocessedStage act = zigPack.stages().get(stagePath);
-                    if (act == null || !exp.directives().equals(act.directives()) || !exp.glslSource().equals(act.glslSource())) {
-                        throw new AssertionError("Preprocessed GLSL parity mismatch on " + stagePath);
+                    if (act == null
+                        || !exp.directives().equals(act.directives())
+                        || !exp.layoutV4().equals(act.layoutV4())
+                        || !exp.glslSource().equals(act.glslSource())) {
+                        throw new AssertionError("Preprocessed v4 GLSL parity mismatch on " + stagePath);
                     }
                 }
 
@@ -314,8 +336,10 @@ public final class ShaderClientHarnessSuite implements ClientSliceSuite {
                 return new LiveVerificationOutcome(spvCompiled, faultsPassed, liveShadowCorpus);
             } finally {
                 AnvilShaderpackLoader.setFaultMode(ShaderLayouts.ANVIL_SHADER_FAULT_NONE);
-                    }
+            }
         });
+
+        LiveGpuRenderMetrics gpuMetrics = runLiveMultiPassGpuShaderpackProof(context);
 
         AnvilShaderpackSource benchPack = buildBenchmarkPackCorpus();
         ShadowCorpus shadowCorpus = liveOutcome.shadowCorpus();
@@ -355,6 +379,7 @@ public final class ShaderClientHarnessSuite implements ClientSliceSuite {
         registry.setForceFallbackOverride(false);
         registry.setModuleDispatchFallbackOverride(AnvilModuleId.SHADER_PIPELINE, false);
         AnvilShaderpackLoader.setFaultMode(ShaderLayouts.ANVIL_SHADER_FAULT_NONE);
+        AnvilShaderPipelineController.deactivatePack();
 
         AnvilShaderStatsSnapshot measuredStats = AnvilShaderpackLoader.snapshotStats();
         if (errorCount != 0 || !checksumMatched) {
@@ -368,6 +393,7 @@ public final class ShaderClientHarnessSuite implements ClientSliceSuite {
             throw new AssertionError("Expected positive native work counters in ShaderClientHarnessSuite: " + measuredStats);
         }
 
+        int totalFaultControlsPassed = liveOutcome.faultControlsPassed() + gpuMetrics.gpuFaultControlsPassed();
         double fbMedian = median(fallbackSamples);
         double fbMin = min(fallbackSamples);
         double fbMax = max(fallbackSamples);
@@ -395,8 +421,13 @@ public final class ShaderClientHarnessSuite implements ClientSliceSuite {
             + "  \"screenshot_width\": " + parity.width() + ",\n"
             + "  \"screenshot_height\": " + parity.height() + ",\n"
             + "  \"screenshot_mse\": " + formatDouble(parity.mse()) + ",\n"
+            + "  \"shaded_world_mse\": " + formatDouble(round4(gpuMetrics.shadedWorldMse())) + ",\n"
+            + "  \"shaded_determinism_mse\": " + formatDouble(round4(gpuMetrics.shadedDeterminismMse())) + ",\n"
+            + "  \"shadow_fault_control_mse\": " + formatDouble(round4(gpuMetrics.shadowFaultControlMse())) + ",\n"
+            + "  \"fallback_unsupported_mse\": " + formatDouble(round4(gpuMetrics.fallbackUnsupportedMse())) + ",\n"
+            + "  \"restored_vanilla_mse\": " + formatDouble(round4(gpuMetrics.restoredVanillaMse())) + ",\n"
             + "  \"negative_control_mse\": " + formatDouble(negPixel.mse()) + ",\n"
-            + "  \"fault_controls_passed\": " + liveOutcome.faultControlsPassed() + ",\n"
+            + "  \"fault_controls_passed\": " + totalFaultControlsPassed + ",\n"
             + "  \"warmup_pairs\": " + WARMUP_PAIRS + ",\n"
             + "  \"measured_pairs\": " + MEASURED_PAIRS + ",\n"
             + "  \"fallback_java_ms\": {\n"
@@ -419,27 +450,520 @@ public final class ShaderClientHarnessSuite implements ClientSliceSuite {
             + "    \"shadow_candidates_tested\": " + measuredStats.shadowCandidatesTested() + ",\n"
             + "    \"shadow_casters_emitted\": " + measuredStats.shadowCastersEmitted() + ",\n"
             + "    \"spv_modules_compiled\": " + liveOutcome.spvModulesCompiled() + ",\n"
+            + "    \"gpu_shaded_frames\": " + gpuMetrics.gpuShadedFrames() + ",\n"
+            + "    \"gpu_shadow_passes\": " + gpuMetrics.gpuShadowPasses() + ",\n"
+            + "    \"gpu_composite_passes\": " + gpuMetrics.gpuCompositePasses() + ",\n"
+            + "    \"gpu_final_passes\": " + gpuMetrics.gpuFinalPasses() + ",\n"
+            + "    \"gpu_live_shadow_candidates\": " + gpuMetrics.liveShadowCandidates() + ",\n"
+            + "    \"gpu_live_shadow_casters\": " + gpuMetrics.liveShadowCasters() + ",\n"
             + "    \"pixels_verified\": " + parity.totalPixels() + "\n"
             + "  }\n"
             + "}\n";
 
         writeAtomically(outPath, json);
         LOGGER.info(
-            "ShaderClientHarnessSuite passed on {} ({}): mse={}, faults={}, Java={}ms -> Zig={}ms ({}x)",
+            "ShaderClientHarnessSuite passed on {} ({}): vanillaMse={}, shadedMse={}, shadowFaultMse={}, detMse={}, faults={}, Java={}ms -> Zig={}ms ({}x)",
             context.requestedBackend(),
             context.deviceName(),
             parity.mse(),
-            liveOutcome.faultControlsPassed(),
+            round4(gpuMetrics.shadedWorldMse()),
+            round4(gpuMetrics.shadowFaultControlMse()),
+            round4(gpuMetrics.shadedDeterminismMse()),
+            totalFaultControlsPassed,
             round4(fbMedian),
             round4(natMedian),
             ratio
         );
     }
 
+    private static LiveGpuRenderMetrics runLiveMultiPassGpuShaderpackProof(Context context) throws Exception {
+        Path tempDir = Files.createTempDirectory("anvil-live-shaderpack");
+        NativeImage shadedFrame1 = null;
+        NativeImage shadedFrame2 = null;
+        NativeImage unshadowedFrame = null;
+        NativeImage fallbackFrame = null;
+        NativeImage restoredFrame = null;
+
+        double shadedWorldMse;
+        double shadedDeterminismMse;
+        double shadowFaultControlMse;
+        double fallbackUnsupportedMse;
+        double restoredVanillaMse;
+        long gpuFrames;
+        long gpuShadows;
+        long gpuComposites;
+        long gpuFinals;
+        int liveCandidates;
+        int liveCasters;
+        int gpuFaultsPassed = 0;
+
+        try {
+            Path livePackZip = tempDir.resolve("anvil-live-multipass.zip");
+            writeZip(livePackZip, buildLiveMultiPassPackFiles());
+
+            Path unsupportedZip = tempDir.resolve("anvil-unsupported-geom.zip");
+            writeZip(unsupportedZip, buildUnsupportedGeometryPackFiles());
+
+            AnvilShaderPipelineRenderer.resetGpuCounters();
+            AnvilShadowCullBridge.resetStats();
+
+            PipelineStatus activatedStatus = context.computeOnClient(mc -> AnvilShaderPipelineController.activatePack(livePackZip));
+            if (activatedStatus != PipelineStatus.ACTIVE_PACK || AnvilShaderPipelineController.activePack() == null) {
+                throw new AssertionError(
+                    "Expected ACTIVE_PACK for live multi-pass shaderpack, got " + activatedStatus
+                        + " reason=" + AnvilShaderPipelineController.fallbackReason()
+                );
+            }
+
+            context.waitTicks(3);
+            shadedFrame1 = context.captureScreenshot("shader-live-shaded-1");
+            context.waitTicks(2);
+            shadedFrame2 = context.captureScreenshot("shader-live-shaded-2");
+
+            if (AnvilShaderPipelineController.status() != PipelineStatus.ACTIVE_PACK) {
+                throw new AssertionError(
+                    "Shader pipeline fell back during live frame execution: " + AnvilShaderPipelineController.fallbackReason()
+                );
+            }
+
+            NativeImage vanillaRef = context.vanillaReferenceScreenshot();
+            shadedWorldMse = ScreenshotParityValidator.computeMse(vanillaRef, shadedFrame1);
+            if (!(shadedWorldMse > 25.0)) {
+                throw new AssertionError(
+                    "Expected live shaded frame MSE > 25.0 vs Vanilla on " + context.requestedBackend()
+                        + ", got " + shadedWorldMse
+                );
+            }
+            assertUprightNonBlackShadedFrame(vanillaRef, shadedFrame1, context.requestedBackend());
+
+            shadedDeterminismMse = ScreenshotParityValidator.assertExactParity(
+                shadedFrame1,
+                shadedFrame2,
+                "shader-shaded-determinism-" + context.requestedBackend()
+            ).mse();
+
+            liveCandidates = AnvilShaderPipelineRenderer.lastFrameShadowCandidates();
+            liveCasters = AnvilShaderPipelineRenderer.lastFrameShadowCasters();
+            gpuFrames = AnvilShaderPipelineRenderer.shadedFramesRendered();
+            gpuShadows = AnvilShaderPipelineRenderer.shadowPassesExecuted();
+            gpuComposites = AnvilShaderPipelineRenderer.compositePassesExecuted();
+            gpuFinals = AnvilShaderPipelineRenderer.finalPassesExecuted();
+
+            if (AnvilShadowCullBridge.totalCandidatesTested() <= 0L
+                || AnvilShadowCullBridge.totalCastersEmitted() <= 0L
+                || liveCandidates <= 0
+                || liveCasters <= 0) {
+                throw new AssertionError(
+                    "Expected live production shadow cascade culling counters > 0: totalTested="
+                        + AnvilShadowCullBridge.totalCandidatesTested()
+                        + " totalEmitted=" + AnvilShadowCullBridge.totalCastersEmitted()
+                        + " lastCandidates=" + liveCandidates
+                        + " lastCasters=" + liveCasters
+                );
+            }
+            if (gpuFrames <= 0L || gpuShadows <= 0L || gpuComposites <= 0L || gpuFinals <= 0L) {
+                throw new AssertionError(
+                    "Expected live GPU pass counters > 0: frames=" + gpuFrames
+                        + " shadow=" + gpuShadows
+                        + " composite=" + gpuComposites
+                        + " final=" + gpuFinals
+                );
+            }
+
+            AnvilShaderPipelineController.setShadowFaultMode(ShaderLayouts.ANVIL_SHADER_FAULT_CULL_ALL_SHADOW_CASTERS);
+            context.waitTicks(2);
+            unshadowedFrame = context.captureScreenshot("shader-live-shadow-fault");
+            if (AnvilShaderPipelineRenderer.lastFrameShadowCasters() != 0) {
+                throw new AssertionError(
+                    "Expected 0 surviving shadow casters under ANVIL_SHADER_FAULT_CULL_ALL_SHADOW_CASTERS, got "
+                        + AnvilShaderPipelineRenderer.lastFrameShadowCasters()
+                );
+            }
+            shadowFaultControlMse = ScreenshotParityValidator.computeMse(shadedFrame1, unshadowedFrame);
+            if (!(shadowFaultControlMse > 1.0)) {
+                throw new AssertionError(
+                    "Expected live shadow fault control MSE > 1.0 on " + context.requestedBackend()
+                        + ", got " + shadowFaultControlMse
+                );
+            }
+            gpuFaultsPassed++;
+            AnvilShaderPipelineController.setShadowFaultMode(ShaderLayouts.ANVIL_SHADER_FAULT_NONE);
+
+            PipelineStatus fallbackStatus = context.computeOnClient(mc -> AnvilShaderPipelineController.activatePack(unsupportedZip));
+            if (fallbackStatus != PipelineStatus.FALLBACK_UNSUPPORTED
+                || AnvilShaderPipelineController.activePack() != null
+                || AnvilShaderPipelineController.fallbackReason().isEmpty()) {
+                throw new AssertionError("Expected FALLBACK_UNSUPPORTED on geometry shaderpack, got " + fallbackStatus);
+            }
+            context.waitTicks(2);
+            fallbackFrame = context.captureScreenshot("shader-fallback-unsupported");
+            fallbackUnsupportedMse = ScreenshotParityValidator.assertExactParity(
+                vanillaRef,
+                fallbackFrame,
+                "shader-fallback-unsupported-" + context.requestedBackend()
+            ).mse();
+            gpuFaultsPassed++;
+        } finally {
+            context.runOnClient(mc -> {
+                AnvilShaderPipelineController.setShadowFaultMode(ShaderLayouts.ANVIL_SHADER_FAULT_NONE);
+                AnvilShaderPipelineController.deactivatePack();
+            });
+            closeIfOpen(shadedFrame1);
+            closeIfOpen(shadedFrame2);
+            closeIfOpen(unshadowedFrame);
+            closeIfOpen(fallbackFrame);
+            deleteDirectoryQuietly(tempDir);
+        }
+
+        try {
+            context.waitTicks(2);
+            restoredFrame = context.captureScreenshot("shader-restored-vanilla");
+            restoredVanillaMse = ScreenshotParityValidator.assertExactParity(
+                context.vanillaReferenceScreenshot(),
+                restoredFrame,
+                "shader-restored-vanilla-" + context.requestedBackend()
+            ).mse();
+        } finally {
+            closeIfOpen(restoredFrame);
+        }
+
+        return new LiveGpuRenderMetrics(
+            shadedWorldMse,
+            shadedDeterminismMse,
+            shadowFaultControlMse,
+            fallbackUnsupportedMse,
+            restoredVanillaMse,
+            gpuFrames,
+            gpuShadows,
+            gpuComposites,
+            gpuFinals,
+            liveCandidates,
+            liveCasters,
+            gpuFaultsPassed
+        );
+    }
+
+    private static void assertUprightNonBlackShadedFrame(
+        NativeImage vanillaRef,
+        NativeImage img,
+        String backend
+    ) {
+        int w = img.getWidth();
+        int h = img.getHeight();
+
+        double topWallRedSum = 0.0;
+        double topWallBlueSum = 0.0;
+        double topLumaSum = 0.0;
+        int topCount = 0;
+        int wallX0 = (w * 2) / 5;
+        int wallX1 = (w * 3) / 5;
+        int topYEnd = Math.min(h / 5, 64);
+        for (int y = 8; y < topYEnd; y++) {
+            for (int x = wallX0; x < wallX1; x++) {
+                int argb = img.getPixel(x, y);
+                int r = (argb >>> 16) & 0xFF;
+                int g = (argb >>> 8) & 0xFF;
+                int b = argb & 0xFF;
+                topWallRedSum += r;
+                topWallBlueSum += b;
+                topLumaSum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                topCount++;
+            }
+        }
+
+        double botFloorRedSum = 0.0;
+        double botFloorBlueSum = 0.0;
+        double botLumaSum = 0.0;
+        int botCount = 0;
+        int botYStart = Math.max(h - 64, (h * 4) / 5);
+        for (int y = botYStart; y < h - 8; y++) {
+            for (int x = wallX0; x < wallX1; x++) {
+                int argb = img.getPixel(x, y);
+                int r = (argb >>> 16) & 0xFF;
+                int g = (argb >>> 8) & 0xFF;
+                int b = argb & 0xFF;
+                botFloorRedSum += r;
+                botFloorBlueSum += b;
+                botLumaSum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                botCount++;
+            }
+        }
+
+        double uprightEdgeDot = 0.0;
+        double flippedEdgeDot = 0.0;
+        for (int y = 16; y < h - 16; y += 2) {
+            int fy = h - 1 - y;
+            for (int x = 16; x < w - 16; x += 2) {
+                int v0 = lumaInt(vanillaRef.getPixel(x, y));
+                int vDx = lumaInt(vanillaRef.getPixel(x + 1, y)) - v0;
+                int vDy = lumaInt(vanillaRef.getPixel(x, y + 1)) - v0;
+
+                int vf0 = lumaInt(vanillaRef.getPixel(x, fy));
+                int vfDx = lumaInt(vanillaRef.getPixel(x + 1, fy)) - vf0;
+                int vfDy = lumaInt(vanillaRef.getPixel(x, fy - 1)) - vf0;
+
+                int s0 = lumaInt(img.getPixel(x, y));
+                int sDx = lumaInt(img.getPixel(x + 1, y)) - s0;
+                int sDy = lumaInt(img.getPixel(x, y + 1)) - s0;
+
+                uprightEdgeDot += (double) vDx * sDx + (double) vDy * sDy;
+                flippedEdgeDot += (double) vfDx * sDx + (double) vfDy * sDy;
+            }
+        }
+
+        double topMeanLuma = topLumaSum / Math.max(1, topCount);
+        double topWallRed = topWallRedSum / Math.max(1, topCount);
+        double topWallBlue = topWallBlueSum / Math.max(1, topCount);
+        double botMeanLuma = botLumaSum / Math.max(1, botCount);
+        double botFloorRed = botFloorRedSum / Math.max(1, botCount);
+        double botFloorBlue = botFloorBlueSum / Math.max(1, botCount);
+
+        if (!(topMeanLuma > 30.0)
+            || !(botMeanLuma > 60.0)
+            || !(topWallBlue > topWallRed + 15.0)
+            || !(botFloorRed > botFloorBlue + 25.0)
+            || !(uprightEdgeDot > 1_000_000.0)
+            || !(uprightEdgeDot > Math.max(0.0, flippedEdgeDot) * 4.0)) {
+            throw new AssertionError(
+                "Shaded frame failed upright directional-shadow verification on " + backend
+                    + ": topLuma=" + topMeanLuma
+                    + " wallRB=(" + topWallRed + "," + topWallBlue + ")"
+                    + " botLuma=" + botMeanLuma
+                    + " floorRB=(" + botFloorRed + "," + botFloorBlue + ")"
+                    + " uprightDot=" + uprightEdgeDot
+                    + " flippedDot=" + flippedEdgeDot
+            );
+        }
+    }
+
+    private static int lumaInt(int argb) {
+        int r = (argb >>> 16) & 0xFF;
+        int g = (argb >>> 8) & 0xFF;
+        int b = argb & 0xFF;
+        return (r * 54 + g * 183 + b * 19) >> 8;
+    }
+
+    private static Map<String, byte[]> buildLiveMultiPassPackFiles() {
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        files.put(
+            "shaders/shaders.properties",
+            String.join(
+                "\n",
+                "shadowMapResolution=1024",
+                "shadowDistance=128.0",
+                "sunPathRotation=-35.0",
+                ""
+            ).getBytes(StandardCharsets.UTF_8)
+        );
+        files.put(
+            "shaders/lib/shadow_eval.glsl",
+            String.join(
+                "\n",
+                "uniform sampler2DShadow shadowtex0;",
+                "float evalDirectionalShadow(vec3 shadowCoord) {",
+                "    float center = shadow2D(shadowtex0, shadowCoord).r;",
+                "    float dx = 1.0 / 1024.0;",
+                "    float tapX = shadow2D(shadowtex0, shadowCoord + vec3(dx, 0.0, 0.0)).r;",
+                "    float tapY = shadow2D(shadowtex0, shadowCoord + vec3(0.0, dx, 0.0)).r;",
+                "    return (center * 0.5 + tapX * 0.25 + tapY * 0.25);",
+                "}",
+                ""
+            ).getBytes(StandardCharsets.UTF_8)
+        );
+        files.put(
+            "shaders/shadow.vsh",
+            String.join(
+                "\n",
+                "#version 120",
+                "varying vec2 texcoord;",
+                "void main() {",
+                "    texcoord = gl_MultiTexCoord0.xy;",
+                "    gl_Position = ftransform();",
+                "}",
+                ""
+            ).getBytes(StandardCharsets.UTF_8)
+        );
+        files.put(
+            "shaders/shadow.fsh",
+            String.join(
+                "\n",
+                "#version 120",
+                "#include \"/lib/shadow_eval.glsl\"",
+                "uniform sampler2D texture;",
+                "varying vec2 texcoord;",
+                "void main() {",
+                "    vec4 s = texture2D(texture, texcoord);",
+                "    if (s.a < 0.1) discard;",
+                "    gl_FragColor = s;",
+                "}",
+                ""
+            ).getBytes(StandardCharsets.UTF_8)
+        );
+        files.put(
+            "shaders/composite.vsh",
+            String.join(
+                "\n",
+                "#version 120",
+                "varying vec2 texcoord;",
+                "void main() {",
+                "    texcoord = gl_MultiTexCoord0.xy;",
+                "    gl_Position = ftransform();",
+                "}",
+                ""
+            ).getBytes(StandardCharsets.UTF_8)
+        );
+        files.put(
+            "shaders/composite.fsh",
+            String.join(
+                "\n",
+                "#version 120",
+                "#include \"/lib/shadow_eval.glsl\"",
+                "uniform sampler2D colortex0;",
+                "uniform sampler2D depthtex0;",
+                "uniform vec3 sunPosition;",
+                "uniform vec3 skyColor;",
+                "uniform float viewWidth;",
+                "uniform float viewHeight;",
+                "uniform float near;",
+                "uniform float far;",
+                "uniform float rainStrength;",
+                "uniform mat4 shadowModelView;",
+                "uniform mat4 shadowProjection;",
+                "varying vec2 texcoord;",
+                BLOCK_OPEN + " RENDERTARGETS: 0,1 " + BLOCK_CLOSE,
+                "void main() {",
+                "    vec4 base = texture2D(colortex0, texcoord);",
+                "    float depth = texture2D(depthtex0, texcoord).r;",
+                "    float isTerrain = depth > 0.00001 ? 1.0 : 0.0;",
+                "    vec4 clip = vec4(texcoord * 2.0 - 1.0, depth, 1.0);",
+                "    vec4 viewH = anvil_GbufferProjectionInverse * clip;",
+                "    vec3 viewPos = viewH.xyz / max(abs(viewH.w), 1e-6);",
+                "    vec3 relWorld = (anvil_GbufferModelViewInverse * vec4(viewPos, 1.0)).xyz;",
+                "    vec4 shadowClip = shadowProjection * (shadowModelView * vec4(relWorld, 1.0));",
+                "    vec3 shadowCoord = vec3(shadowClip.xy * 0.5 + 0.5, shadowClip.z);",
+                "    float inMap = (shadowCoord.x >= 0.002 && shadowCoord.x <= 0.998 && shadowCoord.y >= 0.002 && shadowCoord.y <= 0.998) ? 1.0 : 0.0;",
+                "    float sunVis = mix(1.0, evalDirectionalShadow(shadowCoord), inMap * isTerrain);",
+                "    vec3 sunDirView = normalize(sunPosition + vec3(0.0, 0.001, 0.0));",
+                "    float skyWarmth = clamp(sunDirView.y * 0.05, 0.0, 0.08) * (1.0 - rainStrength * 0.5);",
+                "    float aspectGuard = clamp((viewWidth / max(viewHeight, 1.0)) * (far - near) * 0.0001, 0.0, 0.02);",
+                "    vec3 warmSun = vec3(1.34, 1.15, 0.82) + vec3(skyWarmth + aspectGuard * 0.1, skyWarmth * 0.5, 0.0);",
+                "    vec3 coolShadow = vec3(0.42, 0.55, 0.86);",
+                "    vec3 terrainRgb = base.rgb * mix(coolShadow, warmSun, sunVis);",
+                "    vec3 skyRgb = mix(base.rgb * vec3(0.92, 0.97, 1.08), skyColor, 0.12);",
+                "    vec3 outRgb = clamp(mix(skyRgb, terrainRgb, isTerrain), 0.0, 1.0);",
+                "    gl_FragData[0] = vec4(outRgb, 1.0);",
+                "    gl_FragData[1] = vec4(sunVis, isTerrain, clamp(depth, 0.0, 1.0), 1.0);",
+                "}",
+                ""
+            ).getBytes(StandardCharsets.UTF_8)
+        );
+        files.put(
+            "shaders/final.vsh",
+            String.join(
+                "\n",
+                "#version 120",
+                "varying vec2 texcoord;",
+                "void main() {",
+                "    texcoord = gl_MultiTexCoord0.xy;",
+                "    gl_Position = ftransform();",
+                "}",
+                ""
+            ).getBytes(StandardCharsets.UTF_8)
+        );
+        files.put(
+            "shaders/final.fsh",
+            String.join(
+                "\n",
+                "#version 120",
+                "uniform sampler2D colortex0;",
+                "uniform sampler2D colortex1;",
+                "uniform float exposure;",
+                "varying vec2 texcoord;",
+                "void main() {",
+                "    vec3 lit = texture2D(colortex0, texcoord).rgb * max(exposure, 1.0);",
+                "    vec4 meta = texture2D(colortex1, texcoord);",
+                "    vec3 mapped = (lit * (1.0 + lit * 0.18)) / (1.0 + lit * 0.22);",
+                "    vec3 rim = vec3(0.03, 0.025, 0.01) * (meta.x * meta.y);",
+                "    gl_FragColor = vec4(clamp(mapped + rim, 0.0, 1.0), 1.0);",
+                "}",
+                ""
+            ).getBytes(StandardCharsets.UTF_8)
+        );
+        return files;
+    }
+
+    private static Map<String, byte[]> buildUnsupportedGeometryPackFiles() {
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        files.put(
+            "shaders/composite.vsh",
+            "#version 120\nvoid main() { gl_Position = ftransform(); }\n".getBytes(StandardCharsets.UTF_8)
+        );
+        files.put(
+            "shaders/composite.gsh",
+            "#version 150\n#extension GL_EXT_geometry_shader : require\nvoid main() { EmitVertex(); EndPrimitive(); }\n"
+                .getBytes(StandardCharsets.UTF_8)
+        );
+        files.put(
+            "shaders/composite.fsh",
+            "#version 120\nvoid main() { gl_FragColor = vec4(1.0, 0.0, 1.0, 1.0); }\n".getBytes(StandardCharsets.UTF_8)
+        );
+        return files;
+    }
+
+    private static void writeZip(Path targetZip, Map<String, byte[]> entries) throws IOException {
+        if (targetZip.getParent() != null) {
+            Files.createDirectories(targetZip.getParent());
+        }
+        try (OutputStream os = Files.newOutputStream(targetZip);
+             ZipOutputStream zos = new ZipOutputStream(os)) {
+            for (Map.Entry<String, byte[]> e : entries.entrySet()) {
+                zos.putNextEntry(new ZipEntry(e.getKey()));
+                zos.write(e.getValue());
+                zos.closeEntry();
+            }
+        }
+    }
+
+    private static void closeIfOpen(NativeImage img) {
+        if (img != null && !img.isClosed()) {
+            img.close();
+        }
+    }
+
+    private static void deleteDirectoryQuietly(Path dir) {
+        if (dir == null || !Files.exists(dir)) {
+            return;
+        }
+        try (Stream<Path> walk = Files.walk(dir)) {
+            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException ignored) {
+                }
+            });
+        } catch (IOException ignored) {
+        }
+    }
+
     private record LiveVerificationOutcome(
         int spvModulesCompiled,
         int faultControlsPassed,
         ShadowCorpus shadowCorpus
+    ) {}
+
+    private record LiveGpuRenderMetrics(
+        double shadedWorldMse,
+        double shadedDeterminismMse,
+        double shadowFaultControlMse,
+        double fallbackUnsupportedMse,
+        double restoredVanillaMse,
+        long gpuShadedFrames,
+        long gpuShadowPasses,
+        long gpuCompositePasses,
+        long gpuFinalPasses,
+        int liveShadowCandidates,
+        int liveShadowCasters,
+        int gpuFaultControlsPassed
     ) {}
 
     private record ShadowCorpus(
@@ -467,7 +991,7 @@ public final class ShaderClientHarnessSuite implements ClientSliceSuite {
         long t0 = System.nanoTime();
         try {
             for (int r = 0; r < BENCH_PACK_REPEATS; r++) {
-                AnvilCompiledShaderpack compiled = AnvilShaderpackLoader.compileSourceWithApi(
+                AnvilCompiledShaderpack compiled = AnvilShaderpackLoader.compileSourceV4WithApi(
                     benchPack,
                     nativeApiOrNull,
                     ShaderLayouts.ANVIL_SHADER_FAULT_NONE
@@ -483,6 +1007,20 @@ public final class ShaderClientHarnessSuite implements ClientSliceSuite {
                     hash = mixHash(hash, st.directives().rendertargetsMask());
                     hash = mixHash(hash, st.directives().directiveFlags());
                     hash = mixHash(hash, st.directives().includesResolved());
+                    AnvilShaderProgramLayoutV4Snapshot lv4 = st.layoutV4();
+                    if (lv4 != null) {
+                        hash = mixHash(hash, lv4.packUboTotalBytes());
+                        hash = mixHash(hash, lv4.uniformVarCount());
+                        hash = mixHash(hash, lv4.sampledColortexMask());
+                        hash = mixHash(hash, lv4.sampledDepthtexMask());
+                        hash = mixHash(hash, lv4.sampledShadowtexMask());
+                        hash = mixHash(hash, lv4.unsupportedFeatureFlags());
+                        for (ReflectedUniformVar uv : lv4.uniforms()) {
+                            hash = mixHash(hash, uv.name().hashCode());
+                            hash = mixHash(hash, uv.std140Offset());
+                            hash = mixHash(hash, uv.std140Size());
+                        }
+                    }
                 }
             }
 
@@ -721,7 +1259,11 @@ public final class ShaderClientHarnessSuite implements ClientSliceSuite {
                 "#include \"/lib/brdf.glsl\"",
                 "uniform sampler2D texture;",
                 "uniform sampler2D lightmap;",
+                "uniform sampler2D colortex0;",
+                "uniform sampler2D depthtex0;",
                 "uniform float exposure;",
+                "uniform mat4 shadowModelView;",
+                "uniform mat4 shadowProjection;",
                 "varying vec2 texcoord;",
                 "varying vec2 lmcoord;",
                 "varying vec3 vNormal;",
@@ -733,9 +1275,10 @@ public final class ShaderClientHarnessSuite implements ClientSliceSuite {
                 "const float ambientOcclusionLevel = 0.8;",
                 "const bool shadowHardwareFiltering = true;",
                 "void main() {",
-                "    vec4 baseSample = texture2D(texture, texcoord) * vColor;",
-                "    vec4 lmSample = texture2DLod(lightmap, lmcoord, 0.0);",
-                "    vec3 lit = anvilShadeSurface(baseSample.rgb * lmSample.rgb, normalize(vNormal), vec3(texcoord, 0.5));",
+                "    vec4 baseSample = texture2D(texture, texcoord) * vColor + texture2D(colortex0, texcoord) * 0.0;",
+                "    vec4 lmSample = texture2DLod(lightmap, lmcoord, 0.0) + texture2D(depthtex0, texcoord).rrrr * 0.0;",
+                "    vec4 sm = shadowProjection * (shadowModelView * vec4(texcoord, 0.5, 1.0));",
+                "    vec3 lit = anvilShadeSurface(baseSample.rgb * lmSample.rgb, normalize(vNormal), vec3(texcoord + sm.xy * 0.0, 0.5));",
                 "    gl_FragData[0] = vec4(anvilLinearToGamma(lit * max(exposure, 1.0)), baseSample.a);",
                 "    gl_FragData[1] = vec4(normalize(vNormal) * 0.5 + 0.5, 1.0);",
                 "    gl_FragData[2] = vec4(lmcoord, float(" + idx + ") * 0.1, 1.0);",

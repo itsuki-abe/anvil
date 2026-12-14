@@ -21,11 +21,19 @@ public final class AnvilChunkRenderBridge {
 
     private static volatile boolean recordStats;
     private static volatile int faultModeOverride = ChunkRenderLayouts.ANVIL_CHUNK_FAULT_NONE;
+    private static volatile int meshFaultModeOverride = ChunkRenderLayouts.ANVIL_MESH_FAULT_NONE;
 
     private static final LongAdder VISGRAPHS_RESOLVED = new LongAdder();
     private static final LongAdder BFS_VOXELS_VISITED = new LongAdder();
     private static final LongAdder SORT_BATCHES_EXECUTED = new LongAdder();
     private static final LongAdder QUADS_SORTED = new LongAdder();
+
+    private static final LongAdder SECTIONS_COMPILED = new LongAdder();
+    private static final LongAdder QUADS_INPUT = new LongAdder();
+    private static final LongAdder QUADS_CULLED = new LongAdder();
+    private static final LongAdder QUADS_EMITTED = new LongAdder();
+    private static final LongAdder AO_QUADS_LIT = new LongAdder();
+    private static final LongAdder MESH_SIMD_BATCHES = new LongAdder();
 
     private AnvilChunkRenderBridge() {}
 
@@ -33,11 +41,21 @@ public final class AnvilChunkRenderBridge {
         recordStats = enabled;
     }
 
+    static boolean isRecordStatsEnabled() {
+        return recordStats;
+    }
+
     public static void resetRecordedStats() {
         VISGRAPHS_RESOLVED.reset();
         BFS_VOXELS_VISITED.reset();
         SORT_BATCHES_EXECUTED.reset();
         QUADS_SORTED.reset();
+        SECTIONS_COMPILED.reset();
+        QUADS_INPUT.reset();
+        QUADS_CULLED.reset();
+        QUADS_EMITTED.reset();
+        AO_QUADS_LIT.reset();
+        MESH_SIMD_BATCHES.reset();
     }
 
     public static ChunkRenderStatsSnapshot snapshotRecordedStats() {
@@ -49,8 +67,36 @@ public final class AnvilChunkRenderBridge {
         );
     }
 
+    public static TerrainMesherStatsSnapshot snapshotRecordedMesherStats() {
+        return new TerrainMesherStatsSnapshot(
+            SECTIONS_COMPILED.sum(),
+            QUADS_INPUT.sum(),
+            QUADS_CULLED.sum(),
+            QUADS_EMITTED.sum(),
+            AO_QUADS_LIT.sum(),
+            MESH_SIMD_BATCHES.sum()
+        );
+    }
+
     public static void setFaultModeOverride(int faultMode) {
         faultModeOverride = faultMode;
+    }
+
+    public static void setMeshFaultModeOverride(int faultMode) {
+        meshFaultModeOverride = faultMode;
+    }
+
+    static int meshFaultModeOverride() {
+        return meshFaultModeOverride;
+    }
+
+    static void recordMesherStatsFromSegment(MemorySegment statsSeg) {
+        SECTIONS_COMPILED.add(statsSeg.get(ValueLayout.JAVA_LONG, 0L));
+        QUADS_INPUT.add(statsSeg.get(ValueLayout.JAVA_LONG, 8L));
+        QUADS_CULLED.add(statsSeg.get(ValueLayout.JAVA_LONG, 16L));
+        QUADS_EMITTED.add(statsSeg.get(ValueLayout.JAVA_LONG, 24L));
+        AO_QUADS_LIT.add(statsSeg.get(ValueLayout.JAVA_LONG, 32L));
+        MESH_SIMD_BATCHES.add(statsSeg.get(ValueLayout.JAVA_LONG, 40L));
     }
 
     public static void writeVisGraphConfig(MemorySegment cfgSeg, int faultMode, int flags) {

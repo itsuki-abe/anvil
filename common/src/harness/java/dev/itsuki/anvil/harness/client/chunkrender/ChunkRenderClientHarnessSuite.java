@@ -2,13 +2,13 @@ package dev.itsuki.anvil.harness.client.chunkrender;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
-import com.mojang.blaze3d.vertex.CompactVectorArray;
 import com.mojang.blaze3d.vertex.MeshData;
+import com.mojang.blaze3d.vertex.PulledFormats;
 import com.mojang.blaze3d.vertex.VertexSorting;
-import com.mojang.renderpearl.api.pipeline.IndexType;
 import dev.itsuki.anvil.client.chunkrender.AnvilChunkRenderBridge;
 import dev.itsuki.anvil.client.chunkrender.ChunkRenderLayouts;
 import dev.itsuki.anvil.client.chunkrender.ChunkRenderStatsSnapshot;
+import dev.itsuki.anvil.client.chunkrender.TerrainMesherStatsSnapshot;
 import dev.itsuki.anvil.harness.client.ClientSliceSuite;
 import dev.itsuki.anvil.harness.client.DeterministicClientScene;
 import dev.itsuki.anvil.harness.client.ScreenshotParityValidator;
@@ -17,7 +17,6 @@ import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.module.ModuleRegistry;
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -26,15 +25,20 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
-import java.util.Random;
+import net.minecraft.client.renderer.SectionBufferBuilderPack;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
+import net.minecraft.client.renderer.chunk.RenderRegionCache;
+import net.minecraft.client.renderer.chunk.RenderSectionRegion;
+import net.minecraft.client.renderer.chunk.SectionCompiler;
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
-import net.minecraft.client.renderer.chunk.VisGraph;
 import net.minecraft.client.renderer.chunk.VisibilitySet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.SectionPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import org.lwjgl.system.MemoryUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,14 +46,13 @@ import org.slf4j.LoggerFactory;
 public final class ChunkRenderClientHarnessSuite implements ClientSliceSuite {
     private static final Logger LOGGER = LoggerFactory.getLogger("ChunkRenderClientHarnessSuite");
     private static final Direction[] DIRECTIONS = Direction.values();
+    private static final ChunkSectionLayer[] LAYERS = ChunkSectionLayer.values();
 
     private static final int WARMUP_PAIRS = 3;
     private static final int MEASURED_PAIRS = 7;
 
-    private static final int VISGRAPH_TEMPLATE_COUNT = 64;
-    private static final int VISGRAPH_REPEATS_PER_PASS = 8;
-    private static final int MESH_SECTION_COUNT = 32;
-    private static final int VIEWPOINTS_PER_PASS = 4;
+    private static final int MAX_CAPTURED_WORLD_SECTIONS = 40;
+    private static final int SECTION_COMPILE_REPEATS_PER_PASS = 4;
     private static final int MAX_REBUILD_POLL_TICKS = 160;
     private static final int STABLE_TICKS_REQUIRED = 4;
 
@@ -73,12 +76,15 @@ public final class ChunkRenderClientHarnessSuite implements ClientSliceSuite {
         }
 
         ParityMetrics cleanParity;
+        ParityMetrics flatFullbrightAoFault;
         ParityMetrics invertSortFault;
         ParityMetrics clearVisGraphFault;
         ChunkRenderStatsSnapshot liveCompileStats;
+        TerrainMesherStatsSnapshot liveMesherStats;
         NativeImage chunkVanillaRef = null;
 
         AnvilChunkRenderBridge.setFaultModeOverride(ChunkRenderLayouts.ANVIL_CHUNK_FAULT_NONE);
+        AnvilChunkRenderBridge.setMeshFaultModeOverride(ChunkRenderLayouts.ANVIL_MESH_FAULT_NONE);
         AnvilChunkRenderBridge.resetRecordedStats();
         AnvilChunkRenderBridge.setRecordStats(true);
 
@@ -88,11 +94,17 @@ public final class ChunkRenderClientHarnessSuite implements ClientSliceSuite {
             AnvilChunkRenderBridge.resetRecordedStats();
             int fallbackVisibleSections = rebuildAllSectionsAndAwait(context, 4);
             ChunkRenderStatsSnapshot fallbackStats = AnvilChunkRenderBridge.snapshotRecordedStats();
+            TerrainMesherStatsSnapshot fallbackMesherStats = AnvilChunkRenderBridge.snapshotRecordedMesherStats();
             if (fallbackVisibleSections <= 0) {
                 throw new AssertionError("Expected compiled visible sections during Vanilla fallback reference capture");
             }
-            if (fallbackStats.visgraphsResolved() != 0L || fallbackStats.sortBatchesExecuted() != 0L) {
-                throw new AssertionError("Expected zero native chunkrender calls in fallback mode, got " + fallbackStats);
+            if (fallbackStats.visgraphsResolved() != 0L
+                || fallbackStats.sortBatchesExecuted() != 0L
+                || fallbackMesherStats.sectionsCompiled() != 0L) {
+                throw new AssertionError(
+                    "Expected zero native chunkrender calls in fallback mode, got "
+                        + fallbackStats + " / " + fallbackMesherStats
+                );
             }
             chunkVanillaRef = context.captureScreenshot("chunkrender-fallback-java");
 
@@ -100,10 +112,16 @@ public final class ChunkRenderClientHarnessSuite implements ClientSliceSuite {
             AnvilChunkRenderBridge.resetRecordedStats();
             int nativeVisibleSections = rebuildAllSectionsAndAwait(context, 4);
             liveCompileStats = AnvilChunkRenderBridge.snapshotRecordedStats();
+            liveMesherStats = AnvilChunkRenderBridge.snapshotRecordedMesherStats();
             if (nativeVisibleSections != fallbackVisibleSections) {
                 throw new AssertionError(
                     "Visible section count mismatch between fallback (" + fallbackVisibleSections
                         + ") and active native (" + nativeVisibleSections + ")"
+                );
+            }
+            if (liveMesherStats.sectionsCompiled() <= 0L || liveMesherStats.quadsEmitted() <= 0L) {
+                throw new AssertionError(
+                    "Expected positive live TerrainMesherStatsSnapshot during chunk compile, got " + liveMesherStats
                 );
             }
             if (liveCompileStats.visgraphsResolved() <= 0L) {
@@ -126,6 +144,17 @@ public final class ChunkRenderClientHarnessSuite implements ClientSliceSuite {
             }
             context.assertScreenshotEquals(chunkVanillaRef);
 
+            AnvilChunkRenderBridge.setMeshFaultModeOverride(ChunkRenderLayouts.ANVIL_MESH_FAULT_FLAT_FULLBRIGHT_AO);
+            rebuildAllSectionsAndAwait(context, 4);
+            try (NativeImage faultImg = context.captureScreenshot("chunkrender-fault-flat-fullbright-ao")) {
+                flatFullbrightAoFault = ScreenshotParityValidator.assertVisualDifference(
+                    chunkVanillaRef,
+                    faultImg,
+                    "chunkrender-flat-fullbright-ao-" + context.requestedBackend()
+                );
+            }
+            AnvilChunkRenderBridge.setMeshFaultModeOverride(ChunkRenderLayouts.ANVIL_MESH_FAULT_NONE);
+
             AnvilChunkRenderBridge.setFaultModeOverride(ChunkRenderLayouts.ANVIL_CHUNK_FAULT_INVERT_SORT_ORDER);
             rebuildAllSectionsAndAwait(context, 4);
             try (NativeImage faultImg = context.captureScreenshot("chunkrender-fault-invert-sort")) {
@@ -147,6 +176,7 @@ public final class ChunkRenderClientHarnessSuite implements ClientSliceSuite {
             }
 
             AnvilChunkRenderBridge.setFaultModeOverride(ChunkRenderLayouts.ANVIL_CHUNK_FAULT_NONE);
+            AnvilChunkRenderBridge.setMeshFaultModeOverride(ChunkRenderLayouts.ANVIL_MESH_FAULT_NONE);
             rebuildAllSectionsAndAwait(context, 4);
             try (NativeImage recoveredImg = context.captureScreenshot("chunkrender-recovered-native")) {
                 ScreenshotParityValidator.assertExactParity(
@@ -161,61 +191,76 @@ public final class ChunkRenderClientHarnessSuite implements ClientSliceSuite {
                 chunkVanillaRef.close();
             }
             AnvilChunkRenderBridge.setFaultModeOverride(ChunkRenderLayouts.ANVIL_CHUNK_FAULT_NONE);
+            AnvilChunkRenderBridge.setMeshFaultModeOverride(ChunkRenderLayouts.ANVIL_MESH_FAULT_NONE);
             registry.setForceFallbackOverride(false);
             registry.setModuleDispatchFallbackOverride(AnvilModuleId.CHUNK_RENDER, false);
         }
 
-        BenchFixture fixture = buildBenchFixture();
-        double[] fallbackSamples = new double[MEASURED_PAIRS];
-        double[] nativeSamples = new double[MEASURED_PAIRS];
-        int errorCount = 0;
-        boolean checksumMatched = true;
-
-        try (ByteBufferBuilder indexBuilder = new ByteBufferBuilder(262_144)) {
-            for (int pair = 0; pair < WARMUP_PAIRS; pair++) {
-                boolean reverse = (pair & 1) == 1;
-                long fbHash;
-                long natHash;
-                if (!reverse) {
-                    fbHash = executeWorkloadPass(fixture, indexBuilder, registry, true).checksum;
-                    natHash = executeWorkloadPass(fixture, indexBuilder, registry, false).checksum;
-                } else {
-                    natHash = executeWorkloadPass(fixture, indexBuilder, registry, false).checksum;
-                    fbHash = executeWorkloadPass(fixture, indexBuilder, registry, true).checksum;
-                }
-                if (fbHash != natHash) {
-                    checksumMatched = false;
-                    errorCount++;
-                }
-            }
-
-            AnvilChunkRenderBridge.resetRecordedStats();
-            AnvilChunkRenderBridge.setRecordStats(true);
-
-            for (int pair = 0; pair < MEASURED_PAIRS; pair++) {
-                boolean reverse = (pair & 1) == 1;
-                PassOutcome fb;
-                PassOutcome nat;
-                if (!reverse) {
-                    fb = executeWorkloadPass(fixture, indexBuilder, registry, true);
-                    nat = executeWorkloadPass(fixture, indexBuilder, registry, false);
-                } else {
-                    nat = executeWorkloadPass(fixture, indexBuilder, registry, false);
-                    fb = executeWorkloadPass(fixture, indexBuilder, registry, true);
-                }
-                fallbackSamples[pair] = fb.elapsedMs;
-                nativeSamples[pair] = nat.elapsedMs;
-                if (fb.checksum != nat.checksum) {
-                    checksumMatched = false;
-                    errorCount++;
-                }
-            }
-        } finally {
-            registry.setModuleDispatchFallbackOverride(AnvilModuleId.CHUNK_RENDER, false);
-            AnvilChunkRenderBridge.setRecordStats(false);
+        WorldCompileBenchFixture fixture = captureWorldCompileFixture(context);
+        if (fixture.sections.isEmpty()) {
+            throw new AssertionError("Expected non-empty captured world RenderSectionRegions for chunkrender benchmark");
         }
 
+        double[] fallbackSamples = new double[MEASURED_PAIRS];
+        double[] nativeSamples = new double[MEASURED_PAIRS];
+        int[] errorBox = {0};
+        boolean[] checksumBox = {true};
+
+        context.computeOnClient(mc -> {
+            try (SectionBufferBuilderPack packA = new SectionBufferBuilderPack();
+                 SectionBufferBuilderPack packB = new SectionBufferBuilderPack()) {
+                verifyExactByteParityAcrossWorldSections(fixture, packA, packB, registry);
+
+                for (int pair = 0; pair < WARMUP_PAIRS; pair++) {
+                    boolean reverse = (pair & 1) == 1;
+                    long fbHash;
+                    long natHash;
+                    if (!reverse) {
+                        fbHash = executeSectionCompilePass(fixture, packA, registry, true).checksum;
+                        natHash = executeSectionCompilePass(fixture, packA, registry, false).checksum;
+                    } else {
+                        natHash = executeSectionCompilePass(fixture, packA, registry, false).checksum;
+                        fbHash = executeSectionCompilePass(fixture, packA, registry, true).checksum;
+                    }
+                    if (fbHash != natHash) {
+                        checksumBox[0] = false;
+                        errorBox[0]++;
+                    }
+                }
+
+                AnvilChunkRenderBridge.resetRecordedStats();
+                AnvilChunkRenderBridge.setRecordStats(true);
+
+                for (int pair = 0; pair < MEASURED_PAIRS; pair++) {
+                    boolean reverse = (pair & 1) == 1;
+                    PassOutcome fb;
+                    PassOutcome nat;
+                    if (!reverse) {
+                        fb = executeSectionCompilePass(fixture, packA, registry, true);
+                        nat = executeSectionCompilePass(fixture, packA, registry, false);
+                    } else {
+                        nat = executeSectionCompilePass(fixture, packA, registry, false);
+                        fb = executeSectionCompilePass(fixture, packA, registry, true);
+                    }
+                    fallbackSamples[pair] = fb.elapsedMs;
+                    nativeSamples[pair] = nat.elapsedMs;
+                    if (fb.checksum != nat.checksum) {
+                        checksumBox[0] = false;
+                        errorBox[0]++;
+                    }
+                }
+            } finally {
+                registry.setModuleDispatchFallbackOverride(AnvilModuleId.CHUNK_RENDER, false);
+                AnvilChunkRenderBridge.setRecordStats(false);
+            }
+            return null;
+        });
+
+        int errorCount = errorBox[0];
+        boolean checksumMatched = checksumBox[0];
+
         ChunkRenderStatsSnapshot benchStats = AnvilChunkRenderBridge.snapshotRecordedStats();
+        TerrainMesherStatsSnapshot benchMesherStats = AnvilChunkRenderBridge.snapshotRecordedMesherStats();
         AnvilChunkRenderBridge.resetRecordedStats();
 
         if (errorCount != 0 || !checksumMatched) {
@@ -223,11 +268,18 @@ public final class ChunkRenderClientHarnessSuite implements ClientSliceSuite {
                 "ChunkRender benchmark parity failed: errorCount=" + errorCount + " checksumMatched=" + checksumMatched
             );
         }
-        if (benchStats.visgraphsResolved() <= 0L
+        if (benchMesherStats.sectionsCompiled() <= 0L
+            || benchMesherStats.quadsInput() <= 0L
+            || benchMesherStats.quadsEmitted() <= 0L
+            || benchMesherStats.aoQuadsLit() <= 0L
+            || benchStats.visgraphsResolved() <= 0L
             || benchStats.bfsVoxelsVisited() <= 0L
             || benchStats.sortBatchesExecuted() <= 0L
             || benchStats.quadsSorted() <= 0L) {
-            throw new AssertionError("Expected positive native ChunkRender work counters, got " + benchStats);
+            throw new AssertionError(
+                "Expected positive native ChunkRender and TerrainMesher work counters, got "
+                    + benchStats + " / " + benchMesherStats
+            );
         }
 
         double fbMedian = median(fallbackSamples);
@@ -255,9 +307,10 @@ public final class ChunkRenderClientHarnessSuite implements ClientSliceSuite {
             + "  \"screenshot_width\": " + cleanParity.width() + ",\n"
             + "  \"screenshot_height\": " + cleanParity.height() + ",\n"
             + "  \"screenshot_mse\": " + formatDouble(cleanParity.mse()) + ",\n"
+            + "  \"flat_fullbright_ao_fault_mse\": " + formatDouble(flatFullbrightAoFault.mse()) + ",\n"
             + "  \"invert_sort_fault_mse\": " + formatDouble(invertSortFault.mse()) + ",\n"
             + "  \"clear_visgraph_fault_mse\": " + formatDouble(clearVisGraphFault.mse()) + ",\n"
-            + "  \"fault_controls_passed\": 2,\n"
+            + "  \"fault_controls_passed\": 3,\n"
             + "  \"measured_pairs\": " + MEASURED_PAIRS + ",\n"
             + "  \"fallback_java_ms\": {\n"
             + "    \"median\": " + formatDouble(round4(fbMedian)) + ",\n"
@@ -273,10 +326,22 @@ public final class ChunkRenderClientHarnessSuite implements ClientSliceSuite {
             + "  },\n"
             + "  \"speedup_ratio\": " + formatDouble(ratio) + ",\n"
             + "  \"work_counters\": {\n"
+            + "    \"live_sections_compiled\": " + liveMesherStats.sectionsCompiled() + ",\n"
+            + "    \"live_quads_input\": " + liveMesherStats.quadsInput() + ",\n"
+            + "    \"live_quads_culled\": " + liveMesherStats.quadsCulled() + ",\n"
+            + "    \"live_quads_emitted\": " + liveMesherStats.quadsEmitted() + ",\n"
+            + "    \"live_ao_quads_lit\": " + liveMesherStats.aoQuadsLit() + ",\n"
+            + "    \"live_mesh_simd_batches_evaluated\": " + liveMesherStats.simdBatchesEvaluated() + ",\n"
             + "    \"live_visgraphs_resolved\": " + liveCompileStats.visgraphsResolved() + ",\n"
             + "    \"live_bfs_voxels_visited\": " + liveCompileStats.bfsVoxelsVisited() + ",\n"
             + "    \"live_sort_batches_executed\": " + liveCompileStats.sortBatchesExecuted() + ",\n"
             + "    \"live_quads_sorted\": " + liveCompileStats.quadsSorted() + ",\n"
+            + "    \"sections_compiled\": " + benchMesherStats.sectionsCompiled() + ",\n"
+            + "    \"quads_input\": " + benchMesherStats.quadsInput() + ",\n"
+            + "    \"quads_culled\": " + benchMesherStats.quadsCulled() + ",\n"
+            + "    \"quads_emitted\": " + benchMesherStats.quadsEmitted() + ",\n"
+            + "    \"ao_quads_lit\": " + benchMesherStats.aoQuadsLit() + ",\n"
+            + "    \"mesh_simd_batches_evaluated\": " + benchMesherStats.simdBatchesEvaluated() + ",\n"
             + "    \"visgraphs_resolved\": " + benchStats.visgraphsResolved() + ",\n"
             + "    \"bfs_voxels_visited\": " + benchStats.bfsVoxelsVisited() + ",\n"
             + "    \"sort_batches_executed\": " + benchStats.sortBatchesExecuted() + ",\n"
@@ -287,16 +352,315 @@ public final class ChunkRenderClientHarnessSuite implements ClientSliceSuite {
 
         writeAtomically(outPath, json);
         LOGGER.info(
-            "Wrote chunkrender report to {} (backend={}, mse={}, invertFaultMse={}, clearVisFaultMse={}, Java {} ms -> Zig {} ms, {}x)",
+            "Wrote chunkrender report to {} (backend={}, mse={}, aoFaultMse={}, invertFaultMse={}, clearVisFaultMse={}, Java {} ms -> Zig {} ms, {}x)",
             outPath.toAbsolutePath(),
             context.activeBackendName(),
             cleanParity.mse(),
+            flatFullbrightAoFault.mse(),
             invertSortFault.mse(),
             clearVisGraphFault.mse(),
             formatDouble(fbMedian),
             formatDouble(natMedian),
             formatDouble(ratio)
         );
+    }
+
+    private record CapturedSectionTarget(
+        SectionPos sectionPos,
+        RenderSectionRegion region,
+        VertexSorting sorting
+    ) {}
+
+    private record WorldCompileBenchFixture(
+        SectionCompiler compiler,
+        List<CapturedSectionTarget> sections
+    ) {}
+
+    private record PassOutcome(double elapsedMs, long checksum) {}
+
+    private static WorldCompileBenchFixture captureWorldCompileFixture(Context context) throws Exception {
+        return context.computeOnClient(mc -> {
+            if (mc.level == null) {
+                throw new IllegalStateException("Expected active ClientLevel for chunkrender fixture capture");
+            }
+            SectionCompiler compiler = new SectionCompiler(
+                mc.options.ambientOcclusion().get(),
+                mc.options.cutoutLeaves().get(),
+                mc.getModelManager().getBlockStateModelSet(),
+                mc.getModelManager().getFluidStateModelSet(),
+                mc.getBlockColors()
+            );
+            RenderRegionCache cache = new RenderRegionCache();
+            List<CapturedSectionTarget> targets = new ArrayList<>(MAX_CAPTURED_WORLD_SECTIONS);
+
+            int camSecX = SectionPos.blockToSectionCoord((int) Math.floor(DeterministicClientScene.CAMERA_X));
+            int camSecY = SectionPos.blockToSectionCoord((int) Math.floor(DeterministicClientScene.CAMERA_EYE_Y));
+            int camSecZ = SectionPos.blockToSectionCoord((int) Math.floor(DeterministicClientScene.CAMERA_Z));
+
+            outer:
+            for (int radius = 0; radius <= 3; radius++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    for (int dx = -radius; dx <= radius; dx++) {
+                        if (Math.max(Math.abs(dx), Math.abs(dz)) != radius) {
+                            continue;
+                        }
+                        int sx = camSecX + dx;
+                        int sz = camSecZ + dz;
+                        if (!mc.level.hasChunk(sx, sz)) {
+                            continue;
+                        }
+                        LevelChunk chunk = mc.level.getChunk(sx, sz);
+                        LevelChunkSection[] chunkSections = chunk.getSections();
+                        for (int dy = -3; dy <= 2; dy++) {
+                            int sy = camSecY + dy;
+                            int secIdx = chunk.getSectionIndexFromSectionY(sy);
+                            if (secIdx < 0 || secIdx >= chunkSections.length) {
+                                continue;
+                            }
+                            if (chunkSections[secIdx].hasOnlyAir()) {
+                                continue;
+                            }
+                            SectionPos sp = SectionPos.of(sx, sy, sz);
+                            RenderSectionRegion region = cache.createRegion(mc.level, sp.asLong());
+                            float ox = (float) (DeterministicClientScene.CAMERA_X - (double) sp.minBlockX());
+                            float oy = (float) (DeterministicClientScene.CAMERA_EYE_Y - (double) sp.minBlockY());
+                            float oz = (float) (DeterministicClientScene.CAMERA_Z - (double) sp.minBlockZ());
+                            VertexSorting sorting = VertexSorting.byDistance(ox, oy, oz);
+                            targets.add(new CapturedSectionTarget(sp, region, sorting));
+                            if (targets.size() >= MAX_CAPTURED_WORLD_SECTIONS) {
+                                break outer;
+                            }
+                        }
+                    }
+                }
+            }
+            return new WorldCompileBenchFixture(compiler, targets);
+        });
+    }
+
+    private static void verifyExactByteParityAcrossWorldSections(
+        WorldCompileBenchFixture fixture,
+        SectionBufferBuilderPack packFb,
+        SectionBufferBuilderPack packNat,
+        ModuleRegistry registry
+    ) {
+        for (int i = 0; i < fixture.sections.size(); i++) {
+            CapturedSectionTarget target = fixture.sections.get(i);
+            packFb.clearAll();
+            packNat.clearAll();
+
+            registry.setModuleDispatchFallbackOverride(AnvilModuleId.CHUNK_RENDER, true);
+            SectionCompiler.Results fbRes = fixture.compiler.compile(target.sectionPos, target.region, target.sorting, packFb);
+
+            registry.setModuleDispatchFallbackOverride(AnvilModuleId.CHUNK_RENDER, false);
+            SectionCompiler.Results natRes = fixture.compiler.compile(target.sectionPos, target.region, target.sorting, packNat);
+
+            try {
+                long fbVis = extractVisibilityMask(fbRes.visibilitySet);
+                long natVis = extractVisibilityMask(natRes.visibilitySet);
+                if (fbVis != natVis) {
+                    throw new AssertionError("VisibilitySet mismatch at " + target.sectionPos + ": fb=" + fbVis + " nat=" + natVis);
+                }
+                if (fbRes.blockEntities.size() != natRes.blockEntities.size()) {
+                    throw new AssertionError("BlockEntity count mismatch at " + target.sectionPos);
+                }
+                for (int b = 0; b < fbRes.blockEntities.size(); b++) {
+                    BlockPos p1 = fbRes.blockEntities.get(b).getBlockPos();
+                    BlockPos p2 = natRes.blockEntities.get(b).getBlockPos();
+                    if (!p1.equals(p2)) {
+                        throw new AssertionError("BlockEntity order mismatch at " + target.sectionPos + ": " + p1 + " vs " + p2);
+                    }
+                }
+
+                for (ChunkSectionLayer layer : LAYERS) {
+                    MeshData fbMesh = fbRes.renderedLayers.get(layer);
+                    MeshData natMesh = natRes.renderedLayers.get(layer);
+                    if ((fbMesh == null) != (natMesh == null)) {
+                        throw new AssertionError("Layer presence mismatch on " + layer + " at " + target.sectionPos);
+                    }
+                    if (fbMesh == null) {
+                        continue;
+                    }
+                    if (!fbMesh.drawState().equals(natMesh.drawState())) {
+                        throw new AssertionError(
+                            "DrawState mismatch on " + layer + " at " + target.sectionPos
+                                + ": fb=" + fbMesh.drawState() + " nat=" + natMesh.drawState()
+                        );
+                    }
+                    assertPulledSectionBufferExactParity(
+                        fbMesh.vertexBuffer(),
+                        natMesh.vertexBuffer(),
+                        fbMesh.drawState().vertexCount() / 4,
+                        target.sectionPos,
+                        layer
+                    );
+                    ByteBuffer fbIdx = fbMesh.indexBuffer();
+                    ByteBuffer natIdx = natMesh.indexBuffer();
+                    if ((fbIdx == null) != (natIdx == null)) {
+                        throw new AssertionError("IndexBuffer presence mismatch on " + layer + " at " + target.sectionPos);
+                    }
+                    if (fbIdx != null) {
+                        if (fbIdx.remaining() != natIdx.remaining()) {
+                            throw new AssertionError("IndexBuffer size mismatch on " + layer + " at " + target.sectionPos);
+                        }
+                        long fbIdxAddr = MemoryUtil.memAddress(fbIdx);
+                        long natIdxAddr = MemoryUtil.memAddress(natIdx);
+                        int rem = fbIdx.remaining();
+                        for (int off = 0; off < rem; off++) {
+                            byte b1 = MemoryUtil.memGetByte(fbIdxAddr + off);
+                            byte b2 = MemoryUtil.memGetByte(natIdxAddr + off);
+                            if (b1 != b2) {
+                                throw new AssertionError(
+                                    "Sorted IndexBuffer byte mismatch on " + layer + " at " + target.sectionPos + " off=" + off
+                                );
+                            }
+                        }
+                    }
+                }
+            } finally {
+                fbRes.release();
+                natRes.release();
+            }
+        }
+    }
+
+    private static void assertPulledSectionBufferExactParity(
+        ByteBuffer fbBuf,
+        ByteBuffer natBuf,
+        int faceCount,
+        SectionPos sectionPos,
+        ChunkSectionLayer layer
+    ) {
+        if (fbBuf.remaining() != natBuf.remaining()) {
+            throw new AssertionError(
+                "VertexBuffer size mismatch on " + layer + " at " + sectionPos
+                    + ": fb=" + fbBuf.remaining() + " nat=" + natBuf.remaining()
+            );
+        }
+        long fbAddr = MemoryUtil.memAddress(fbBuf);
+        long natAddr = MemoryUtil.memAddress(natBuf);
+        int faceStride = PulledFormats.TERRAIN_FACE_SIZE;
+        int faceBytes = faceCount * faceStride;
+
+        for (int f = 0; f < faceCount; f++) {
+            long o = (long) f * faceStride;
+            if (MemoryUtil.memGetInt(fbAddr + o) != MemoryUtil.memGetInt(natAddr + o)) {
+                throw new AssertionError("Face position mismatch at face " + f + " on " + layer + " " + sectionPos);
+            }
+            for (int c = 5; c < 8; c++) {
+                if (MemoryUtil.memGetByte(fbAddr + o + c) != MemoryUtil.memGetByte(natAddr + o + c)) {
+                    throw new AssertionError("Face RGB tint mismatch at face " + f + " on " + layer + " " + sectionPos);
+                }
+            }
+            if (MemoryUtil.memGetInt(fbAddr + o + 8L) != MemoryUtil.memGetInt(natAddr + o + 8L)) {
+                throw new AssertionError("Face AO brightness mismatch at face " + f + " on " + layer + " " + sectionPos);
+            }
+            if (MemoryUtil.memGetLong(fbAddr + o + 12L) != MemoryUtil.memGetLong(natAddr + o + 12L)) {
+                throw new AssertionError("Face lightmap mismatch at face " + f + " on " + layer + " " + sectionPos);
+            }
+            if (MemoryUtil.memGetInt(fbAddr + o + 20L) != MemoryUtil.memGetInt(natAddr + o + 20L)) {
+                throw new AssertionError("Face bakedQuadIndex mismatch at face " + f + " on " + layer + " " + sectionPos);
+            }
+            if (MemoryUtil.memGetLong(natAddr + o + 24L) != 0L) {
+                throw new AssertionError("Expected zeroed +24..31 padding at face " + f + " on " + layer + " " + sectionPos);
+            }
+        }
+
+        int total = fbBuf.remaining();
+        int vertStride = PulledFormats.TERRAIN_BAKED_QUAD_VERTEX_SIZE;
+        for (int off = faceBytes; off < total; off += vertStride) {
+            for (int b = 0; b < 24; b += 4) {
+                if (MemoryUtil.memGetInt(fbAddr + off + b) != MemoryUtil.memGetInt(natAddr + off + b)) {
+                    throw new AssertionError(
+                        "BakedQuad trailer vertex mismatch at off=" + (off + b) + " on " + layer + " " + sectionPos
+                    );
+                }
+            }
+        }
+    }
+
+    private static long extractVisibilityMask(VisibilitySet set) {
+        long mask = 0L;
+        for (Direction d1 : DIRECTIONS) {
+            for (Direction d2 : DIRECTIONS) {
+                if (set.visibilityBetween(d1, d2)) {
+                    mask |= (1L << (d1.ordinal() + d2.ordinal() * 6));
+                }
+            }
+        }
+        return mask;
+    }
+
+    private static PassOutcome executeSectionCompilePass(
+        WorldCompileBenchFixture fixture,
+        SectionBufferBuilderPack pack,
+        ModuleRegistry registry,
+        boolean fallbackJava
+    ) {
+        registry.setModuleDispatchFallbackOverride(AnvilModuleId.CHUNK_RENDER, fallbackJava);
+        long checksum = 0x9E3779B97F4A7C15L;
+        long t0 = System.nanoTime();
+
+        List<CapturedSectionTarget> targets = fixture.sections;
+        int targetCount = targets.size();
+
+        for (int rep = 0; rep < SECTION_COMPILE_REPEATS_PER_PASS; rep++) {
+            for (int i = 0; i < targetCount; i++) {
+                CapturedSectionTarget target = targets.get(i);
+                pack.clearAll();
+                SectionCompiler.Results res = fixture.compiler.compile(
+                    target.sectionPos,
+                    target.region,
+                    target.sorting,
+                    pack
+                );
+                try {
+                    long visMask = extractVisibilityMask(res.visibilitySet);
+                    checksum = Long.rotateLeft(checksum ^ visMask, 11) * 0xBF58476D1CE4E5B9L;
+                    checksum ^= ((long) res.blockEntities.size() * 0x94D049BB133111EBL);
+
+                    for (ChunkSectionLayer layer : LAYERS) {
+                        MeshData mesh = res.renderedLayers.get(layer);
+                        if (mesh == null) {
+                            continue;
+                        }
+                        int vCount = mesh.drawState().vertexCount();
+                        int faceCount = vCount >>> 2;
+                        ByteBuffer vb = mesh.vertexBuffer();
+                        long addr = MemoryUtil.memAddress(vb);
+                        checksum = Long.rotateLeft(checksum ^ vCount ^ vb.remaining(), 7) + 0x9E3779B97F4A7C15L;
+
+                        if (faceCount > 0) {
+                            int[] sampleFaces = {0, faceCount >>> 1, faceCount - 1};
+                            for (int f : sampleFaces) {
+                                long fOff = (long) f * PulledFormats.TERRAIN_FACE_SIZE;
+                                long wPos = Integer.toUnsignedLong(MemoryUtil.memGetInt(addr + fOff));
+                                long wRgb = Byte.toUnsignedLong(MemoryUtil.memGetByte(addr + fOff + 5L))
+                                    | (Byte.toUnsignedLong(MemoryUtil.memGetByte(addr + fOff + 6L)) << 8)
+                                    | (Byte.toUnsignedLong(MemoryUtil.memGetByte(addr + fOff + 7L)) << 16);
+                                long wBrt = Integer.toUnsignedLong(MemoryUtil.memGetInt(addr + fOff + 8L));
+                                long wLgt = MemoryUtil.memGetLong(addr + fOff + 12L);
+                                long wBq = Integer.toUnsignedLong(MemoryUtil.memGetInt(addr + fOff + 20L));
+                                checksum = Long.rotateLeft(checksum ^ wPos ^ (wRgb << 24) ^ (wBrt << 32), 9) ^ wLgt ^ wBq;
+                            }
+                        }
+
+                        ByteBuffer ib = mesh.indexBuffer();
+                        if (ib != null && ib.remaining() >= 8) {
+                            long iAddr = MemoryUtil.memAddress(ib);
+                            long firstWord = MemoryUtil.memGetLong(iAddr);
+                            long lastWord = MemoryUtil.memGetLong(iAddr + ib.remaining() - 8);
+                            checksum = Long.rotateLeft(checksum ^ firstWord, 5) ^ lastWord;
+                        }
+                    }
+                } finally {
+                    res.release();
+                }
+            }
+        }
+
+        long elapsedNs = System.nanoTime() - t0;
+        return new PassOutcome((double) elapsedNs / 1_000_000.0, checksum);
     }
 
     private static int rebuildAllSectionsAndAwait(Context context, int settleTicks) throws Exception {
@@ -362,199 +726,6 @@ public final class ChunkRenderClientHarnessSuite implements ClientSliceSuite {
             context.waitTicks(settleTicks);
         }
         return prevVisibleCount;
-    }
-
-    private record SectionMeshFixture(
-        ByteBuffer pulledSectionBuffer,
-        int quadCount,
-        IndexType indexType
-    ) {}
-
-    private record BenchFixture(
-        List<BlockPos[]> visGraphOpaqueLists,
-        List<SectionMeshFixture> meshSections,
-        VertexSorting[] sortings
-    ) {}
-
-    private record PassOutcome(double elapsedMs, long checksum) {}
-
-    private static BenchFixture buildBenchFixture() {
-        Random rng = new Random(0x2604_C400_BEEFL);
-        List<BlockPos[]> visTemplates = new ArrayList<>(VISGRAPH_TEMPLATE_COUNT);
-
-        BlockPos[] posPool = new BlockPos[4096];
-        for (int y = 0; y < 16; y++) {
-            for (int z = 0; z < 16; z++) {
-                for (int x = 0; x < 16; x++) {
-                    posPool[(y << 8) | (z << 4) | x] = new BlockPos(x, y, z);
-                }
-            }
-        }
-
-        for (int s = 0; s < VISGRAPH_TEMPLATE_COUNT; s++) {
-            List<BlockPos> blocks = new ArrayList<>(2048);
-            int archetype = s % 4;
-            if (archetype == 0) {
-                int splitY = 6 + (s % 6);
-                for (int y = 0; y < 16; y++) {
-                    for (int z = 0; z < 16; z++) {
-                        for (int x = 0; x < 16; x++) {
-                            boolean tunnel = (x >= 6 && x <= 9 && z >= 5 && z <= 10);
-                            if (y < splitY && !tunnel && rng.nextDouble() < 0.92) {
-                                blocks.add(posPool[(y << 8) | (z << 4) | x]);
-                            }
-                        }
-                    }
-                }
-            } else if (archetype == 1) {
-                double density = 0.42 + (s % 5) * 0.08;
-                for (int idx = 0; idx < 4096; idx++) {
-                    if (rng.nextDouble() < density) {
-                        blocks.add(posPool[idx]);
-                    }
-                }
-            } else if (archetype == 2) {
-                for (int y = 0; y < 16; y++) {
-                    for (int z = 0; z < 16; z++) {
-                        for (int x = 0; x < 16; x++) {
-                            boolean shaftX = (y >= 4 && y <= 7 && z >= 6 && z <= 9);
-                            boolean shaftZ = (y >= 8 && y <= 11 && x >= 5 && x <= 8);
-                            boolean riser = (x >= 6 && x <= 8 && z >= 6 && z <= 8);
-                            if (!shaftX && !shaftZ && !riser) {
-                                blocks.add(posPool[(y << 8) | (z << 4) | x]);
-                            }
-                        }
-                    }
-                }
-            } else {
-                for (int y = 0; y < 16; y++) {
-                    for (int z = 0; z < 16; z++) {
-                        for (int x = 0; x < 16; x++) {
-                            if (((x * 3 + y * 5 + z * 7 + s) % 5) != 0) {
-                                blocks.add(posPool[(y << 8) | (z << 4) | x]);
-                            }
-                        }
-                    }
-                }
-            }
-            visTemplates.add(blocks.toArray(BlockPos[]::new));
-        }
-
-        int faceStride = ChunkSectionLayer.TRANSLUCENT.vertexBufferFaceSize();
-        int bakedStride = ChunkSectionLayer.TRANSLUCENT.vertexBufferBakedFaceSize();
-        int vertStride = bakedStride / 4;
-
-        List<SectionMeshFixture> meshes = new ArrayList<>(MESH_SECTION_COUNT);
-        for (int m = 0; m < MESH_SECTION_COUNT; m++) {
-            int quadCount = 256 + (m % 8) * 96;
-            int uniqueBaked = 24;
-            int byteSize = quadCount * faceStride + uniqueBaked * bakedStride;
-            ByteBuffer buf = ByteBuffer.allocateDirect(byteSize).order(ByteOrder.nativeOrder());
-            long baseAddr = MemoryUtil.memAddress(buf);
-
-            for (int q = 0; q < quadCount; q++) {
-                int px = 7 + (q % 16) * 15;
-                int py = 7 + ((q / 16) % 16) * 15;
-                int pz = 7 + ((q * 7 + m) % 16) * 15;
-                int packed = (px & 0xFF) | ((py & 0xFF) << 8) | ((pz & 0xFF) << 16);
-                long fAddr = baseAddr + (long) q * faceStride;
-                MemoryUtil.memPutInt(fAddr, packed);
-                MemoryUtil.memPutInt(fAddr + 20L, q % uniqueBaked);
-            }
-
-            long bakedBase = baseAddr + (long) quadCount * faceStride;
-            for (int b = 0; b < uniqueBaked; b++) {
-                long bAddr = bakedBase + (long) b * bakedStride;
-                float x0 = (rng.nextFloat()) * 0.25f;
-                float y0 = (rng.nextFloat()) * 0.25f;
-                float z0 = (rng.nextFloat()) * 0.25f;
-                for (int v = 0; v < 4; v++) {
-                    long vAddr = bAddr + (long) v * vertStride;
-                    float dx = (v == 2 || v == 3) ? 1.0f : 0.0f;
-                    float dy = (v == 1 || v == 2) ? 1.0f : 0.0f;
-                    float dz = ((b & 1) == 0 && v >= 2) ? 1.0f : 0.0f;
-                    MemoryUtil.memPutFloat(vAddr, x0 + dx);
-                    MemoryUtil.memPutFloat(vAddr + 4L, y0 + dy);
-                    MemoryUtil.memPutFloat(vAddr + 8L, z0 + dz);
-                }
-            }
-            meshes.add(new SectionMeshFixture(buf, quadCount, IndexType.SHORT));
-        }
-
-        VertexSorting[] sortings = new VertexSorting[VIEWPOINTS_PER_PASS];
-        sortings[0] = VertexSorting.byDistance(8.5f, 2.0f, -4.25f);
-        sortings[1] = VertexSorting.byDistance(-3.75f, 14.5f, 19.125f);
-        sortings[2] = VertexSorting.byDistance(16.25f, 8.0f, 8.5f);
-        sortings[3] = VertexSorting.ORTHOGRAPHIC_Z;
-
-        return new BenchFixture(visTemplates, meshes, sortings);
-    }
-
-    private static PassOutcome executeWorkloadPass(
-        BenchFixture fixture,
-        ByteBufferBuilder indexBuilder,
-        ModuleRegistry registry,
-        boolean fallbackJava
-    ) {
-        registry.setModuleDispatchFallbackOverride(AnvilModuleId.CHUNK_RENDER, fallbackJava);
-        long checksum = 0x9E3779B97F4A7C15L;
-        long t0 = System.nanoTime();
-
-        for (int rep = 0; rep < VISGRAPH_REPEATS_PER_PASS; rep++) {
-            for (int i = 0; i < fixture.visGraphOpaqueLists.size(); i++) {
-                BlockPos[] opaquePositions = fixture.visGraphOpaqueLists.get(i);
-                VisGraph vg = new VisGraph();
-                for (int p = 0; p < opaquePositions.length; p++) {
-                    vg.setOpaque(opaquePositions[p]);
-                }
-                VisibilitySet set = vg.resolve();
-                long mask = 0L;
-                for (Direction d1 : DIRECTIONS) {
-                    for (Direction d2 : DIRECTIONS) {
-                        if (set.visibilityBetween(d1, d2)) {
-                            mask |= (1L << (d1.ordinal() + d2.ordinal() * 6));
-                        }
-                    }
-                }
-                checksum = Long.rotateLeft(checksum ^ mask, 13) * 0xBF58476D1CE4E5B9L;
-            }
-        }
-
-        for (int m = 0; m < fixture.meshSections.size(); m++) {
-            SectionMeshFixture sec = fixture.meshSections.get(m);
-            CompactVectorArray centroids = new CompactVectorArray(sec.quadCount);
-            MeshData.decodeQuadCentroidsFromPerFaceData(
-                sec.pulledSectionBuffer,
-                sec.quadCount * 4,
-                ChunkSectionLayer.TRANSLUCENT,
-                centroids,
-                0
-            );
-            MeshData.SortState state = new MeshData.SortState(centroids, sec.indexType);
-            for (int v = 0; v < fixture.sortings.length; v++) {
-                try (ByteBufferBuilder.Result idxRes = state.buildSortedIndexBuffer(indexBuilder, fixture.sortings[v])) {
-                    if (idxRes != null) {
-                        ByteBuffer bb = idxRes.byteBuffer();
-                        long addr = MemoryUtil.memAddress(bb);
-                        int rem = bb.remaining();
-                        int pos = 0;
-                        while (pos + 8 <= rem) {
-                            long word = MemoryUtil.memGetLong(addr + pos);
-                            checksum = Long.rotateLeft(checksum ^ word, 7) + 0x9E3779B97F4A7C15L;
-                            pos += 8;
-                        }
-                        while (pos < rem) {
-                            int b = MemoryUtil.memGetByte(addr + pos) & 0xFF;
-                            checksum = Long.rotateLeft(checksum ^ b, 5) + 1L;
-                            pos++;
-                        }
-                    }
-                }
-            }
-        }
-
-        long elapsedNs = System.nanoTime() - t0;
-        return new PassOutcome((double) elapsedNs / 1_000_000.0, checksum);
     }
 
     private static void writeAtomically(Path target, String content) throws IOException {

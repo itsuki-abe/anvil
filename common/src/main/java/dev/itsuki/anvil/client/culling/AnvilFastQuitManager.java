@@ -3,6 +3,7 @@ package dev.itsuki.anvil.client.culling;
 import dev.itsuki.anvil.client.platform.ClientPlatformHooks;
 import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.module.ModuleRegistry;
+import dev.itsuki.anvil.platform.PlatformBridge;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -11,11 +12,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.world.level.storage.LevelResource;
 
 public final class AnvilFastQuitManager {
     private static final AnvilFastQuitManager GLOBAL = new AnvilFastQuitManager();
+    private static final boolean FASTQUIT_LOADED = shouldYieldToLoadedMod(PlatformBridge.current()::isModLoaded);
 
     private record SavingEntry(Path normalizedDir, BooleanSupplier isDone, Runnable waiter) {}
 
@@ -27,8 +30,17 @@ public final class AnvilFastQuitManager {
         return GLOBAL;
     }
 
+    static boolean shouldYieldToLoadedMod(Predicate<String> isModLoaded) {
+        return isModLoaded.test("fastquit");
+    }
+
+    public static boolean isFastQuitLoaded() {
+        return FASTQUIT_LOADED;
+    }
+
     public static boolean isBypassed() {
-        return !ClientPlatformHooks.current().supportsAsyncFastQuit()
+        return FASTQUIT_LOADED
+            || !ClientPlatformHooks.current().supportsAsyncFastQuit()
             || isBypassed(
                 ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING),
                 Boolean.getBoolean("anvil.client.disableFastQuit"),

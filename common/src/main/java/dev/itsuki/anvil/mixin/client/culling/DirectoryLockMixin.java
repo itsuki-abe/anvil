@@ -15,7 +15,7 @@ public abstract class DirectoryLockMixin {
         Path dir,
         CallbackInfoReturnable<Boolean> cir
     ) {
-        if (AnvilFastQuitManager.global().isSaving(dir)) {
+        if (!AnvilFastQuitManager.isFastQuitLoaded() && AnvilFastQuitManager.global().isSaving(dir)) {
             cir.setReturnValue(false);
         }
     }

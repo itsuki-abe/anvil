@@ -1,0 +1,367 @@
+package dev.itsuki.anvil.client.shader;
+
+import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.systems.RenderSystem;
+import dev.itsuki.anvil.client.shader.AnvilCompiledShaderpack.PreprocessedStage;
+import dev.itsuki.anvil.module.AnvilModuleId;
+import dev.itsuki.anvil.module.ModuleRegistry;
+import dev.itsuki.anvil.module.ModuleState;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Objects;
+import net.minecraft.client.renderer.ViewArea;
+import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.state.level.LevelRenderState;
+import net.minecraft.client.renderer.texture.TextureManager;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public final class AnvilShaderPipelineController {
+    private static final Logger LOGGER = LoggerFactory.getLogger("AnvilShaderPipeline");
+    static final String SHADERPACK_PROPERTY = "anvil.shaderpack";
+
+    public enum PipelineStatus {
+        INACTIVE,
+        YIELDED_CONFLICT,
+        ACTIVE_PACK,
+        FALLBACK_UNSUPPORTED
+    }
+
+    private static final Object LOCK = new Object();
+    private static volatile AnvilCompiledShaderpack activeCompiledPack;
+    private static volatile AnvilShaderpackSource activePackSource;
+    private static volatile PipelineStatus currentStatus = PipelineStatus.INACTIVE;
+    private static volatile String lastFallbackReason = "";
+    private static volatile int shadowFaultMode = ShaderLayouts.ANVIL_SHADER_FAULT_NONE;
+    private static volatile boolean configuredPropertyChecked;
+    private static AnvilShaderPipelineRenderer activeRenderer;
+
+    private AnvilShaderPipelineController() {}
+
+    public static AnvilCompiledShaderpack activePack() {
+        return activeCompiledPack;
+    }
+
+    private static boolean isRegistryConflictYielded(ModuleRegistry registry) {
+        return registry.state(AnvilModuleId.SHADER_PIPELINE) == ModuleState.YIELDED_CONFLICT
+            || registry.state(AnvilModuleId.CHUNK_RENDER) == ModuleState.YIELDED_CONFLICT;
+    }
+
+    private static String conflictDetail(ModuleRegistry registry) {
+        if (registry.state(AnvilModuleId.SHADER_PIPELINE) == ModuleState.YIELDED_CONFLICT) {
+            return registry.descriptor(AnvilModuleId.SHADER_PIPELINE).detail();
+        }
+        return registry.descriptor(AnvilModuleId.CHUNK_RENDER).detail();
+    }
+
+    public static PipelineStatus status() {
+        if (isRegistryConflictYielded(ModuleRegistry.global())) {
+            return PipelineStatus.YIELDED_CONFLICT;
+        }
+        return currentStatus;
+    }
+
+    public static String fallbackReason() {
+        return lastFallbackReason;
+    }
+
+    static PipelineStatus evaluateRegistryStatus(ModuleRegistry registry) {
+        Objects.requireNonNull(registry, "registry");
+        if (isRegistryConflictYielded(registry)) {
+            return PipelineStatus.YIELDED_CONFLICT;
+        }
+        return PipelineStatus.INACTIVE;
+    }
+
+    public static void setShadowFaultMode(int faultMode) {
+        if (faultMode < ShaderLayouts.ANVIL_SHADER_FAULT_NONE
+            || faultMode > ShaderLayouts.ANVIL_SHADER_FAULT_CULL_ALL_SHADOW_CASTERS) {
+            throw new IllegalArgumentException("Invalid shadow fault mode: " + faultMode);
+        }
+        shadowFaultMode = faultMode;
+    }
+
+    static int shadowFaultMode() {
+        return shadowFaultMode;
+    }
+
+    public static boolean hasWorkForFrame() {
+        if (activeCompiledPack != null) {
+            return true;
+        }
+        if (!configuredPropertyChecked) {
+            String prop = System.getProperty(SHADERPACK_PROPERTY);
+            if (prop != null && !prop.isBlank()) {
+                return true;
+            }
+            configuredPropertyChecked = true;
+        }
+        return false;
+    }
+
+    public static void maybeActivateConfiguredProperty(Path gameDirectory) {
+        if (configuredPropertyChecked) {
+            return;
+        }
+        synchronized (LOCK) {
+            if (configuredPropertyChecked) {
+                return;
+            }
+            configuredPropertyChecked = true;
+            String raw = System.getProperty(SHADERPACK_PROPERTY);
+            if (raw == null || raw.isBlank()) {
+                return;
+            }
+            String trimmed = raw.trim();
+            Path direct = Path.of(trimmed);
+            Path candidate = null;
+            if (Files.exists(direct)) {
+                candidate = direct;
+            } else if (gameDirectory != null) {
+                Path inDir = gameDirectory.resolve("shaderpacks").resolve(trimmed);
+                if (Files.exists(inDir)) {
+                    candidate = inDir;
+                } else {
+                    Path withZip = gameDirectory.resolve("shaderpacks").resolve(trimmed + ".zip");
+                    if (Files.exists(withZip)) {
+                        candidate = withZip;
+                    }
+                }
+            }
+            if (candidate != null) {
+                activatePack(candidate);
+            } else {
+                LOGGER.warn("Configured -D{}={} not found; keeping Vanilla rendering", SHADERPACK_PROPERTY, trimmed);
+            }
+        }
+    }
+
+    public static PipelineStatus activatePack(Path packPath) {
+        Objects.requireNonNull(packPath, "packPath");
+        AnvilShaderpackSource source;
+        try {
+            source = AnvilShaderpackSource.load(packPath.toAbsolutePath().normalize());
+        } catch (IOException e) {
+            synchronized (LOCK) {
+                closeRendererLocked();
+                activeCompiledPack = null;
+                activePackSource = null;
+                currentStatus = PipelineStatus.FALLBACK_UNSUPPORTED;
+                lastFallbackReason = "io error loading pack: " + e.getMessage();
+                return currentStatus;
+            }
+        }
+        return activateSource(source);
+    }
+
+    static PipelineStatus activateSource(AnvilShaderpackSource source) {
+        return activateSource(source, ModuleRegistry.global());
+    }
+
+    static PipelineStatus activateSource(AnvilShaderpackSource source, ModuleRegistry registry) {
+        Objects.requireNonNull(source, "source");
+        Objects.requireNonNull(registry, "registry");
+        synchronized (LOCK) {
+            configuredPropertyChecked = true;
+            ModuleState modState = registry.state(AnvilModuleId.SHADER_PIPELINE);
+            if (isRegistryConflictYielded(registry)) {
+                closeRendererLocked();
+                activeCompiledPack = null;
+                activePackSource = null;
+                currentStatus = PipelineStatus.YIELDED_CONFLICT;
+                lastFallbackReason = conflictDetail(registry);
+                return currentStatus;
+            }
+            if (!modState.allowsMixinInjection()) {
+                closeRendererLocked();
+                activeCompiledPack = null;
+                activePackSource = null;
+                currentStatus = PipelineStatus.INACTIVE;
+                lastFallbackReason = "module disabled";
+                return currentStatus;
+            }
+
+            closeRendererLocked();
+
+            ShaderNative api = registry.isModuleDispatchNativeActive(AnvilModuleId.SHADER_PIPELINE)
+                ? ShaderNative.globalOrNull()
+                : null;
+            AnvilCompiledShaderpack compiled;
+            try {
+                compiled = AnvilShaderpackLoader.compileSourceV4WithApi(
+                    source,
+                    api,
+                    AnvilShaderpackLoader.faultMode()
+                );
+            } catch (RuntimeException ex) {
+                activeCompiledPack = null;
+                activePackSource = null;
+                currentStatus = PipelineStatus.FALLBACK_UNSUPPORTED;
+                lastFallbackReason = "preprocess failure: " + ex.getMessage();
+                LOGGER.warn("Shaderpack {} failed v4 preprocessing; falling back to Vanilla: {}", source.packName(), ex.getMessage());
+                return currentStatus;
+            }
+
+            int unsupported = compiled.combinedUnsupportedFeatureFlags();
+            if (unsupported != 0) {
+                activeCompiledPack = null;
+                activePackSource = null;
+                currentStatus = PipelineStatus.FALLBACK_UNSUPPORTED;
+                lastFallbackReason = "unsupported_feature_flags=0x" + Integer.toHexString(unsupported);
+                LOGGER.warn("Shaderpack {} uses unsupported shader features ({}); falling back to Vanilla", source.packName(), lastFallbackReason);
+                return currentStatus;
+            }
+
+            if (!hasExecutablePostPass(compiled)) {
+                activeCompiledPack = null;
+                activePackSource = null;
+                currentStatus = PipelineStatus.FALLBACK_UNSUPPORTED;
+                lastFallbackReason = "missing composite or final post pass";
+                return currentStatus;
+            }
+
+            if (RenderSystem.tryGetDevice() != null && RenderSystem.isOnRenderThread()) {
+                try {
+                    activeRenderer = AnvilShaderPipelineRenderer.compile(source, compiled);
+                } catch (Exception ex) {
+                    closeRendererLocked();
+                    activeCompiledPack = null;
+                    activePackSource = null;
+                    currentStatus = PipelineStatus.FALLBACK_UNSUPPORTED;
+                    lastFallbackReason = "gpu pipeline compile failed: " + ex.getMessage();
+                    LOGGER.warn("Shaderpack {} failed GPU pipeline compilation; falling back to Vanilla", source.packName(), ex);
+                    return currentStatus;
+                }
+            }
+
+            activePackSource = source;
+            activeCompiledPack = compiled;
+            currentStatus = PipelineStatus.ACTIVE_PACK;
+            lastFallbackReason = "";
+            return currentStatus;
+        }
+    }
+
+    public static void deactivatePack() {
+        synchronized (LOCK) {
+            String prop = System.getProperty(SHADERPACK_PROPERTY);
+            configuredPropertyChecked = prop != null && !prop.isBlank();
+            closeRendererLocked();
+            activeCompiledPack = null;
+            activePackSource = null;
+            shadowFaultMode = ShaderLayouts.ANVIL_SHADER_FAULT_NONE;
+            currentStatus = isRegistryConflictYielded(ModuleRegistry.global())
+                ? PipelineStatus.YIELDED_CONFLICT
+                : PipelineStatus.INACTIVE;
+            lastFallbackReason = "";
+        }
+    }
+
+    public static void onRendererResize(int width, int height) {
+        synchronized (LOCK) {
+            if (activeRenderer != null && RenderSystem.tryGetDevice() != null && RenderSystem.isOnRenderThread()) {
+                activeRenderer.resizeColorTargets(width, height);
+            }
+        }
+    }
+
+    public static void onRendererClose() {
+        synchronized (LOCK) {
+            closeRendererLocked();
+        }
+    }
+
+    public static void executeFrameIfActive(
+        Path gameDirectory,
+        RenderTarget mainRenderTarget,
+        ViewArea viewArea,
+        SectionRenderDispatcher sectionRenderDispatcher,
+        TextureManager textureManager,
+        LevelRenderState levelRenderState,
+        CameraRenderState cameraState
+    ) {
+        if (!configuredPropertyChecked) {
+            maybeActivateConfiguredProperty(gameDirectory);
+        }
+        if (activeCompiledPack == null || mainRenderTarget == null) {
+            return;
+        }
+        ModuleRegistry registry = ModuleRegistry.global();
+        ModuleState modState = registry.state(AnvilModuleId.SHADER_PIPELINE);
+        if (isRegistryConflictYielded(registry) || !modState.allowsMixinInjection()) {
+            return;
+        }
+
+        synchronized (LOCK) {
+            AnvilCompiledShaderpack pack = activeCompiledPack;
+            AnvilShaderpackSource source = activePackSource;
+            if (pack == null || source == null) {
+                return;
+            }
+            if (activeRenderer == null) {
+                try {
+                    activeRenderer = AnvilShaderPipelineRenderer.compile(source, pack);
+                } catch (Exception ex) {
+                    closeRendererLocked();
+                    activeCompiledPack = null;
+                    activePackSource = null;
+                    currentStatus = PipelineStatus.FALLBACK_UNSUPPORTED;
+                    lastFallbackReason = "gpu pipeline compile failed: " + ex.getMessage();
+                    LOGGER.warn("Shaderpack {} failed deferred GPU pipeline compilation; falling back to Vanilla", pack.packName(), ex);
+                    return;
+                }
+            }
+            try {
+                activeRenderer.executeFrame(
+                    mainRenderTarget,
+                    viewArea,
+                    sectionRenderDispatcher,
+                    textureManager,
+                    levelRenderState,
+                    cameraState,
+                    shadowFaultMode
+                );
+            } catch (RuntimeException ex) {
+                closeRendererLocked();
+                activeCompiledPack = null;
+                activePackSource = null;
+                currentStatus = PipelineStatus.FALLBACK_UNSUPPORTED;
+                lastFallbackReason = "gpu execution fallback: " + ex.getMessage();
+                LOGGER.warn("Shaderpack {} failed during GPU execution; falling back to Vanilla", pack.packName(), ex);
+            }
+        }
+    }
+
+    private static boolean hasExecutablePostPass(AnvilCompiledShaderpack pack) {
+        if (hasPair(pack, "shaders/final")) {
+            return true;
+        }
+        if (hasPair(pack, "shaders/composite")) {
+            return true;
+        }
+        for (int i = 1; i <= 15; i++) {
+            if (hasPair(pack, "shaders/composite" + i)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasPair(AnvilCompiledShaderpack pack, String stem) {
+        PreprocessedStage vsh = pack.stages().get(stem + ".vsh");
+        PreprocessedStage fsh = pack.stages().get(stem + ".fsh");
+        return vsh != null && fsh != null;
+    }
+
+    private static void closeRendererLocked() {
+        if (activeRenderer != null) {
+            try {
+                activeRenderer.close();
+            } catch (RuntimeException ignored) {
+            }
+            activeRenderer = null;
+        }
+    }
+}

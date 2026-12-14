@@ -7,34 +7,45 @@
   "driver_info": "1.4.363 Intel open-source Mesa driver Mesa 26.3.2",
   "error_count": 0,
   "checksum_matched": true,
-  "structural_checksum_hex": "6b023b9aa8e3aff5",
+  "structural_checksum_hex": "9ea1dd257ffee13d",
   "screenshot_width": 854,
   "screenshot_height": 480,
   "screenshot_mse": 0.0000,
+  "shaded_world_mse": 910.3913,
+  "shaded_determinism_mse": 0.0000,
+  "shadow_fault_control_mse": 934.9889,
+  "fallback_unsupported_mse": 0.0000,
+  "restored_vanilla_mse": 0.0000,
   "negative_control_mse": 0.0300,
-  "fault_controls_passed": 3,
+  "fault_controls_passed": 5,
   "warmup_pairs": 3,
   "measured_pairs": 7,
   "fallback_java_ms": {
-    "median": 10.3702,
-    "min": 6.4592,
-    "max": 11.8659,
-    "samples": [11.8537, 11.8659, 11.4241, 10.3702, 6.7249, 6.4592, 6.4723]
+    "median": 12.9018,
+    "min": 11.8598,
+    "max": 15.4597,
+    "samples": [12.9018, 12.6369, 13.2067, 15.4597, 11.8988, 11.8598, 14.9449]
   },
   "active_native_ms": {
-    "median": 2.6381,
-    "min": 2.2928,
-    "max": 3.1451,
-    "samples": [2.7284, 3.1451, 2.6381, 3.0583, 2.4499, 2.5727, 2.2928]
+    "median": 4.1135,
+    "min": 3.6510,
+    "max": 5.1563,
+    "samples": [4.0071, 4.7677, 3.9152, 4.1135, 3.6510, 5.1012, 5.1563]
   },
-  "speedup_ratio": 3.9309,
+  "speedup_ratio": 3.1364,
   "work_counters": {
     "shaders_preprocessed": 896,
-    "bytes_scanned": 962752,
+    "bytes_scanned": 1094912,
     "includes_expanded": 1344,
     "shadow_candidates_tested": 917504,
     "shadow_casters_emitted": 377776,
     "spv_modules_compiled": 3,
+    "gpu_shaded_frames": 122,
+    "gpu_shadow_passes": 122,
+    "gpu_composite_passes": 122,
+    "gpu_final_passes": 122,
+    "gpu_live_shadow_candidates": 16,
+    "gpu_live_shadow_casters": 16,
     "pixels_verified": 409920
   }
 }

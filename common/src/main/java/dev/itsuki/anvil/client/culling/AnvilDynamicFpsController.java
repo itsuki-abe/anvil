@@ -2,12 +2,23 @@ package dev.itsuki.anvil.client.culling;
 
 import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.module.ModuleRegistry;
+import dev.itsuki.anvil.platform.PlatformBridge;
+import java.util.function.Predicate;
 
 public final class AnvilDynamicFpsController {
     private static final int DEFAULT_MINIMIZED_FPS = 1;
     private static final int DEFAULT_UNFOCUSED_FPS = 15;
+    private static final boolean DYNAMIC_FPS_LOADED = shouldYieldToLoadedMod(PlatformBridge.current()::isModLoaded);
 
     private AnvilDynamicFpsController() {}
+
+    static boolean shouldYieldToLoadedMod(Predicate<String> isModLoaded) {
+        return isModLoaded.test("dynamic_fps");
+    }
+
+    public static boolean isDynamicFpsLoaded() {
+        return DYNAMIC_FPS_LOADED;
+    }
 
     private static int configuredMinimizedFps() {
         return Math.max(1, Integer.getInteger("anvil.client.minimizedFps", DEFAULT_MINIMIZED_FPS));
@@ -18,7 +29,8 @@ public final class AnvilDynamicFpsController {
     }
 
     public static boolean isBypassed() {
-        return System.getProperty("fabric.client.gametest") != null
+        return DYNAMIC_FPS_LOADED
+            || System.getProperty("fabric.client.gametest") != null
             || Boolean.getBoolean("anvil.client.disableDynamicFps")
             || !ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING);
     }

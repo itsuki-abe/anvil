@@ -25,7 +25,9 @@ public abstract class MinecraftFastQuitMixin {
         )
     )
     private boolean anvil$skipBlockingIntegratedServerWait(IntegratedServer server) {
-        if (!ClientPlatformHooks.current().supportsAsyncFastQuit() || AnvilFastQuitManager.isBypassed()) {
+        if (AnvilFastQuitManager.isFastQuitLoaded()
+            || !ClientPlatformHooks.current().supportsAsyncFastQuit()
+            || AnvilFastQuitManager.isBypassed()) {
             return server.isShutdown();
         }
         AnvilFastQuitManager.global().registerSavingServer(server);
@@ -41,21 +43,29 @@ public abstract class MinecraftFastQuitMixin {
         boolean newWorld,
         CallbackInfo ci
     ) {
-        AnvilFastQuitManager.global().awaitAll();
+        if (!AnvilFastQuitManager.isFastQuitLoaded()) {
+            AnvilFastQuitManager.global().awaitAll();
+        }
     }
 
     @Inject(method = "prepareForMultiplayer()V", at = @At("HEAD"))
     private void anvil$awaitAllSavesBeforeMultiplayer(CallbackInfo ci) {
-        AnvilFastQuitManager.global().awaitAll();
+        if (!AnvilFastQuitManager.isFastQuitLoaded()) {
+            AnvilFastQuitManager.global().awaitAll();
+        }
     }
 
     @Inject(method = "stop()V", at = @At("HEAD"))
     private void anvil$awaitAllSavesOnStop(CallbackInfo ci) {
-        AnvilFastQuitManager.global().awaitAll();
+        if (!AnvilFastQuitManager.isFastQuitLoaded()) {
+            AnvilFastQuitManager.global().awaitAll();
+        }
     }
 
     @Inject(method = "close()V", at = @At("HEAD"))
     private void anvil$awaitAllSavesOnClose(CallbackInfo ci) {
-        AnvilFastQuitManager.global().awaitAll();
+        if (!AnvilFastQuitManager.isFastQuitLoaded()) {
+            AnvilFastQuitManager.global().awaitAll();
+        }
     }
 }

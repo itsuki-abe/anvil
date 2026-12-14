@@ -6,7 +6,6 @@ import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
-import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.util.Objects;
 
@@ -15,6 +14,7 @@ public final class ChunkRenderNative {
     private final MethodHandle visgraphResolve;
     private final MethodHandle decodePulledQuadCentroids;
     private final MethodHandle sortTranslucentQuads;
+    private final MethodHandle meshCompileSectionQuads;
 
     private static final class RuntimeHolder {
         static final SymbolLookup LOOKUP = AnvilBootstrap.symbolLookup();
@@ -22,6 +22,7 @@ public final class ChunkRenderNative {
         static final MethodHandle MH_VISGRAPH = INSTANCE != null ? INSTANCE.visgraphResolve : null;
         static final MethodHandle MH_DECODE = INSTANCE != null ? INSTANCE.decodePulledQuadCentroids : null;
         static final MethodHandle MH_SORT = INSTANCE != null ? INSTANCE.sortTranslucentQuads : null;
+        static final MethodHandle MH_MESH_COMPILE = INSTANCE != null ? INSTANCE.meshCompileSectionQuads : null;
     }
 
     private static volatile SymbolLookup fallbackLookup;
@@ -49,6 +50,12 @@ public final class ChunkRenderNative {
             lookup,
             "anvil_sort_translucent_quads",
             ChunkRenderLayouts.FN_SORT_TRANSLUCENT_QUADS
+        );
+        this.meshCompileSectionQuads = downcall(
+            linker,
+            lookup,
+            "anvil_mesh_compile_section_quads",
+            ChunkRenderLayouts.FN_MESH_COMPILE_SECTION_QUADS
         );
     }
 
@@ -178,6 +185,72 @@ public final class ChunkRenderNative {
         );
     }
 
+    static int invokeRuntimeMeshCompileSectionQuads(
+        MemorySegment voxelFlags8000,
+        MemorySegment voxelShadeF32Bits8000,
+        MemorySegment voxelLightU328000,
+        MemorySegment quadsIn,
+        MemorySegment cfg,
+        MemorySegment outFaceBufSolid,
+        MemorySegment outFaceBufCutout,
+        MemorySegment outFaceBufTranslucent,
+        MemorySegment outUniqueQuadSlotsSolid,
+        MemorySegment outUniqueQuadSlotsCutout,
+        MemorySegment outUniqueQuadSlotsTranslucent,
+        MemorySegment scratchDedupTable3x,
+        int dedupStride,
+        MemorySegment outEmittedFaces3,
+        MemorySegment outUniqueCounts3,
+        MemorySegment outStats
+    ) {
+        SymbolLookup live = AnvilBootstrap.symbolLookup();
+        if (live == null) {
+            return AnvilLayouts.ANVIL_ERR_FALLBACK_REQUIRED;
+        }
+        if (live == RuntimeHolder.LOOKUP && RuntimeHolder.MH_MESH_COMPILE != null) {
+            try {
+                return (int) RuntimeHolder.MH_MESH_COMPILE.invokeExact(
+                    voxelFlags8000,
+                    voxelShadeF32Bits8000,
+                    voxelLightU328000,
+                    quadsIn,
+                    cfg,
+                    outFaceBufSolid,
+                    outFaceBufCutout,
+                    outFaceBufTranslucent,
+                    outUniqueQuadSlotsSolid,
+                    outUniqueQuadSlotsCutout,
+                    outUniqueQuadSlotsTranslucent,
+                    scratchDedupTable3x,
+                    dedupStride,
+                    outEmittedFaces3,
+                    outUniqueCounts3,
+                    outStats
+                );
+            } catch (Throwable t) {
+                throw new RuntimeException(t);
+            }
+        }
+        return resolveFallback(live).meshCompileSectionQuadsRaw(
+            voxelFlags8000,
+            voxelShadeF32Bits8000,
+            voxelLightU328000,
+            quadsIn,
+            cfg,
+            outFaceBufSolid,
+            outFaceBufCutout,
+            outFaceBufTranslucent,
+            outUniqueQuadSlotsSolid,
+            outUniqueQuadSlotsCutout,
+            outUniqueQuadSlotsTranslucent,
+            scratchDedupTable3x,
+            dedupStride,
+            outEmittedFaces3,
+            outUniqueCounts3,
+            outStats
+        );
+    }
+
     private static MethodHandle downcall(
         Linker linker,
         SymbolLookup lookup,
@@ -261,4 +334,45 @@ public final class ChunkRenderNative {
         }
     }
 
+    int meshCompileSectionQuadsRaw(
+        MemorySegment voxelFlags8000,
+        MemorySegment voxelShadeF32Bits8000,
+        MemorySegment voxelLightU328000,
+        MemorySegment quadsIn,
+        MemorySegment cfg,
+        MemorySegment outFaceBufSolid,
+        MemorySegment outFaceBufCutout,
+        MemorySegment outFaceBufTranslucent,
+        MemorySegment outUniqueQuadSlotsSolid,
+        MemorySegment outUniqueQuadSlotsCutout,
+        MemorySegment outUniqueQuadSlotsTranslucent,
+        MemorySegment scratchDedupTable3x,
+        int dedupStride,
+        MemorySegment outEmittedFaces3,
+        MemorySegment outUniqueCounts3,
+        MemorySegment outStats
+    ) {
+        try {
+            return (int) meshCompileSectionQuads.invokeExact(
+                voxelFlags8000,
+                voxelShadeF32Bits8000,
+                voxelLightU328000,
+                quadsIn,
+                cfg,
+                outFaceBufSolid,
+                outFaceBufCutout,
+                outFaceBufTranslucent,
+                outUniqueQuadSlotsSolid,
+                outUniqueQuadSlotsCutout,
+                outUniqueQuadSlotsTranslucent,
+                scratchDedupTable3x,
+                dedupStride,
+                outEmittedFaces3,
+                outUniqueCounts3,
+                outStats
+            );
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
 }
