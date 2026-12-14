@@ -22,7 +22,16 @@ import org.junit.jupiter.api.io.TempDir;
 class ModuleRegistryTest {
     @Test
     void yieldsToEveryDeclaredConflictModBeforeMixinInjection() {
-        Set<String> loaded = Set.of("lithium", "c2me", "ferritecore", "krypton", "sodium", "entityculling");
+        Set<String> loaded = Set.of(
+            "lithium",
+            "c2me",
+            "ferritecore",
+            "krypton",
+            "sodium",
+            "entityculling",
+            "immediatelyfast",
+            "iris"
+        );
         ModuleRegistry registry = new ModuleRegistry();
         registry.evaluateEarly(loaded::contains, k -> null);
 
@@ -30,8 +39,11 @@ class ModuleRegistryTest {
         assertEquals(ModuleState.YIELDED_CONFLICT, registry.state(AnvilModuleId.ENTITY_SPATIAL));
         assertEquals(ModuleState.YIELDED_CONFLICT, registry.state(AnvilModuleId.WORLDGEN_IO));
         assertEquals(ModuleState.YIELDED_CONFLICT, registry.state(AnvilModuleId.LIGHTING_REDSTONE));
-        assertEquals(ModuleState.YIELDED_CONFLICT, registry.state(AnvilModuleId.CLIENT_CULLING));
         assertEquals(ModuleState.YIELDED_CONFLICT, registry.state(AnvilModuleId.NETWORK_CODEC));
+        assertEquals(ModuleState.YIELDED_CONFLICT, registry.state(AnvilModuleId.CHUNK_RENDER));
+        assertEquals(ModuleState.YIELDED_CONFLICT, registry.state(AnvilModuleId.CLIENT_CULLING));
+        assertEquals(ModuleState.YIELDED_CONFLICT, registry.state(AnvilModuleId.BATCH_IMMEDIATE));
+        assertEquals(ModuleState.YIELDED_CONFLICT, registry.state(AnvilModuleId.SHADER_PIPELINE));
         assertEquals(ModuleState.UNINITIALIZED, registry.state(AnvilModuleId.ASSET_STARTUP));
 
         assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.EntityMixin"));
@@ -39,9 +51,13 @@ class ModuleRegistryTest {
         assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.worldgen.PerlinNoiseMixin"));
         assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.lightredstone.LightEngineMixin"));
         assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.network.CompressionEncoderMixin"));
+        assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.client.chunkrender.VisGraphMixin", true));
+        assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.client.culling.LevelExtractorMixin", true));
+        assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.client.batch.BufferBuilderMixin", true));
+        assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.client.shader.ShaderManagerMixin", true));
         assertTrue(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.asset.StrictJsonParserMixin"));
 
-        registry.activateRuntime(true, "loaded");
+        registry.activateRuntime(true, "loaded", true);
         assertEquals(ModuleState.YIELDED_CONFLICT, registry.state(AnvilModuleId.ENTITY_SPATIAL));
         assertFalse(registry.isEntitySpatialNativeActive());
         assertFalse(registry.isModuleNativeActive(AnvilModuleId.WORLDGEN_IO));
@@ -49,38 +65,76 @@ class ModuleRegistryTest {
     }
 
     @Test
-    void entitycullingAloneYieldsClientCullingWithoutDisablingHeadlessNativeModules() {
+    void sodiumCoexistenceYieldsOnlyChunkRenderLeavingOtherNineModulesActiveOnClient() {
+        assertEquals(10, AnvilModuleId.values().length);
+
         ModuleRegistry registry = new ModuleRegistry();
-        registry.evaluateEarly(Set.of("entityculling")::contains, k -> null);
-        registry.activateRuntime(true, "loaded");
+        registry.evaluateEarly(Set.of("sodium")::contains, k -> null);
+        registry.activateRuntime(true, "loaded", true);
 
-        assertEquals(ModuleState.YIELDED_CONFLICT, registry.state(AnvilModuleId.CLIENT_CULLING));
-        assertTrue(registry.descriptor(AnvilModuleId.CLIENT_CULLING).detail().contains("entityculling"));
+        assertEquals(ModuleState.YIELDED_CONFLICT, registry.state(AnvilModuleId.CHUNK_RENDER));
+        assertEquals("yielded to sodium", registry.descriptor(AnvilModuleId.CHUNK_RENDER).detail());
+        assertFalse(registry.isModuleNativeActive(AnvilModuleId.CHUNK_RENDER));
+        assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.client.chunkrender.VisGraphMixin", true));
 
-        for (AnvilModuleId id : List.of(
-            AnvilModuleId.OFFHEAP_CORE,
-            AnvilModuleId.ENTITY_SPATIAL,
-            AnvilModuleId.WORLDGEN_IO,
-            AnvilModuleId.LIGHTING_REDSTONE,
-            AnvilModuleId.ASSET_STARTUP,
-            AnvilModuleId.NETWORK_CODEC
-        )) {
-            assertEquals(ModuleState.ACTIVE_NATIVE, registry.state(id));
+        for (AnvilModuleId id : AnvilModuleId.values()) {
+            if (id == AnvilModuleId.CHUNK_RENDER) {
+                continue;
+            }
+            assertEquals(ModuleState.ACTIVE_NATIVE, registry.state(id), () -> "Expected ACTIVE_NATIVE for " + id);
             assertTrue(registry.isModuleNativeActive(id));
             assertTrue(registry.isModuleDispatchNativeActive(id));
         }
+
+        assertTrue(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.client.culling.LevelExtractorMixin", true));
+        assertTrue(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.client.batch.BufferBuilderMixin", true));
+        assertTrue(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.client.shader.ShaderManagerMixin", true));
     }
 
     @Test
-    void clientCullingStaysFallbackWithGpuRequiredDetailAndGenericDispatchOverridesAreIndependent() {
-        ModuleRegistry registry = new ModuleRegistry();
-        registry.evaluateEarly(id -> false, k -> null);
-        registry.activateRuntime(true, "loaded");
+    void secondaryClientConflictModsIsolateIndividualSlices() {
+        ModuleRegistry embeddiumOnly = new ModuleRegistry();
+        embeddiumOnly.evaluateEarly(Set.of("embeddium")::contains, k -> null);
+        embeddiumOnly.activateRuntime(true, "loaded", true);
+        assertEquals(ModuleState.YIELDED_CONFLICT, embeddiumOnly.state(AnvilModuleId.CHUNK_RENDER));
+        assertEquals(ModuleState.ACTIVE_NATIVE, embeddiumOnly.state(AnvilModuleId.CLIENT_CULLING));
 
-        assertEquals(ModuleState.FALLBACK_JAVA, registry.state(AnvilModuleId.CLIENT_CULLING));
-        assertEquals("gpu client required", registry.descriptor(AnvilModuleId.CLIENT_CULLING).detail());
-        assertFalse(registry.isModuleNativeActive(AnvilModuleId.CLIENT_CULLING));
-        assertFalse(registry.isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING));
+        ModuleRegistry morecullingOnly = new ModuleRegistry();
+        morecullingOnly.evaluateEarly(Set.of("moreculling")::contains, k -> null);
+        morecullingOnly.activateRuntime(true, "loaded", true);
+        assertEquals(ModuleState.YIELDED_CONFLICT, morecullingOnly.state(AnvilModuleId.CLIENT_CULLING));
+        assertEquals(ModuleState.ACTIVE_NATIVE, morecullingOnly.state(AnvilModuleId.CHUNK_RENDER));
+
+        ModuleRegistry oculusAndOptifine = new ModuleRegistry();
+        oculusAndOptifine.evaluateEarly(Set.of("oculus")::contains, k -> null);
+        oculusAndOptifine.activateRuntime(true, "loaded", true);
+        assertEquals(ModuleState.YIELDED_CONFLICT, oculusAndOptifine.state(AnvilModuleId.SHADER_PIPELINE));
+        assertEquals(ModuleState.ACTIVE_NATIVE, oculusAndOptifine.state(AnvilModuleId.BATCH_IMMEDIATE));
+    }
+
+    @Test
+    void dedicatedServerKeepsAllFourClientModulesInFallbackWhileClientActivatesAllTen() {
+        ModuleRegistry serverRegistry = new ModuleRegistry();
+        serverRegistry.evaluateEarly(id -> false, k -> null);
+        serverRegistry.activateRuntime(true, "loaded", false);
+
+        for (AnvilModuleId id : AnvilModuleId.values()) {
+            if (id.clientOnly()) {
+                assertEquals(ModuleState.FALLBACK_JAVA, serverRegistry.state(id));
+                assertEquals("gpu client required", serverRegistry.descriptor(id).detail());
+                assertFalse(serverRegistry.isModuleNativeActive(id));
+                assertFalse(serverRegistry.isModuleDispatchNativeActive(id));
+            } else {
+                assertEquals(ModuleState.ACTIVE_NATIVE, serverRegistry.state(id));
+                assertTrue(serverRegistry.isModuleNativeActive(id));
+                assertTrue(serverRegistry.isModuleDispatchNativeActive(id));
+            }
+        }
+
+        assertFalse(serverRegistry.shouldApplyMixin("dev.itsuki.anvil.mixin.client.chunkrender.VisGraphMixin", false));
+        assertFalse(serverRegistry.shouldApplyMixin("dev.itsuki.anvil.mixin.client.culling.LevelExtractorMixin", false));
+        assertFalse(serverRegistry.shouldApplyMixin("dev.itsuki.anvil.mixin.client.batch.BufferBuilderMixin", false));
+        assertFalse(serverRegistry.shouldApplyMixin("dev.itsuki.anvil.mixin.client.shader.ShaderManagerMixin", false));
 
         assertEquals(AnvilModuleId.WORLDGEN_IO, ModuleRegistry.resolveMixinOwner("dev.itsuki.anvil.mixin.worldgen.PerlinNoiseMixin"));
         assertEquals(AnvilModuleId.LIGHTING_REDSTONE, ModuleRegistry.resolveMixinOwner("dev.itsuki.anvil.mixin.lightredstone.LightEngineMixin"));
@@ -88,26 +142,39 @@ class ModuleRegistryTest {
         assertEquals(AnvilModuleId.NETWORK_CODEC, ModuleRegistry.resolveMixinOwner("dev.itsuki.anvil.mixin.network.CompressionEncoderMixin"));
         assertEquals(AnvilModuleId.ENTITY_SPATIAL, ModuleRegistry.resolveMixinOwner("dev.itsuki.anvil.mixin.spatial.EntityCollisionMixin"));
         assertEquals(AnvilModuleId.ENTITY_SPATIAL, ModuleRegistry.resolveMixinOwner("dev.itsuki.anvil.mixin.EntityMixin"));
+        assertEquals(AnvilModuleId.CHUNK_RENDER, ModuleRegistry.resolveMixinOwner("dev.itsuki.anvil.mixin.client.chunkrender.VisGraphMixin"));
+        assertEquals(AnvilModuleId.CLIENT_CULLING, ModuleRegistry.resolveMixinOwner("dev.itsuki.anvil.mixin.client.culling.LevelExtractorMixin"));
+        assertEquals(AnvilModuleId.CLIENT_CULLING, ModuleRegistry.resolveMixinOwner("dev.itsuki.anvil.mixin.culling.LegacyCullMixin"));
+        assertEquals(AnvilModuleId.BATCH_IMMEDIATE, ModuleRegistry.resolveMixinOwner("dev.itsuki.anvil.mixin.client.batch.BufferBuilderMixin"));
+        assertEquals(AnvilModuleId.SHADER_PIPELINE, ModuleRegistry.resolveMixinOwner("dev.itsuki.anvil.mixin.client.shader.ShaderManagerMixin"));
         assertNull(ModuleRegistry.resolveMixinOwner("dev.itsuki.anvil.mixin.AnvilMixinPlugin"));
 
-        registry.setModuleDispatchFallbackOverride(AnvilModuleId.WORLDGEN_IO, true);
-        assertTrue(registry.isModuleNativeActive(AnvilModuleId.WORLDGEN_IO));
-        assertFalse(registry.isModuleDispatchNativeActive(AnvilModuleId.WORLDGEN_IO));
-        assertEquals(ModuleState.FALLBACK_JAVA, registry.state(AnvilModuleId.WORLDGEN_IO));
-        assertTrue(registry.isModuleDispatchNativeActive(AnvilModuleId.NETWORK_CODEC));
-        assertTrue(registry.isEntitySpatialQueryNativeActive());
-
-        registry.setModuleDispatchFallbackOverride(AnvilModuleId.WORLDGEN_IO, false);
-        assertTrue(registry.isModuleDispatchNativeActive(AnvilModuleId.WORLDGEN_IO));
-        assertEquals(ModuleState.ACTIVE_NATIVE, registry.state(AnvilModuleId.WORLDGEN_IO));
-
-        registry.setForceFallbackOverride(true);
+        ModuleRegistry clientRegistry = new ModuleRegistry();
+        clientRegistry.evaluateEarly(id -> false, k -> null);
+        clientRegistry.activateRuntime(true, "loaded", true);
         for (AnvilModuleId id : AnvilModuleId.values()) {
-            assertFalse(registry.isModuleNativeActive(id));
-            assertFalse(registry.isModuleDispatchNativeActive(id));
+            assertEquals(ModuleState.ACTIVE_NATIVE, clientRegistry.state(id));
+            assertTrue(clientRegistry.isModuleNativeActive(id));
+            assertTrue(clientRegistry.isModuleDispatchNativeActive(id));
         }
-        registry.setForceFallbackOverride(false);
-        assertTrue(registry.isModuleDispatchNativeActive(AnvilModuleId.WORLDGEN_IO));
+
+        clientRegistry.setModuleDispatchFallbackOverride(AnvilModuleId.CHUNK_RENDER, true);
+        assertTrue(clientRegistry.isModuleNativeActive(AnvilModuleId.CHUNK_RENDER));
+        assertFalse(clientRegistry.isModuleDispatchNativeActive(AnvilModuleId.CHUNK_RENDER));
+        assertEquals(ModuleState.FALLBACK_JAVA, clientRegistry.state(AnvilModuleId.CHUNK_RENDER));
+        assertTrue(clientRegistry.isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING));
+
+        clientRegistry.setModuleDispatchFallbackOverride(AnvilModuleId.CHUNK_RENDER, false);
+        assertTrue(clientRegistry.isModuleDispatchNativeActive(AnvilModuleId.CHUNK_RENDER));
+        assertEquals(ModuleState.ACTIVE_NATIVE, clientRegistry.state(AnvilModuleId.CHUNK_RENDER));
+
+        clientRegistry.setForceFallbackOverride(true);
+        for (AnvilModuleId id : AnvilModuleId.values()) {
+            assertFalse(clientRegistry.isModuleNativeActive(id));
+            assertFalse(clientRegistry.isModuleDispatchNativeActive(id));
+        }
+        clientRegistry.setForceFallbackOverride(false);
+        assertTrue(clientRegistry.isModuleDispatchNativeActive(AnvilModuleId.SHADER_PIPELINE));
     }
 
     @Test
@@ -119,39 +186,50 @@ class ModuleRegistryTest {
         }
         assertFalse(globalDisabled.shouldApplyMixin("dev.itsuki.anvil.mixin.EntitySectionStorageMixin"));
         assertFalse(globalDisabled.shouldApplyMixin("dev.itsuki.anvil.mixin.worldgen.PerlinNoiseMixin"));
+        assertFalse(globalDisabled.shouldApplyMixin("dev.itsuki.anvil.mixin.client.batch.BufferBuilderMixin", true));
 
         ModuleRegistry singleDisabled = new ModuleRegistry();
-        singleDisabled.evaluateEarly(id -> false, Map.of("anvil.module.worldgen_io", "false")::get);
-        assertEquals(ModuleState.DISABLED_CONFIG, singleDisabled.state(AnvilModuleId.WORLDGEN_IO));
-        assertEquals(ModuleState.UNINITIALIZED, singleDisabled.state(AnvilModuleId.OFFHEAP_CORE));
-        assertFalse(singleDisabled.shouldApplyMixin("dev.itsuki.anvil.mixin.worldgen.PerlinNoiseMixin"));
-        assertTrue(singleDisabled.shouldApplyMixin("dev.itsuki.anvil.mixin.network.CompressionEncoderMixin"));
-        singleDisabled.activateRuntime(true, "loaded");
-        assertEquals(ModuleState.ACTIVE_NATIVE, singleDisabled.state(AnvilModuleId.OFFHEAP_CORE));
-        assertFalse(singleDisabled.isModuleNativeActive(AnvilModuleId.WORLDGEN_IO));
-        assertTrue(singleDisabled.isModuleNativeActive(AnvilModuleId.NETWORK_CODEC));
+        singleDisabled.evaluateEarly(id -> false, Map.of("anvil.module.chunk_render", "false")::get);
+        assertEquals(ModuleState.DISABLED_CONFIG, singleDisabled.state(AnvilModuleId.CHUNK_RENDER));
+        assertEquals(ModuleState.UNINITIALIZED, singleDisabled.state(AnvilModuleId.CLIENT_CULLING));
+        assertFalse(singleDisabled.shouldApplyMixin("dev.itsuki.anvil.mixin.client.chunkrender.VisGraphMixin", true));
+        assertTrue(singleDisabled.shouldApplyMixin("dev.itsuki.anvil.mixin.client.culling.LevelExtractorMixin", true));
+        singleDisabled.activateRuntime(true, "loaded", true);
+        assertEquals(ModuleState.ACTIVE_NATIVE, singleDisabled.state(AnvilModuleId.CLIENT_CULLING));
+        assertFalse(singleDisabled.isModuleNativeActive(AnvilModuleId.CHUNK_RENDER));
+        assertTrue(singleDisabled.isModuleNativeActive(AnvilModuleId.SHADER_PIPELINE));
 
         ModuleRegistry fallback = new ModuleRegistry();
         fallback.evaluateEarly(id -> false, k -> null);
         assertTrue(fallback.shouldApplyMixin("dev.itsuki.anvil.mixin.EntitySectionStorageMixin"));
-        fallback.activateRuntime(false, "forced by anvil.forceJavaFallback");
-        assertEquals(ModuleState.FALLBACK_JAVA, fallback.state(AnvilModuleId.OFFHEAP_CORE));
-        assertEquals(ModuleState.FALLBACK_JAVA, fallback.state(AnvilModuleId.ENTITY_SPATIAL));
+        fallback.activateRuntime(false, "forced by anvil.forceJavaFallback", true);
+        for (AnvilModuleId id : AnvilModuleId.values()) {
+            assertEquals(ModuleState.FALLBACK_JAVA, fallback.state(id));
+        }
         assertFalse(fallback.isEntitySpatialNativeActive());
     }
 
     @Test
-    void mixinPluginDiscoversManifestAndCandidateMixinsWhileRespectingModuleGating(@TempDir Path tempDir) throws Exception {
+    void mixinPluginDiscoversCommonAndClientManifestsOnlyOnMatchingSide(@TempDir Path tempDir) throws Exception {
         Path mixinBase = tempDir.resolve("dev/itsuki/anvil/mixin");
         Files.createDirectories(mixinBase.resolve("worldgen"));
         Files.createDirectories(mixinBase.resolve("network"));
         Files.createDirectories(mixinBase.resolve("asset"));
+        Files.createDirectories(mixinBase.resolve("client/chunkrender"));
+        Files.createDirectories(mixinBase.resolve("client/culling"));
+        Files.createDirectories(mixinBase.resolve("client/batch"));
+        Files.createDirectories(mixinBase.resolve("client/shader"));
         Files.createDirectories(tempDir.resolve("META-INF/anvil-mixins"));
+        Files.createDirectories(tempDir.resolve("META-INF/anvil-client-mixins"));
 
         Files.write(mixinBase.resolve("worldgen/CustomNoiseHelperMixin.class"), new byte[]{0});
         Files.write(mixinBase.resolve("worldgen/PerlinNoiseMixin.class"), new byte[]{0});
         Files.write(mixinBase.resolve("network/CompressionEncoderMixin.class"), new byte[]{0});
         Files.write(mixinBase.resolve("asset/CustomAssetMixin.class"), new byte[]{0});
+        Files.write(mixinBase.resolve("client/chunkrender/VisGraphMixin.class"), new byte[]{0});
+        Files.write(mixinBase.resolve("client/culling/LevelExtractorMixin.class"), new byte[]{0});
+        Files.write(mixinBase.resolve("client/batch/BufferBuilderMixin.class"), new byte[]{0});
+        Files.write(mixinBase.resolve("client/shader/ShaderManagerMixin.class"), new byte[]{0});
 
         Files.writeString(
             tempDir.resolve("META-INF/anvil-mixins/worldgen.txt"),
@@ -163,11 +241,31 @@ class ModuleRegistryTest {
             "CustomAssetMixin\n",
             StandardCharsets.UTF_8
         );
+        Files.writeString(
+            tempDir.resolve("META-INF/anvil-client-mixins/chunkrender.txt"),
+            "client.chunkrender.VisGraphMixin\n",
+            StandardCharsets.UTF_8
+        );
+        Files.writeString(
+            tempDir.resolve("META-INF/anvil-client-mixins/culling.txt"),
+            "LevelExtractorMixin\n",
+            StandardCharsets.UTF_8
+        );
+        Files.writeString(
+            tempDir.resolve("META-INF/anvil-client-mixins/batch.txt"),
+            "batch.BufferBuilderMixin\n",
+            StandardCharsets.UTF_8
+        );
+        Files.writeString(
+            tempDir.resolve("META-INF/anvil-client-mixins/shader.txt"),
+            "dev.itsuki.anvil.mixin.client.shader.ShaderManagerMixin\n",
+            StandardCharsets.UTF_8
+        );
 
         try (URLClassLoader loader = new URLClassLoader(new URL[]{tempDir.toUri().toURL()}, null)) {
-            ModuleRegistry allEnabled = new ModuleRegistry();
-            allEnabled.evaluateEarly(id -> false, k -> null);
-            List<String> discovered = allEnabled.discoverDynamicMixins(loader, null);
+            ModuleRegistry serverSide = new ModuleRegistry();
+            serverSide.evaluateEarly(id -> false, k -> null);
+            List<String> serverDiscovered = serverSide.discoverDynamicMixins(loader, null, false);
             assertEquals(
                 List.of(
                     "worldgen.CustomNoiseHelperMixin",
@@ -175,18 +273,38 @@ class ModuleRegistryTest {
                     "asset.CustomAssetMixin",
                     "network.CompressionEncoderMixin"
                 ),
-                discovered
+                serverDiscovered
             );
 
-            ModuleRegistry worldgenYielded = new ModuleRegistry();
-            worldgenYielded.evaluateEarly(Set.of("c2me")::contains, k -> null);
-            List<String> filtered = worldgenYielded.discoverDynamicMixins(loader, null);
+            ModuleRegistry clientAllEnabled = new ModuleRegistry();
+            clientAllEnabled.evaluateEarly(id -> false, k -> null);
+            List<String> clientDiscovered = clientAllEnabled.discoverDynamicMixins(loader, null, true);
+            assertEquals(
+                List.of(
+                    "worldgen.CustomNoiseHelperMixin",
+                    "worldgen.PerlinNoiseMixin",
+                    "asset.CustomAssetMixin",
+                    "network.CompressionEncoderMixin",
+                    "client.chunkrender.VisGraphMixin",
+                    "client.culling.LevelExtractorMixin",
+                    "client.batch.BufferBuilderMixin",
+                    "client.shader.ShaderManagerMixin"
+                ),
+                clientDiscovered
+            );
+
+            ModuleRegistry sodiumAndC2meYielded = new ModuleRegistry();
+            sodiumAndC2meYielded.evaluateEarly(Set.of("c2me", "sodium")::contains, k -> null);
+            List<String> filteredClient = sodiumAndC2meYielded.discoverDynamicMixins(loader, null, true);
             assertEquals(
                 List.of(
                     "asset.CustomAssetMixin",
-                    "network.CompressionEncoderMixin"
+                    "network.CompressionEncoderMixin",
+                    "client.culling.LevelExtractorMixin",
+                    "client.batch.BufferBuilderMixin",
+                    "client.shader.ShaderManagerMixin"
                 ),
-                filtered
+                filteredClient
             );
         }
     }

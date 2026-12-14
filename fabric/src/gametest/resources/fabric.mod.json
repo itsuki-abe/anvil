@@ -7,10 +7,14 @@
   "entrypoints": {
     "fabric-gametest": [
       "dev.itsuki.anvil.fabric.gametest.AnvilFabricGameTests"
+    ],
+    "fabric-client-gametest": [
+      "dev.itsuki.anvil.fabric.gametest.AnvilFabricClientGameTests"
     ]
   },
   "depends": {
     "anvil": "*",
-    "fabric-gametest-api-v1": "*"
+    "fabric-gametest-api-v1": "*",
+    "fabric-client-gametest-api-v1": "*"
   }
 }

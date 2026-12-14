@@ -5,10 +5,16 @@ import dev.itsuki.anvil.module.ModuleRegistry;
 import java.util.List;
 import java.util.Set;
 import org.objectweb.asm.tree.ClassNode;
+import org.spongepowered.asm.mixin.MixinEnvironment;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 
 public final class AnvilMixinPlugin implements IMixinConfigPlugin {
+    private static boolean isClientMixinSide() {
+        return MixinEnvironment.getDefaultEnvironment().getSide() == MixinEnvironment.Side.CLIENT
+            && AnvilBootstrap.isClientEnvironment();
+    }
+
     @Override
     public void onLoad(String mixinPackage) {
         AnvilBootstrap.initializeEarly();
@@ -21,7 +27,7 @@ public final class AnvilMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
-        return ModuleRegistry.global().shouldApplyMixin(mixinClassName);
+        return ModuleRegistry.global().shouldApplyMixin(mixinClassName, isClientMixinSide());
     }
 
     @Override
@@ -31,7 +37,8 @@ public final class AnvilMixinPlugin implements IMixinConfigPlugin {
     public List<String> getMixins() {
         return ModuleRegistry.global().discoverDynamicMixins(
             AnvilMixinPlugin.class.getClassLoader(),
-            AnvilMixinPlugin.class
+            AnvilMixinPlugin.class,
+            isClientMixinSide()
         );
     }
 

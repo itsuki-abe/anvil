@@ -8,6 +8,10 @@
 #include "abi_checks/verify_asset.h"
 #include "abi_checks/verify_network.h"
 #include "abi_checks/verify_spatial_v2.h"
+#include "abi_checks/verify_chunkrender.h"
+#include "abi_checks/verify_culling.h"
+#include "abi_checks/verify_batch.h"
+#include "abi_checks/verify_shader.h"
 
 int main(void) {
     assert(sizeof(AnvilEngineConfig) == 16);
@@ -53,13 +57,17 @@ int main(void) {
     assert(offsetof(AnvilQueryStats, entities_tested) == 32);
     assert(offsetof(AnvilQueryStats, intersections_emitted) == 40);
 
-    assert(ANVIL_ABI_VERSION == 2u);
+    assert(ANVIL_ABI_VERSION == 3u);
     assert(anvil_abi_version() == ANVIL_ABI_VERSION);
     verify_worldgen_abi();
     verify_lightredstone_abi();
     verify_asset_abi();
     verify_network_abi();
     verify_spatial_v2_abi();
+    verify_chunkrender_abi();
+    verify_culling_abi();
+    verify_batch_abi();
+    verify_shader_abi();
     assert(anvil_target_info() != 0);
 
     AnvilEngineConfig ecfg = { ANVIL_ABI_VERSION, 0, 0 };

@@ -1,6 +1,6 @@
 const std = @import("std");
 
-pub const ANVIL_ABI_VERSION: u32 = 2;
+pub const ANVIL_ABI_VERSION: u32 = 3;
 
 pub const ErrorCode = enum(i32) {
     ok = 0,

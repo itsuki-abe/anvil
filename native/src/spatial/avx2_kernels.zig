@@ -2,6 +2,11 @@ const std = @import("std");
 const builtin = @import("builtin");
 const abi = @import("abi");
 
+pub const chunkrender = @import("avx2_chunkrender.zig");
+pub const culling = @import("avx2_culling.zig");
+pub const batch = @import("avx2_batch.zig");
+pub const shader = @import("avx2_shader.zig");
+
 const Vec4 = @Vector(4, f64);
 
 pub const Avx2ScanOutcome = struct {
@@ -326,4 +331,11 @@ test "avx2_kernels target enables avx2 only on x86_64" {
     } else {
         try std.testing.expect(!compiledWithAvx2Target());
     }
+}
+
+test {
+    _ = chunkrender;
+    _ = culling;
+    _ = batch;
+    _ = shader;
 }

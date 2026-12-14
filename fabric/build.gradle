@@ -35,7 +35,7 @@ fabricApi {
         createSourceSet = true
         modId = 'anvil-gametest'
         enableGameTests = true
-        enableClientGameTests = false
+        enableClientGameTests = true
     }
 }
 
@@ -50,6 +50,22 @@ loom {
             vmArg('--enable-native-access=ALL-UNNAMED')
             runDir('runs/gametest')
             property('fabric-api.gametest.report-file', "${layout.buildDirectory.get().asFile}/test-results/gametest/TEST-fabric-gametest.xml")
+        }
+        named('clientGameTest') {
+            vmArg('--enable-native-access=ALL-UNNAMED')
+            runDir('runs/clientGameTest')
+            def requestedBackend = System.getProperty('anvil.client.graphicsBackend', 'vulkan')
+            programArgs('--graphicsBackend', requestedBackend)
+            property('anvil.client.graphicsBackend', requestedBackend)
+            if (Boolean.getBoolean('renderpearl.vulkan.allowcpudevice')) {
+                property('renderpearl.vulkan.allowcpudevice', 'true')
+            }
+            System.properties.each { k, v ->
+                def keyStr = k.toString()
+                if (keyStr.startsWith('anvil.') && v != null) {
+                    property(keyStr, v.toString())
+                }
+            }
         }
     }
 }

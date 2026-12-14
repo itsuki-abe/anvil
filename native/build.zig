@@ -21,6 +21,10 @@ const public_headers = [_][]const u8{
     "anvil_asset.h",
     "anvil_network.h",
     "anvil_spatial_v2.h",
+    "anvil_chunkrender.h",
+    "anvil_culling.h",
+    "anvil_batch.h",
+    "anvil_shader.h",
 };
 
 fn resolveAvx2Target(b: *std.Build, base: std.Build.ResolvedTarget) std.Build.ResolvedTarget {
@@ -34,6 +38,7 @@ fn resolveAvx2Target(b: *std.Build, base: std.Build.ResolvedTarget) std.Build.Re
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const strip_symbols = b.option(bool, "strip", "Strip symbol tables from shared libraries") orelse (optimize != .Debug);
 
     const abi_mod = b.createModule(.{
         .root_source_file = b.path("src/abi.zig"),
@@ -67,7 +72,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .pic = true,
         .link_libc = false,
-        .strip = optimize != .Debug,
+        .strip = strip_symbols,
         .imports = &.{
             .{ .name = "anvil", .module = core_mod },
             .{ .name = "abi", .module = abi_mod },
@@ -146,7 +151,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .pic = true,
             .link_libc = false,
-            .strip = optimize != .Debug,
+            .strip = strip_symbols,
             .imports = &.{
                 .{ .name = "anvil", .module = cross_core },
                 .{ .name = "abi", .module = cross_abi },

@@ -29,6 +29,13 @@ public final class AnvilBootstrap {
         ModuleRegistry.global().evaluateEarly(platform::isModLoaded, System::getProperty);
     }
 
+    public static synchronized boolean isClientEnvironment() {
+        if (platform == null) {
+            platform = PlatformBridge.load();
+        }
+        return platform.isClientEnvironment();
+    }
+
     public static synchronized void initializeRuntime() {
         if (initialized) {
             return;
@@ -64,13 +71,15 @@ public final class AnvilBootstrap {
             }
         }
 
-        ModuleRegistry.global().activateRuntime(active, detail);
+        boolean clientEnv = platform.isClientEnvironment();
+        ModuleRegistry.global().activateRuntime(active, detail, clientEnv);
         initialized = true;
 
         LOGGER.info(
-            "Anvil initialized on {} (target={}, native={})",
+            "Anvil initialized on {} (target={}, client={}, native={})",
             platform.loaderName(),
             loadResult.targetId(),
+            clientEnv,
             active
         );
         for (AnvilModuleDescriptor desc : ModuleRegistry.global().snapshot()) {

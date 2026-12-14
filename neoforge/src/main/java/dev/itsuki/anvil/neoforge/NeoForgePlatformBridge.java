@@ -28,4 +28,10 @@ public final class NeoForgePlatformBridge implements PlatformBridge {
     public Path cacheDir() {
         return FMLPaths.GAMEDIR.get().resolve(".anvil").resolve("natives");
     }
+
+    @Override
+    public boolean isClientEnvironment() {
+        FMLLoader loader = FMLLoader.getCurrentOrNull();
+        return loader != null && loader.getDist().isClient();
+    }
 }

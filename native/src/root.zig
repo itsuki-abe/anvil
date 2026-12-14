@@ -6,6 +6,10 @@ pub const lightredstone_exports = @import("lightredstone/exports.zig");
 pub const asset_exports = @import("asset/exports.zig");
 pub const network_exports = @import("network/exports.zig");
 pub const spatial_phase1b_exports = @import("spatial/phase1b_exports.zig");
+pub const chunkrender_exports = @import("chunkrender/exports.zig");
+pub const culling_exports = @import("culling/exports.zig");
+pub const batch_exports = @import("batch/exports.zig");
+pub const shader_exports = @import("shader/exports.zig");
 
 test {
     _ = avx2_kernels;
@@ -15,4 +19,8 @@ test {
     _ = asset_exports;
     _ = network_exports;
     _ = spatial_phase1b_exports;
+    _ = chunkrender_exports;
+    _ = culling_exports;
+    _ = batch_exports;
+    _ = shader_exports;
 }
