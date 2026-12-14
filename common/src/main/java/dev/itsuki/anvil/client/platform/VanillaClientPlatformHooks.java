@@ -1,13 +1,28 @@
 package dev.itsuki.anvil.client.platform;
 
+import com.mojang.blaze3d.vertex.SectionBufferBuilder;
+import dev.itsuki.anvil.client.chunkrender.ChunkRenderLayouts;
+import java.util.List;
+import java.util.function.Function;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.renderer.block.BlockAndTintGetter;
+import net.minecraft.client.renderer.block.FluidRenderer;
+import net.minecraft.client.renderer.block.FluidStateModelSet;
+import net.minecraft.client.renderer.block.ModelBlockRenderer;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModel;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
 import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
+import net.minecraft.client.renderer.chunk.RenderSectionRegion;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BannerBlockEntity;
 import net.minecraft.world.level.block.entity.BeaconBlockEntity;
 import net.minecraft.world.level.block.entity.BellBlockEntity;
@@ -29,7 +44,11 @@ import net.minecraft.world.level.block.entity.SpawnerBlockEntity;
 import net.minecraft.world.level.block.entity.TheEndGatewayBlockEntity;
 import net.minecraft.world.level.block.entity.TrialSpawnerBlockEntity;
 import net.minecraft.world.level.block.piston.PistonMovingBlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.AABB;
+import org.joml.Vector3fc;
+import org.lwjgl.system.MemoryUtil;
 
 public class VanillaClientPlatformHooks implements ClientPlatformHooks {
     public static final VanillaClientPlatformHooks INSTANCE = new VanillaClientPlatformHooks();
@@ -104,4 +123,93 @@ public class VanillaClientPlatformHooks implements ClientPlatformHooks {
     public boolean supportsAsyncFastQuit() {
         return true;
     }
+
+    @Override
+    public int activeTerrainLighterMode() {
+        return ChunkRenderLayouts.ANVIL_MESH_LIGHTER_VANILLA;
+    }
+
+    @Override
+    public void collectBlockModelParts(
+        BlockStateModel model,
+        BlockAndTintGetter region,
+        BlockPos pos,
+        BlockState state,
+        RandomSource random,
+        List<BlockStateModelPart> outParts
+    ) {
+        model.collectParts(random, outParts);
+    }
+
+    @Override
+    public int getBlockLightEmission(BlockState state, BlockAndTintGetter region, BlockPos pos) {
+        return state.getLightEmission();
+    }
+
+    @Override
+    public boolean resolveBlockUseAo(boolean globalAo, BlockStateModelPart firstPart, int selfLightEmission) {
+        return globalAo && selfLightEmission == 0 && firstPart.useAmbientOcclusion();
+    }
+
+    @Override
+    public boolean resolvePartUseAo(boolean blockUseAo, BlockStateModelPart part, int selfLightEmission) {
+        return blockUseAo;
+    }
+
+    @Override
+    public boolean isQuadAmbientOcclusionAllowed(BakedQuad quad) {
+        return true;
+    }
+
+    @Override
+    public boolean shouldRenderBlockFace(
+        BlockAndTintGetter region,
+        BlockPos pos,
+        BlockState state,
+        BlockState neighborState,
+        Direction direction
+    ) {
+        return Block.shouldRenderFace(state, neighborState, direction);
+    }
+
+    @Override
+    public int resolveDynamicBlockTint(BlockState state, BlockAndTintGetter region, BlockPos pos, int tintIndex) {
+        return -1;
+    }
+
+    @Override
+    public void renderFluidBlock(
+        FluidStateModelSet fluidModelSet,
+        FluidRenderer fluidRenderer,
+        FluidState fluidState,
+        BlockAndTintGetter region,
+        BlockPos pos,
+        FluidRenderer.Output fluidOutput,
+        BlockState blockState
+    ) {
+        fluidRenderer.tesselate(region, pos, fluidOutput, blockState, fluidState);
+    }
+
+    @Override
+    public void writeStandardBakedQuadVertices(long pointer, BakedQuad bakedQuad, int cornerStride) {
+        long ptr = pointer;
+        for (int i = 0; i < 4; i++) {
+            Vector3fc pos = bakedQuad.position(i);
+            MemoryUtil.memPutFloat(ptr, pos.x());
+            MemoryUtil.memPutFloat(ptr + 4L, pos.y());
+            MemoryUtil.memPutFloat(ptr + 8L, pos.z());
+            MemoryUtil.memPutLong(ptr + 12L, bakedQuad.packedUV(i));
+            MemoryUtil.memPutInt(ptr + 20L, 0);
+            MemoryUtil.memPutLong(ptr + 24L, 0L);
+            ptr += cornerStride;
+        }
+    }
+
+    @Override
+    public void runAdditionalSectionRenderers(
+        List<?> additionalRenderers,
+        Function<ChunkSectionLayer, SectionBufferBuilder> layerGetter,
+        RenderSectionRegion region,
+        ModelBlockRenderer blockRenderer
+    ) {}
 }
