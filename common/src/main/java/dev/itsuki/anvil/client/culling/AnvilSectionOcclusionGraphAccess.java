@@ -12,4 +12,8 @@ public interface AnvilSectionOcclusionGraphAccess {
         List<SectionRenderDispatcher.RenderSection> visibleSections,
         List<SectionRenderDispatcher.RenderSection> nearbySections
     );
+
+    void anvil$onFrustumCaptureActivated();
+
+    void anvil$onFrustumCaptureCleared();
 }

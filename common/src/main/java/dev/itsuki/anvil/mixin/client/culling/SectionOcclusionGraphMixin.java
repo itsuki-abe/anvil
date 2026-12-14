@@ -164,6 +164,9 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
             || !chunkLoadingRenderState.removedEmptySections.isEmpty()
             || !chunkLoadingRenderState.loadedExpectedChunks.isEmpty();
         if (camera != null && camera.isFrustumCaptured) {
+            if (!this.anvil$graphBridge.isFrustumCaptured()) {
+                this.anvil$onFrustumCaptureActivated();
+            }
             if (this.anvil$graphBridge.beginCapturedUpdate(
                 this.viewArea,
                 camera,
@@ -181,6 +184,9 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
                 ci.cancel();
             }
             return;
+        }
+        if (this.anvil$graphBridge.isFrustumCaptured()) {
+            this.anvil$onFrustumCaptureCleared();
         }
         if (!this.anvil$graphBridge.beginUpdate(this.viewArea, camera, nativeActive)) {
             if (this.anvil$graphBridge.isVanillaGraphSyncNeeded()) {
@@ -211,8 +217,11 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
         CallbackInfo ci
     ) {
         if (this.anvil$graphBridge.isFrustumCaptured()) {
-            this.anvil$syncVanillaGraphForDebug();
-            return;
+            if (this.anvil$isLiveMainCameraCaptured()) {
+                this.anvil$syncVanillaGraphForDebug();
+                return;
+            }
+            this.anvil$onFrustumCaptureCleared();
         }
         if (!ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING)) {
             if (this.anvil$graphBridge.consumeVanillaGraphSync()) {
@@ -273,6 +282,45 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
     @Inject(method = "getOctree", at = @At("HEAD"))
     private void anvil$ensureDebugOctreeState(CallbackInfoReturnable<Octree> cir) {
         this.anvil$syncVanillaGraphForDebug();
+    }
+
+    @Unique
+    private boolean anvil$isLiveMainCameraCaptured() {
+        Minecraft mc = Minecraft.getInstance();
+        return mc != null
+            && mc.levelRenderer != null
+            && mc.levelRenderer.sectionOcclusionGraph() == (Object) this
+            && mc.gameRenderer != null
+            && mc.gameRenderer.mainCamera().getCapturedFrustum() != null;
+    }
+
+    @Override
+    public void anvil$onFrustumCaptureActivated() {
+        if (this.anvil$graphBridge.isFrustumCaptured()) {
+            return;
+        }
+        boolean nativeActive = ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING);
+        if (this.viewArea == null
+            || (!this.anvil$graphBridge.isManagingNativeGraph()
+                && !nativeActive
+                && !this.anvil$graphBridge.isVanillaGraphSyncNeeded())) {
+            return;
+        }
+        if (this.anvil$graphBridge.hasCaptureBaseline()) {
+            this.anvil$syncVanillaGraphForDebug();
+        }
+        this.anvil$graphBridge.enterFrustumCapture(this.needsFullUpdate);
+    }
+
+    @Override
+    public void anvil$onFrustumCaptureCleared() {
+        if (!this.anvil$graphBridge.isFrustumCaptured()) {
+            return;
+        }
+        if (this.anvil$graphBridge.exitFrustumCapture()) {
+            this.needsFullUpdate = true;
+        }
+        this.needsFrustumUpdate.set(true);
     }
 
     @Override

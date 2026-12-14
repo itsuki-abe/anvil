@@ -628,6 +628,33 @@ public final class CullingClientHarnessSuite implements ClientSliceSuite {
         if (liveGraph.consumeFrustumUpdate()) {
             throw new AssertionError("Expected debug getNode and getOctree reads not to dirty live needsFrustumUpdate");
         }
+        Camera liveMainCamera = mc.gameRenderer.mainCamera();
+        try {
+            liveMainCamera.captureFrustum();
+            liveMainCamera.update(mc.getDeltaTracker());
+            if (liveMainCamera.getCapturedFrustum() == null) {
+                throw new AssertionError("Expected live mainCamera.getCapturedFrustum() non-null after captureFrustum");
+            }
+            liveGraph.invalidate();
+            if (liveGraph.getOctree() != liveOctree) {
+                throw new AssertionError("Expected live captureFrustum boundary hook to freeze Octree across invalidate");
+            }
+        } finally {
+            liveMainCamera.killFrustum();
+            liveMainCamera.update(mc.getDeltaTracker());
+        }
+        if (liveMainCamera.getCapturedFrustum() != null) {
+            throw new AssertionError("Expected live mainCamera.getCapturedFrustum() null after killFrustum");
+        }
+        if (!liveGraph.consumeFrustumUpdate()) {
+            throw new AssertionError("Expected live killFrustum boundary hook to mark needsFrustumUpdate true");
+        }
+        if (liveGraph.getOctree() == liveOctree) {
+            throw new AssertionError("Expected live Octree to rebuild after killFrustum flushes deferred invalidate");
+        }
+        if (liveGraph.consumeFrustumUpdate()) {
+            throw new AssertionError("Expected post-killFrustum debug Octree sync not to re-dirty needsFrustumUpdate");
+        }
 
         SectionOcclusionGraph probe = new SectionOcclusionGraph();
         ViewArea probeArea = new ViewArea(

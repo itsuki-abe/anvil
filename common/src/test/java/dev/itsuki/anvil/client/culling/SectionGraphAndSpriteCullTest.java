@@ -23,6 +23,7 @@ import dev.itsuki.anvil.spatial.v2.SpatialV2Layouts;
 import dev.itsuki.anvil.spatial.v2.SpatialV2Native;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongCollection;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -1197,12 +1198,16 @@ class SectionGraphAndSpriteCullTest {
         private final Method vanillaFullUpdateLambda;
 
         private final Method onWaitAndReset;
+        private final Method onInvalidate;
+        private final Method onExpectedChunks;
         private final Method onConsumeFrustumUpdate;
         private final Method onSchedulePropagationFrom;
         private final Method onUpdate;
         private final Method onAddSections;
         private final Method onEnsureDebugNode;
         private final Method onEnsureDebugOctree;
+        private final Method onCaptureFrustum;
+        private final Method onKillFrustum;
 
         HarnessBinding(SectionOcclusionGraph vanillaGraph) throws Exception {
             this.vanillaGraph = vanillaGraph;
@@ -1237,7 +1242,11 @@ class SectionGraphAndSpriteCullTest {
             this.vanillaFullUpdateLambda.setAccessible(true);
 
             this.onWaitAndReset = method(mixinClass, "anvil$onWaitAndReset", ViewArea.class, this.ciClass);
+            this.onInvalidate = method(mixinClass, "anvil$onInvalidate", this.ciClass);
+            this.onExpectedChunks = method(mixinClass, "anvil$expectedChunks", this.cirClass);
             this.onConsumeFrustumUpdate = method(mixinClass, "anvil$consumeFrustumUpdate", this.cirClass);
+            this.onCaptureFrustum = optionalMethod(mixinClass, "anvil$onFrustumCaptureActivated");
+            this.onKillFrustum = optionalMethod(mixinClass, "anvil$onFrustumCaptureCleared");
             this.onSchedulePropagationFrom = method(
                 mixinClass,
                 "anvil$schedulePropagationFrom",
@@ -1287,6 +1296,16 @@ class SectionGraphAndSpriteCullTest {
             Method m = owner.getDeclaredMethod(name, params);
             m.setAccessible(true);
             return m;
+        }
+
+        private static Method optionalMethod(Class<?> owner, String name, Class<?>... params) {
+            try {
+                Method m = owner.getDeclaredMethod(name, params);
+                m.setAccessible(true);
+                return m;
+            } catch (NoSuchMethodException ignored) {
+                return null;
+            }
         }
 
         private static byte[] buildCallbackInfoBytes(ClassDesc selfDesc, ClassDesc superDesc, ClassDesc bridgeDesc, boolean withReturnVal) {
@@ -1488,6 +1507,30 @@ class SectionGraphAndSpriteCullTest {
         void invalidate() throws Exception {
             this.vanillaGraph.invalidate();
             this.mixinNeedsFullUpdate.setBoolean(this.mixinInstance, true);
+            Object ci = newCi();
+            this.onInvalidate.invoke(this.mixinInstance, ci);
+            MixinShadowBridge.consumeCancelled(ci);
+        }
+
+        LongCollection expectedChunks() throws Exception {
+            Object cir = newCir();
+            this.onExpectedChunks.invoke(this.mixinInstance, cir);
+            if (MixinShadowBridge.consumeCancelled(cir)) {
+                return (LongCollection) MixinShadowBridge.consumeReturnValue(cir);
+            }
+            return this.vanillaGraph.expectedChunks();
+        }
+
+        void captureFrustum() throws Exception {
+            if (this.onCaptureFrustum != null) {
+                this.onCaptureFrustum.invoke(this.mixinInstance);
+            }
+        }
+
+        void killFrustum() throws Exception {
+            if (this.onKillFrustum != null) {
+                this.onKillFrustum.invoke(this.mixinInstance);
+            }
         }
 
         void update(CameraRenderState cam, int fov, ChunkLoadingRenderState loading) throws Exception {
@@ -1979,5 +2022,245 @@ class SectionGraphAndSpriteCullTest {
         } finally {
             globalReg.activateRuntime(true, "loaded", prevClientActive);
         }
+    }
+
+    private static BlockPos readOctreeCenter(Octree octree) throws Exception {
+        Field centerField = Octree.class.getDeclaredField("cameraSectionCenter");
+        centerField.setAccessible(true);
+        return (BlockPos) centerField.get(octree);
+    }
+
+    private static ChunkLoadingRenderState buildLoadedChunkSquare(int radius) {
+        ChunkLoadingRenderState loading = new ChunkLoadingRenderState();
+        for (int cx = -radius; cx <= radius; cx++) {
+            for (int cz = -radius; cz <= radius; cz++) {
+                loading.addedLoadedChunks.add(ChunkPos.pack(cx, cz));
+            }
+        }
+        return loading;
+    }
+
+    @Test
+    void sectionOcclusionGraphIntraFrameFrustumCaptureAndUncaptureBoundariesMatchVanilla() throws Exception {
+        AnvilBootstrap.initializeRuntime();
+        ModuleRegistry globalReg = ModuleRegistry.global();
+        boolean prevClientActive = globalReg.isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING);
+        globalReg.activateRuntime(true, "loaded", true);
+        globalReg.setForceFallbackOverride(false);
+        globalReg.setModuleDispatchFallbackOverride(AnvilModuleId.CLIENT_CULLING, false);
+
+        SectionMesh sealedOpaqueMesh = (d1, d2) -> false;
+        Matrix4f proj = new Matrix4f().ortho(-512.0F, 512.0F, -512.0F, 512.0F, -512.0F, 512.0F);
+        TestAccessorFrustum capturedFrustum = new TestAccessorFrustum(new Matrix4f(), proj);
+        capturedFrustum.prepare(8.0D, 72.0D, 8.0D);
+
+        CameraRenderState originCam = new CameraRenderState();
+        originCam.pos = new Vec3(8.0D, 72.0D, 8.0D);
+        originCam.blockPos = new BlockPos(8, 72, 8);
+        originCam.smartCull = true;
+        originCam.isFrustumCaptured = false;
+        originCam.cullFrustum = capturedFrustum;
+
+        CameraRenderState capturedOriginCam = new CameraRenderState();
+        capturedOriginCam.pos = new Vec3(8.0D, 72.0D, 8.0D);
+        capturedOriginCam.blockPos = new BlockPos(8, 72, 8);
+        capturedOriginCam.smartCull = true;
+        capturedOriginCam.isFrustumCaptured = true;
+        capturedOriginCam.cullFrustum = capturedFrustum;
+
+        SectionOcclusionGraph.Node case1OriginNode;
+        SectionOcclusionGraph.Node case1OutsideNode;
+        BlockPos case2OctreeCenter;
+        Octree case3PreOctree;
+        Octree case3PostOctree;
+        SectionOcclusionGraph.Node case3OutsideNode;
+        int case3ExtraRebuilds;
+        Octree case4PreOctree;
+        Octree case4PostOctree;
+        BlockPos case4OctreeCenter;
+        int case4ExtraRebuilds;
+        boolean case5ConsumedFrustumUpdate;
+        boolean case5ExpectedChunk40BeforeUpdate;
+
+        try {
+            SectionOcclusionGraph g1 = new SectionOcclusionGraph();
+            ViewArea a1 = buildHeadlessViewArea(g1, 4, -4, 19);
+            try (HarnessBinding h1 = new HarnessBinding(g1)) {
+                h1.waitAndReset(a1);
+                a1.repositionCamera(SectionPos.of(0, 4, 0));
+                h1.invalidate();
+                for (SectionRenderDispatcher.RenderSection sec : a1.getSections()) {
+                    long node = sec.getSectionNode();
+                    int manhattan = Math.abs(SectionPos.x(node)) + Math.abs(SectionPos.y(node) - 4) + Math.abs(SectionPos.z(node));
+                    sec.sectionMesh.set(manhattan == 1 ? sealedOpaqueMesh : CompiledSectionMesh.EMPTY);
+                }
+                SectionRenderDispatcher.RenderSection origin1 = a1.getRenderSectionAt(new BlockPos(8, 72, 8));
+                SectionRenderDispatcher.RenderSection eastWall1 = a1.getRenderSectionAt(new BlockPos(24, 72, 8));
+                SectionRenderDispatcher.RenderSection outside1 = a1.getRenderSectionAt(new BlockPos(40, 72, 8));
+                assertNotNull(origin1);
+                assertNotNull(eastWall1);
+                assertNotNull(outside1);
+
+                h1.update(originCam, 90, buildLoadedChunkSquare(4));
+                assertTrue(h1.consumeFrustumUpdate());
+                h1.addSectionsInFrustum(capturedFrustum, new ArrayList<>(), new ArrayList<>());
+                assertEquals(0, h1.syncRebuilds());
+
+                h1.captureFrustum();
+                h1.update(capturedOriginCam, 90, new ChunkLoadingRenderState());
+
+                eastWall1.sectionMesh.set(CompiledSectionMesh.EMPTY);
+                h1.schedulePropagationFrom(eastWall1);
+                h1.update(capturedOriginCam, 90, new ChunkLoadingRenderState());
+
+                case1OriginNode = h1.getNode(origin1);
+                case1OutsideNode = h1.getNode(outside1);
+            }
+
+            SectionOcclusionGraph g2 = new SectionOcclusionGraph();
+            ViewArea a2 = buildHeadlessViewArea(g2, 4, -4, 19);
+            try (HarnessBinding h2 = new HarnessBinding(g2)) {
+                h2.waitAndReset(a2);
+                a2.repositionCamera(SectionPos.of(0, 4, 0));
+                h2.invalidate();
+                for (SectionRenderDispatcher.RenderSection sec : a2.getSections()) {
+                    sec.sectionMesh.set(CompiledSectionMesh.EMPTY);
+                }
+
+                h2.update(originCam, 90, buildLoadedChunkSquare(4));
+                assertTrue(h2.consumeFrustumUpdate());
+                h2.addSectionsInFrustum(capturedFrustum, new ArrayList<>(), new ArrayList<>());
+                assertEquals(0, h2.syncRebuilds());
+
+                h2.captureFrustum();
+                h2.update(capturedOriginCam, 90, new ChunkLoadingRenderState());
+
+                CameraRenderState farCapturedCam = new CameraRenderState();
+                farCapturedCam.pos = new Vec3(56.0D, 72.0D, 8.0D);
+                farCapturedCam.blockPos = new BlockPos(56, 72, 8);
+                farCapturedCam.smartCull = true;
+                farCapturedCam.isFrustumCaptured = true;
+                farCapturedCam.cullFrustum = capturedFrustum;
+
+                assertTrue(a2.repositionCamera(SectionPos.of(3, 4, 0)));
+                h2.invalidate();
+                h2.update(farCapturedCam, 90, new ChunkLoadingRenderState());
+
+                case2OctreeCenter = readOctreeCenter(h2.getOctree());
+            }
+
+            SectionOcclusionGraph g3 = new SectionOcclusionGraph();
+            ViewArea a3 = buildHeadlessViewArea(g3, 4, -4, 19);
+            try (HarnessBinding h3 = new HarnessBinding(g3)) {
+                h3.waitAndReset(a3);
+                a3.repositionCamera(SectionPos.of(0, 4, 0));
+                h3.invalidate();
+                for (SectionRenderDispatcher.RenderSection sec : a3.getSections()) {
+                    long node = sec.getSectionNode();
+                    int manhattan = Math.abs(SectionPos.x(node)) + Math.abs(SectionPos.y(node) - 4) + Math.abs(SectionPos.z(node));
+                    sec.sectionMesh.set(manhattan == 1 ? sealedOpaqueMesh : CompiledSectionMesh.EMPTY);
+                }
+                SectionRenderDispatcher.RenderSection eastWall3 = a3.getRenderSectionAt(new BlockPos(24, 72, 8));
+                SectionRenderDispatcher.RenderSection outside3 = a3.getRenderSectionAt(new BlockPos(40, 72, 8));
+                assertNotNull(eastWall3);
+                assertNotNull(outside3);
+
+                h3.update(originCam, 90, buildLoadedChunkSquare(4));
+                assertTrue(h3.consumeFrustumUpdate());
+                h3.addSectionsInFrustum(capturedFrustum, new ArrayList<>(), new ArrayList<>());
+                case3PreOctree = h3.getOctree();
+                assertNotNull(case3PreOctree);
+                assertNull(h3.getNode(outside3));
+                int beforeCaptureFrame3 = h3.syncRebuilds();
+
+                h3.captureFrustum();
+                eastWall3.sectionMesh.set(CompiledSectionMesh.EMPTY);
+                h3.schedulePropagationFrom(eastWall3);
+                h3.update(capturedOriginCam, 90, new ChunkLoadingRenderState());
+
+                case3PostOctree = h3.getOctree();
+                case3OutsideNode = h3.getNode(outside3);
+                case3ExtraRebuilds = h3.syncRebuilds() - beforeCaptureFrame3;
+            }
+
+            SectionOcclusionGraph g4 = new SectionOcclusionGraph();
+            ViewArea a4 = buildHeadlessViewArea(g4, 4, -4, 19);
+            try (HarnessBinding h4 = new HarnessBinding(g4)) {
+                h4.waitAndReset(a4);
+                a4.repositionCamera(SectionPos.of(0, 4, 0));
+                h4.invalidate();
+                for (SectionRenderDispatcher.RenderSection sec : a4.getSections()) {
+                    sec.sectionMesh.set(CompiledSectionMesh.EMPTY);
+                }
+
+                h4.update(originCam, 90, buildLoadedChunkSquare(4));
+                assertTrue(h4.consumeFrustumUpdate());
+                h4.addSectionsInFrustum(capturedFrustum, new ArrayList<>(), new ArrayList<>());
+                case4PreOctree = h4.getOctree();
+                assertEquals(new BlockPos(8, 72, 8), readOctreeCenter(case4PreOctree));
+                int beforeCaptureFrame4 = h4.syncRebuilds();
+
+                CameraRenderState movedSectionCapturedCam = new CameraRenderState();
+                movedSectionCapturedCam.pos = new Vec3(24.0D, 72.0D, 8.0D);
+                movedSectionCapturedCam.blockPos = new BlockPos(24, 72, 8);
+                movedSectionCapturedCam.smartCull = true;
+                movedSectionCapturedCam.isFrustumCaptured = true;
+                movedSectionCapturedCam.cullFrustum = capturedFrustum;
+
+                h4.captureFrustum();
+                assertTrue(a4.repositionCamera(SectionPos.of(1, 4, 0)));
+                h4.invalidate();
+                h4.update(movedSectionCapturedCam, 90, new ChunkLoadingRenderState());
+
+                case4PostOctree = h4.getOctree();
+                case4OctreeCenter = readOctreeCenter(case4PostOctree);
+                case4ExtraRebuilds = h4.syncRebuilds() - beforeCaptureFrame4;
+            }
+
+            SectionOcclusionGraph g5 = new SectionOcclusionGraph();
+            ViewArea a5 = buildHeadlessViewArea(g5, 4, -4, 19);
+            try (HarnessBinding h5 = new HarnessBinding(g5)) {
+                h5.waitAndReset(a5);
+                a5.repositionCamera(SectionPos.of(0, 4, 0));
+                h5.invalidate();
+                for (SectionRenderDispatcher.RenderSection sec : a5.getSections()) {
+                    sec.sectionMesh.set(CompiledSectionMesh.EMPTY);
+                }
+
+                h5.update(originCam, 90, buildLoadedChunkSquare(4));
+                assertTrue(h5.consumeFrustumUpdate());
+                h5.addSectionsInFrustum(capturedFrustum, new ArrayList<>(), new ArrayList<>());
+                assertFalse(h5.expectedChunks().contains(ChunkPos.pack(4, 0)));
+
+                h5.captureFrustum();
+                ChunkLoadingRenderState unloadChunk40 = new ChunkLoadingRenderState();
+                unloadChunk40.removedLoadedChunks.add(ChunkPos.pack(4, 0));
+                h5.update(capturedOriginCam, 90, unloadChunk40);
+                assertFalse(h5.expectedChunks().contains(ChunkPos.pack(4, 0)));
+
+                h5.killFrustum();
+                case5ConsumedFrustumUpdate = h5.consumeFrustumUpdate();
+                List<SectionRenderDispatcher.RenderSection> uncaptureVis = new ArrayList<>();
+                List<SectionRenderDispatcher.RenderSection> uncaptureNear = new ArrayList<>();
+                h5.addSectionsInFrustum(capturedFrustum, uncaptureVis, uncaptureNear);
+                case5ExpectedChunk40BeforeUpdate = h5.expectedChunks().contains(ChunkPos.pack(4, 0));
+            }
+        } finally {
+            globalReg.activateRuntime(true, "loaded", prevClientActive);
+        }
+
+        assertAll(
+            () -> assertNotNull(case1OriginNode, "CASE_1_originNodePresent"),
+            () -> assertNull(case1OutsideNode, "CASE_1_outsideNodeRemainsNullAfterPostCaptureMeshCompile"),
+            () -> assertEquals(new BlockPos(8, 72, 8), case2OctreeCenter, "CASE_2_octreeCenterFrozenAtPreCaptureSection"),
+            () -> assertSame(case3PreOctree, case3PostOctree, "CASE_3_octreeFrozenAcrossCaptureFramePropagation"),
+            () -> assertNull(case3OutsideNode, "CASE_3_outsideNodeNullAcrossCaptureFramePropagation"),
+            () -> assertEquals(0, case3ExtraRebuilds, "CASE_3_zeroExtraRebuildsOnCaptureFramePropagation"),
+            () -> assertSame(case4PreOctree, case4PostOctree, "CASE_4_octreeFrozenAcrossCaptureFrameInvalidate"),
+            () -> assertEquals(new BlockPos(8, 72, 8), case4OctreeCenter, "CASE_4_octreeCenterFrozenAcrossCaptureFrameInvalidate"),
+            () -> assertEquals(0, case4ExtraRebuilds, "CASE_4_zeroExtraRebuildsOnCaptureFrameInvalidate"),
+            () -> assertTrue(case5ConsumedFrustumUpdate, "CASE_5_stationaryUncaptureMarksFrustumUpdate"),
+            () -> assertTrue(case5ExpectedChunk40BeforeUpdate, "CASE_5_stationaryUncapturePopulatesExpectedChunksInLevelExtractor")
+        );
     }
 }
