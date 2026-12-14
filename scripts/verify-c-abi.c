@@ -13,6 +13,56 @@
 #include "abi_checks/verify_batch.h"
 #include "abi_checks/verify_shader.h"
 
+static void verify_all_42_exported_symbols_linked(void) {
+    const uintptr_t exported_symbols[42] = {
+        (uintptr_t)&anvil_abi_version,
+        (uintptr_t)&anvil_target_info,
+        (uintptr_t)&anvil_engine_create,
+        (uintptr_t)&anvil_engine_destroy,
+        (uintptr_t)&anvil_engine_allocated_bytes,
+        (uintptr_t)&anvil_world_create,
+        (uintptr_t)&anvil_world_destroy,
+        (uintptr_t)&anvil_world_bind_soa,
+        (uintptr_t)&anvil_world_section_add_entity,
+        (uintptr_t)&anvil_world_section_remove_entity,
+        (uintptr_t)&anvil_world_section_set_status,
+        (uintptr_t)&anvil_world_section_remove_key,
+        (uintptr_t)&anvil_world_clear,
+        (uintptr_t)&anvil_world_query_aabb,
+        (uintptr_t)&anvil_spatial_v2_simd_level,
+        (uintptr_t)&anvil_spatial_v2_hardware_simd_level,
+        (uintptr_t)&anvil_spatial_v2_set_simd_override,
+        (uintptr_t)&anvil_spatial_v2_collide_axis,
+        (uintptr_t)&anvil_spatial_v2_collide_movement,
+        (uintptr_t)&anvil_worldgen_perlin_add_to_volume,
+        (uintptr_t)&anvil_light_create_context,
+        (uintptr_t)&anvil_light_destroy_context,
+        (uintptr_t)&anvil_light_propagate_block_batch,
+        (uintptr_t)&anvil_asset_parse_json_utf8,
+        (uintptr_t)&anvil_net_deflater_create,
+        (uintptr_t)&anvil_net_deflater_destroy,
+        (uintptr_t)&anvil_net_deflater_set_fault_mode,
+        (uintptr_t)&anvil_net_zlib_compress,
+        (uintptr_t)&anvil_net_zlib_decompress,
+        (uintptr_t)&anvil_net_varint21_try_frame,
+        (uintptr_t)&anvil_net_varint21_write,
+        (uintptr_t)&anvil_visgraph_resolve,
+        (uintptr_t)&anvil_decode_pulled_quad_centroids,
+        (uintptr_t)&anvil_sort_translucent_quads,
+        (uintptr_t)&anvil_cull_aabbs_frustum_occlusion,
+        (uintptr_t)&anvil_batch_pack_baked_quads,
+        (uintptr_t)&anvil_image_compute_transparency_rgba,
+        (uintptr_t)&anvil_image_abgr_to_argb_copy,
+        (uintptr_t)&anvil_image_fill_rect_rgba,
+        (uintptr_t)&anvil_shader_parse_properties,
+        (uintptr_t)&anvil_shader_preprocess_glsl,
+        (uintptr_t)&anvil_cull_shadow_cascade
+    };
+    for (size_t i = 0; i < 42; ++i) {
+        assert(exported_symbols[i] != 0u);
+    }
+}
+
 int main(void) {
     assert(sizeof(AnvilEngineConfig) == 16);
     assert(offsetof(AnvilEngineConfig, abi_version) == 0);
@@ -59,6 +109,7 @@ int main(void) {
 
     assert(ANVIL_ABI_VERSION == 3u);
     assert(anvil_abi_version() == ANVIL_ABI_VERSION);
+    verify_all_42_exported_symbols_linked();
     verify_worldgen_abi();
     verify_lightredstone_abi();
     verify_asset_abi();

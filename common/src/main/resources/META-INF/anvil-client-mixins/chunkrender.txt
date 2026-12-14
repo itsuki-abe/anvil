@@ -1,0 +1,6 @@
+client.chunkrender.VisibilitySetAccessor
+client.chunkrender.VisGraphMixin
+client.chunkrender.CompactVectorArrayAccessor
+client.chunkrender.VertexSortingMixin
+client.chunkrender.MeshDataMixin
+client.chunkrender.MeshDataSortStateMixin

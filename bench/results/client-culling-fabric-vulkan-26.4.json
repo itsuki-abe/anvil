@@ -1,0 +1,51 @@
+{
+  "slice": "culling",
+  "module": "client_culling",
+  "loader": "fabric",
+  "backend": "vulkan",
+  "active_backend": "Vulkan",
+  "device_name": "Intel(R) UHD Graphics 730 (ADL-S GT1)",
+  "driver_info": "1.4.363 Intel open-source Mesa driver Mesa 26.3.2",
+  "error_count": 0,
+  "checksum_matched": true,
+  "screenshot_width": 854,
+  "screenshot_height": 480,
+  "screenshot_mse": 0.0000,
+  "negative_control_mse": 357.5435,
+  "fault_controls_passed": 2,
+  "measured_pairs": 7,
+  "passes_per_sample": 200,
+  "limiter": "single-core render-thread foreground model submission and state extraction for the 16 unoccluded objects plus 9-ray voxel DDA verification across 80 occluded behind-wall objects",
+  "fallback_java_ms": {
+    "median": 25.8385,
+    "min": 24.8209,
+    "max": 29.5894,
+    "samples": [26.2052, 29.5894, 25.8385, 24.8209, 25.0855, 24.9558, 25.8506]
+  },
+  "active_native_ms": {
+    "median": 8.1877,
+    "min": 7.8507,
+    "max": 8.7257,
+    "samples": [8.3068, 8.3700, 7.9848, 7.8507, 8.7257, 8.1877, 8.1347]
+  },
+  "speedup_ratio": 3.1558,
+  "extract_only_ms": {
+    "fallback_java_median": 17.8180,
+    "active_native_median": 5.9001,
+    "speedup_ratio": 3.0200
+  },
+  "work_counters": {
+    "pixels_verified": 409920,
+    "live_frame_occlusion_culled": 9120,
+    "batches_executed": 2800,
+    "candidates_tested": 134400,
+    "frustum_passed": 134400,
+    "occlusion_culled": 112000,
+    "dda_rays_cast": 1027600,
+    "simd_vectors_evaluated": 128800,
+    "fallback_objects_submitted": 134400,
+    "native_objects_submitted": 22400,
+    "foreground_entities_verified": 8,
+    "foreground_block_entities_verified": 8
+  }
+}
