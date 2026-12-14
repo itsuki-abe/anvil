@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 _Static_assert(sizeof(AnvilVisGraphConfig) == 8, "AnvilVisGraphConfig size");
 _Static_assert(offsetof(AnvilVisGraphConfig, fault_mode) == 0, "AnvilVisGraphConfig.fault_mode");
@@ -34,6 +35,44 @@ static inline void verify_chunkrender_abi(void) {
     assert(anvil_visgraph_resolve(NULL, NULL, NULL, NULL) == ANVIL_ERR_INVALID_ARG);
     assert(anvil_decode_pulled_quad_centroids(NULL, 0, 1, 16, 128, NULL) == ANVIL_ERR_INVALID_ARG);
     assert(anvil_sort_translucent_quads(NULL, NULL, NULL, 0, NULL, 0, NULL) == ANVIL_ERR_INVALID_ARG);
+
+    uint64_t words[64];
+    memset(words, 0, sizeof(words));
+    AnvilVisGraphConfig vcfg = { ANVIL_CHUNK_FAULT_NONE, 0 };
+    uint64_t vis_mask = 0;
+    AnvilChunkRenderStats stats;
+    memset(&stats, 0, sizeof(stats));
+    assert(anvil_visgraph_resolve(words, &vcfg, &vis_mask, &stats) == ANVIL_OK);
+    assert(vis_mask == ((1ULL << 36) - 1ULL));
+    assert(stats.visgraphs_resolved == 1ULL);
+
+    uint32_t centroids[6] = { 0u, 0u, 0u, 0x41200000u, 0u, 0u };
+    uint64_t scratch[4] = { 0u, 0u, 0u, 0u };
+    uint16_t indices[12];
+    memset(indices, 0, sizeof(indices));
+    AnvilQuadSortConfig scfg = {
+        2u,
+        ANVIL_SORT_DISTANCE_SQ,
+        0u,
+        0u,
+        0u,
+        2u,
+        ANVIL_CHUNK_FAULT_NONE,
+        0u
+    };
+    assert(anvil_sort_translucent_quads(
+        centroids,
+        &scfg,
+        scratch,
+        4u,
+        (uint8_t*) indices,
+        (uint32_t) sizeof(indices),
+        &stats
+    ) == ANVIL_OK);
+    assert(indices[0] == 4u);
+    assert(indices[6] == 0u);
+    assert(stats.sort_batches_executed == 1ULL);
+    assert(stats.quads_sorted == 2ULL);
 }
 
 #endif
