@@ -16,3 +16,4 @@ client.chunkrender.DynamicGpuDataStorageMappedMixin
 client.chunkrender.DynamicGpuDataMixin
 client.chunkrender.LevelRendererDrawMixin
 client.chunkrender.RenderSectionMixin
+client.chunkrender.GlHeuristicsMixin

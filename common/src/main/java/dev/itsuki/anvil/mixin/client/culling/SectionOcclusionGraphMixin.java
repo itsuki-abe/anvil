@@ -1,6 +1,7 @@
 package dev.itsuki.anvil.mixin.client.culling;
 
 import dev.itsuki.anvil.client.culling.AnvilSectionGraphBridge;
+import dev.itsuki.anvil.client.chunkrender.AnvilRenderSectionEpochs;
 import dev.itsuki.anvil.client.culling.AnvilSectionOcclusionGraphAccess;
 import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.module.ModuleRegistry;
@@ -212,6 +213,16 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
             this.needsFrustumUpdate.set(true);
         }
         ci.cancel();
+    }
+
+    @Inject(method = "addSectionsInFrustum", at = @At("RETURN"))
+    private void anvil$onAddSectionsInFrustumReturn(
+        Frustum frustum,
+        List<SectionRenderDispatcher.RenderSection> visibleSections,
+        List<SectionRenderDispatcher.RenderSection> nearbyVisibleSection,
+        CallbackInfo ci
+    ) {
+        AnvilRenderSectionEpochs.bumpVisibleGraphEpoch();
     }
 
     @Inject(method = "addSectionsInFrustum", at = @At("HEAD"), cancellable = true)

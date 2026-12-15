@@ -361,6 +361,7 @@ public final class AnvilTerrainMesher {
                     originZ,
                     builders,
                     vertexSorting,
+                    bucketFaces,
                     additionalRenderers,
                     results
                 );
@@ -1008,6 +1009,7 @@ public final class AnvilTerrainMesher {
         int originZ,
         SectionBufferBuilderPack builders,
         VertexSorting vertexSorting,
+        boolean bucketFaces,
         List<?> additionalRenderers,
         SectionCompiler.Results results
     ) {
@@ -1086,15 +1088,43 @@ public final class AnvilTerrainMesher {
             BlockModelLighter.clearCache();
         }
 
+        int[] solidBuckets = null;
+        int[] cutoutBuckets = null;
         for (Map.Entry<ChunkSectionLayer, SectionBufferBuilder> entry : startedLayers.entrySet()) {
             ChunkSectionLayer layer = entry.getKey();
             MeshData mesh = entry.getValue().build();
             if (mesh != null) {
                 if (layer == ChunkSectionLayer.TRANSLUCENT) {
                     results.transparencyState = mesh.sortQuads(builders.buffer(layer), vertexSorting, layer);
+                } else if (bucketFaces) {
+                    int layerOrd = layer == ChunkSectionLayer.SOLID ? 0 : 1;
+                    int emittedFaces = scratch.emittedFaces3Segment.getAtIndex(ValueLayout.JAVA_INT, layerOrd);
+                    int totalFaces = mesh.drawState().vertexCount() >>> 2;
+                    int extraFaces = totalFaces - emittedFaces;
+                    if (emittedFaces > 0 && extraFaces >= 0) {
+                        int[] buckets = new int[extraFaces > 0
+                            ? ChunkRenderLayouts.ANVIL_MESH_BUCKET_COUNT + 1
+                            : ChunkRenderLayouts.ANVIL_MESH_BUCKET_COUNT];
+                        int baseIdx = 3 + layerOrd * ChunkRenderLayouts.ANVIL_MESH_BUCKET_COUNT;
+                        for (int b = 0; b < ChunkRenderLayouts.ANVIL_MESH_BUCKET_COUNT; b++) {
+                            buckets[b] = scratch.emittedFaces3Segment.getAtIndex(ValueLayout.JAVA_INT, baseIdx + b);
+                        }
+                        if (extraFaces > 0) {
+                            buckets[ChunkRenderLayouts.ANVIL_MESH_BUCKET_COUNT] = extraFaces;
+                        }
+                        if (layerOrd == 0) {
+                            solidBuckets = buckets;
+                        } else {
+                            cutoutBuckets = buckets;
+                        }
+                    }
                 }
                 results.renderedLayers.put(layer, mesh);
             }
+        }
+        if (bucketFaces && (solidBuckets != null || cutoutBuckets != null)
+            && ((Object) results) instanceof AnvilSectionResultsBucketAccess bucketAcc) {
+            bucketAcc.anvil$setBucketCounts(solidBuckets, cutoutBuckets);
         }
     }
 

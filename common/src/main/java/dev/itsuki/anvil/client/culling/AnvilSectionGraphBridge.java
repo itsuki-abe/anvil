@@ -52,7 +52,7 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
     private int lastSnapLoadedSize = -1;
     private int lastSnapEmptySize = -1;
     private final AtomicBoolean propagationDirty = new AtomicBoolean(false);
-    private final LongOpenHashSet expectedChunks = new LongOpenHashSet();
+    private LongOpenHashSet expectedChunks = new LongOpenHashSet();
 
     private ViewArea boundViewArea;
     private SectionRenderDispatcher.RenderSection[] sectionsByIndex;
@@ -780,9 +780,9 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
                     || this.loadedChunksSnap == null
                     || loadedSize != this.lastSnapLoadedSize
                     || emptySize != this.lastSnapEmptySize) {
-                    this.loadedChunksSnap = loadedChunks != null ? new LongOpenHashSet(loadedChunks) : null;
+                    this.loadedChunksSnap = loadedChunks != null ? loadedChunks.clone() : null;
                     this.emptySectionsSnap = (emptySections != null && !emptySections.isEmpty())
-                        ? new LongOpenHashSet(emptySections)
+                        ? emptySections.clone()
                         : null;
                     this.lastClonedLoadingStamp = this.loadingStamp;
                     this.lastSnapLoadedSize = loadedSize;
@@ -1122,18 +1122,7 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
             }
         }
 
-        this.expectedChunks.clear();
-        int waitCount = snap.waitingChunkCount;
-        int[] waitArr = snap.waitingChunkIndices;
-        for (int i = 0; i < waitCount; i++) {
-            int idx = waitArr[i];
-            if (idx >= 0 && idx < sections.length) {
-                SectionRenderDispatcher.RenderSection s = sections[idx];
-                if (s != null) {
-                    this.expectedChunks.add(ChunkPos.fromSectionNode(s.getSectionNode()));
-                }
-            }
-        }
+        this.expectedChunks = snap.waitingChunks;
 
         this.reachableSections = snap.reachableSections;
         this.reachableMinX = snap.reachableMinX;
@@ -1328,6 +1317,17 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
             }
         }
 
+        LongOpenHashSet waitingChunks = new LongOpenHashSet(Math.max(16, waitCount));
+        for (int i = 0; i < waitCount; i++) {
+            int idx = waitIndices[i];
+            if (idx >= 0 && idx < sections.length) {
+                SectionRenderDispatcher.RenderSection s = sections[idx];
+                if (s != null) {
+                    waitingChunks.add(ChunkPos.fromSectionNode(s.getSectionNode()));
+                }
+            }
+        }
+
         return new CompletedGraphSnapshot(
             viewAreaGen,
             rSecs,
@@ -1338,8 +1338,7 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
             kept,
             empIndices,
             empCount,
-            waitIndices,
-            waitCount,
+            waitingChunks,
             camCellX,
             camCellY,
             camCellZ,
@@ -1365,8 +1364,7 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
         int reachableCount,
         int[] emptyUncompiledIndices,
         int emptyUncompiledCount,
-        int[] waitingChunkIndices,
-        int waitingChunkCount,
+        LongOpenHashSet waitingChunks,
         int camCellX,
         int camCellY,
         int camCellZ,

@@ -9,6 +9,7 @@ import com.mojang.renderpearl.api.textures.GpuTextureView;
 import dev.itsuki.anvil.client.chunkrender.AnvilCachedLayerSlice;
 import dev.itsuki.anvil.client.chunkrender.AnvilChunkRenderBridge;
 import dev.itsuki.anvil.client.chunkrender.AnvilDynamicGpuDataAccess;
+import dev.itsuki.anvil.client.chunkrender.AnvilRenderSectionEpochs;
 import dev.itsuki.anvil.client.chunkrender.AnvilRenderSectionFastAccess;
 import dev.itsuki.anvil.client.culling.AnvilCompiledSectionMeshAccess;
 import dev.itsuki.anvil.module.AnvilModuleId;
@@ -118,6 +119,55 @@ public abstract class LevelRendererDrawMixin {
 
     @Unique
     private boolean[] anvil$flatReverse = new boolean[16];
+
+    @Unique
+    private boolean anvil$indirectCacheValid;
+
+    @Unique
+    private SectionRenderDispatcher anvil$cachedDispatcher;
+
+    @Unique
+    private int anvil$cachedVisibleSize;
+
+    @Unique
+    private int anvil$cachedGraphEpoch;
+
+    @Unique
+    private int anvil$cachedMeshEpoch;
+
+    @Unique
+    private int anvil$cachedUberEpoch;
+
+    @Unique
+    private int anvil$cachedCamSecX;
+
+    @Unique
+    private int anvil$cachedCamSecY;
+
+    @Unique
+    private int anvil$cachedCamSecZ;
+
+    @Unique
+    private boolean anvil$cachedUseBucketCull;
+
+    @Unique
+    private boolean anvil$cachedSortTranslucent;
+
+    @Unique
+    private boolean anvil$cachedAnyFading;
+
+    @Unique
+    private int anvil$cachedSectionInfoCount;
+
+    @Unique
+    private int anvil$cachedMaxIndices;
+
+    @Unique
+    private int anvil$cachedFlatIdx;
+
+    @Unique
+    private int anvil$cachedTotalDraws;
+
 
     @Unique
     private static final class AnvilDirectDrawGroup {
@@ -281,7 +331,7 @@ public abstract class LevelRendererDrawMixin {
         int runStart = -1;
         int runFaces = 0;
         int gapFaces = 0;
-        for (int b = 0; b < 7; b++) {
+        for (int b = 0, bucketLen = bucketCounts.length; b < bucketLen; b++) {
             int cnt = bucketCounts[b];
             if (cnt == 0) {
                 continue;
@@ -338,238 +388,291 @@ public abstract class LevelRendererDrawMixin {
         int atlasHeight = blocksView.getHeight(0);
 
         ArrayList<AnvilDirectDrawGroup>[] layerGroups = this.anvil$directLayerGroups;
-        layerGroups[0].clear();
-        layerGroups[1].clear();
-        layerGroups[2].clear();
-
-        int maxIndices = 0;
-        int sectionInfoCount = 0;
-
         SectionRenderDispatcher dispatcher = this.sectionRenderDispatcher;
-        if (dispatcher != null) {
-            boolean useBucketCull = !AnvilChunkRenderBridge.isStrictParity();
-            double camX = 0.0;
-            double camY = 0.0;
-            double camZ = 0.0;
-            if (useBucketCull) {
-                CameraRenderState cam = this.levelRenderState != null ? this.levelRenderState.cameraRenderState : null;
-                Vec3 camPos = cam != null ? cam.pos : null;
-                if (camPos != null) {
-                    camX = camPos.x;
-                    camY = camPos.y;
-                    camZ = camPos.z;
-                } else {
-                    useBucketCull = false;
-                }
-            }
+        ObjectArrayList<SectionRenderDispatcher.RenderSection> sections = this.visibleSections;
+        int sectionCount = sections.size();
 
-            ByteBuffer infoBuf = this.anvil$sectionInfoBuf;
-            long infoAddr = MemoryUtil.memAddress(infoBuf);
-            int infoCap = infoBuf.capacity() / 24;
-
-            int poolCursor = 0;
-            int lastKey0 = 0;
-            AnvilDirectDrawGroup lastGroup0 = null;
-            int lastKey1 = 0;
-            AnvilDirectDrawGroup lastGroup1 = null;
-
-            dispatcher.lock();
-            try {
-                long fadeInMs = Util.toMillis(this.optionsRenderState.chunkSectionFadeInTime);
-                long nowMs = fadeInMs != 0L ? Util.getMillis() : 0L;
-                int texelBlockSize = BindGroupLayouts.TERRAIN_VERTEX_TEXEL_FORMAT.blockSize();
-                int uberEpoch = AnvilCachedLayerSlice.currentUberCloseEpoch();
-
-                ObjectArrayList<SectionRenderDispatcher.RenderSection> sections = this.visibleSections;
-                Object[] sectionArr = sections.elements();
-                int sectionCount = sections.size();
-                ChunkSectionLayer[] layers = ANVIL_CHUNK_LAYERS;
-                int gapThreshold = ANVIL_GAP_MERGE_THRESHOLD;
-
-                for (int si = 0; si < sectionCount; si++) {
-                    Object rawSec = sectionArr[si];
-                    AnvilRenderSectionFastAccess fastSec = (AnvilRenderSectionFastAccess) rawSec;
-                    int layerMask = fastSec.anvil$renderableLayerMask();
-                    if (layerMask == 0) {
-                        continue;
-                    }
-                    AnvilCachedLayerSlice[] slices = fastSec.anvil$layerSlices();
-                    if (slices == null) {
-                        continue;
-                    }
-                    CompiledSectionMesh compiledMesh = fastSec.anvil$compiledMesh();
-                    if (compiledMesh == null) {
-                        continue;
-                    }
-                    int ox = fastSec.anvil$originX();
-                    int oy = fastSec.anvil$originY();
-                    int oz = fastSec.anvil$originZ();
-
-                    int visMask = 0x7F;
-                    if (useBucketCull) {
-                        visMask = 1;
-                        if (camY < (double) (oy + 16)) {
-                            visMask |= 2;
-                        }
-                        if (camY > (double) oy) {
-                            visMask |= 4;
-                        }
-                        if (camZ < (double) (oz + 16)) {
-                            visMask |= 8;
-                        }
-                        if (camZ > (double) oz) {
-                            visMask |= 16;
-                        }
-                        if (camX < (double) (ox + 16)) {
-                            visMask |= 32;
-                        }
-                        if (camX > (double) ox) {
-                            visMask |= 64;
-                        }
-                    }
-
-                    float visibility = fadeInMs == 0L ? 1.0F : -1.0F;
-
-                    for (int li = 0; li < 3; li++) {
-                        if ((layerMask & (1 << li)) == 0) {
-                            continue;
-                        }
-                        AnvilCachedLayerSlice cached = slices[li];
-                        if (cached == null || cached.ownerDispatcher != dispatcher || cached.closeEpoch != uberEpoch) {
-                            cached = AnvilCachedLayerSlice.populate(
-                                dispatcher,
-                                compiledMesh,
-                                (AnvilCompiledSectionMeshAccess) (Object) compiledMesh,
-                                slices,
-                                layers[li],
-                                li,
-                                texelBlockSize,
-                                uberEpoch
-                            );
-                            if (cached == null) {
-                                continue;
-                            }
-                        }
-
-                        int[] bucketCounts = (useBucketCull && visMask != 0x7F) ? cached.bucketCounts : null;
-                        if (bucketCounts != null) {
-                            int visibleFaceTotal = 0;
-                            if ((visMask & 1) != 0) visibleFaceTotal += bucketCounts[0];
-                            if ((visMask & 2) != 0) visibleFaceTotal += bucketCounts[1];
-                            if ((visMask & 4) != 0) visibleFaceTotal += bucketCounts[2];
-                            if ((visMask & 8) != 0) visibleFaceTotal += bucketCounts[3];
-                            if ((visMask & 16) != 0) visibleFaceTotal += bucketCounts[4];
-                            if ((visMask & 32) != 0) visibleFaceTotal += bucketCounts[5];
-                            if ((visMask & 64) != 0) visibleFaceTotal += bucketCounts[6];
-                            if (visibleFaceTotal == 0) {
-                                continue;
-                            }
-                        }
-
-                        if (sectionInfoCount >= infoCap) {
-                            infoBuf = this.anvil$ensureSectionInfoCapacity(sectionInfoCount + 1);
-                            infoAddr = MemoryUtil.memAddress(infoBuf);
-                            infoCap = infoBuf.capacity() / 24;
-                        }
-                        if (visibility < 0.0F) {
-                            visibility = ((SectionRenderDispatcher.RenderSection) rawSec).getVisibility(nowMs, fadeInMs);
-                        }
-                        long infoOff = (long) sectionInfoCount * 24L;
-                        MemoryUtil.memPutInt(infoAddr + infoOff, ox);
-                        MemoryUtil.memPutInt(infoAddr + infoOff + 4L, oy);
-                        MemoryUtil.memPutInt(infoAddr + infoOff + 8L, oz);
-                        MemoryUtil.memPutFloat(infoAddr + infoOff + 12L, visibility);
-                        MemoryUtil.memPutInt(infoAddr + infoOff + 16L, cached.bufferStartOffset);
-                        MemoryUtil.memPutInt(infoAddr + infoOff + 20L, cached.bakedBufferOffset);
-                        int sectionInfoIdx = sectionInfoCount++;
-
-                        int drawKey = cached.drawKey;
-                        AnvilDirectDrawGroup drawGroup;
-                        if (li == 0 && lastGroup0 != null && drawKey == lastKey0) {
-                            drawGroup = lastGroup0;
-                        } else if (li == 1 && lastGroup1 != null && drawKey == lastKey1) {
-                            drawGroup = lastGroup1;
-                        } else {
-                            int prevSize = layerGroups[li].size();
-                            drawGroup = this.anvil$findOrCreateLayerGroup(
-                                li,
-                                drawKey,
-                                sortTranslucent,
-                                cached,
-                                poolCursor
-                            );
-                            if (layerGroups[li].size() > prevSize) {
-                                poolCursor++;
-                            }
-                            if (li == 0) {
-                                lastKey0 = drawKey;
-                                lastGroup0 = drawGroup;
-                            } else if (li == 1) {
-                                lastKey1 = drawKey;
-                                lastGroup1 = drawGroup;
-                            }
-                        }
-
-                        if (bucketCounts != null) {
-                            maxIndices = anvil$emitBucketDraws(
-                                drawGroup,
-                                bucketCounts,
-                                visMask,
-                                gapThreshold,
-                                sectionInfoIdx,
-                                maxIndices
-                            );
-                        } else {
-                            int totalIndexCount = cached.totalIndexCount;
-                            if (!cached.hasCustomIndex && totalIndexCount > maxIndices) {
-                                maxIndices = totalIndexCount;
-                            }
-                            drawGroup.addDraw(totalIndexCount, 1, cached.firstIndex, 0, sectionInfoIdx);
-                        }
-                    }
-                }
-            } finally {
-                dispatcher.unlock();
+        boolean useBucketCull = !AnvilChunkRenderBridge.isStrictParity();
+        int camSecX = 0;
+        int camSecY = 0;
+        int camSecZ = 0;
+        if (useBucketCull) {
+            CameraRenderState cam = this.levelRenderState != null ? this.levelRenderState.cameraRenderState : null;
+            Vec3 camPos = cam != null ? cam.pos : null;
+            if (camPos != null) {
+                camSecX = Math.floorDiv((int) Math.floor(camPos.x), 16);
+                camSecY = Math.floorDiv((int) Math.floor(camPos.y), 16);
+                camSecZ = Math.floorDiv((int) Math.floor(camPos.z), 16);
+            } else {
+                useBucketCull = false;
             }
         }
 
-        int totalGroups = layerGroups[0].size() + layerGroups[1].size() + layerGroups[2].size();
-        this.anvil$ensureFlatGroupCapacity(totalGroups);
-        int[][] flatData = this.anvil$flatDrawData;
-        int[] flatCounts = this.anvil$flatDrawCounts;
-        boolean[] flatRev = this.anvil$flatReverse;
+        int graphEpoch = AnvilRenderSectionEpochs.visibleGraphEpoch();
+        int meshEpoch = AnvilRenderSectionEpochs.meshEpoch();
+        int uberEpoch = AnvilCachedLayerSlice.currentUberCloseEpoch();
+        long fadeInMs = Util.toMillis(this.optionsRenderState.chunkSectionFadeInTime);
 
-        int flatIdx = 0;
-        int totalDraws = 0;
-        for (int li = 0; li < 3; li++) {
-            ArrayList<AnvilDirectDrawGroup> groups = layerGroups[li];
-            int gSize = groups.size();
-            boolean reverse = (li == 2 && sortTranslucent);
-            if (!reverse) {
-                for (int gi = 0; gi < gSize; gi++) {
-                    AnvilDirectDrawGroup g = groups.get(gi);
-                    flatData[flatIdx] = g.drawData;
-                    flatCounts[flatIdx] = g.drawCount;
-                    flatRev[flatIdx] = false;
-                    totalDraws += g.drawCount;
-                    flatIdx++;
-                }
-            } else {
-                for (int gi = gSize - 1; gi >= 0; gi--) {
-                    AnvilDirectDrawGroup g = groups.get(gi);
-                    flatData[flatIdx] = g.drawData;
-                    flatCounts[flatIdx] = g.drawCount;
-                    flatRev[flatIdx] = true;
-                    totalDraws += g.drawCount;
-                    flatIdx++;
+        int maxIndices;
+        int sectionInfoCount;
+        int flatIdx;
+        int totalDraws;
+
+        if (this.anvil$indirectCacheValid
+            && dispatcher != null
+            && dispatcher == this.anvil$cachedDispatcher
+            && sectionCount == this.anvil$cachedVisibleSize
+            && graphEpoch == this.anvil$cachedGraphEpoch
+            && meshEpoch == this.anvil$cachedMeshEpoch
+            && uberEpoch == this.anvil$cachedUberEpoch
+            && useBucketCull == this.anvil$cachedUseBucketCull
+            && sortTranslucent == this.anvil$cachedSortTranslucent
+            && (!useBucketCull
+                || (camSecX == this.anvil$cachedCamSecX
+                    && camSecY == this.anvil$cachedCamSecY
+                    && camSecZ == this.anvil$cachedCamSecZ))
+            && (fadeInMs == 0L || !this.anvil$cachedAnyFading)) {
+            maxIndices = this.anvil$cachedMaxIndices;
+            sectionInfoCount = this.anvil$cachedSectionInfoCount;
+            flatIdx = this.anvil$cachedFlatIdx;
+            totalDraws = this.anvil$cachedTotalDraws;
+        } else {
+            layerGroups[0].clear();
+            layerGroups[1].clear();
+            layerGroups[2].clear();
+
+            maxIndices = 0;
+            sectionInfoCount = 0;
+            boolean anyFading = false;
+
+            if (dispatcher != null) {
+                ByteBuffer infoBuf = this.anvil$sectionInfoBuf;
+                long infoAddr = MemoryUtil.memAddress(infoBuf);
+                int infoCap = infoBuf.capacity() / 24;
+
+                int poolCursor = 0;
+                int lastKey0 = 0;
+                AnvilDirectDrawGroup lastGroup0 = null;
+                int lastKey1 = 0;
+                AnvilDirectDrawGroup lastGroup1 = null;
+
+                dispatcher.lock();
+                try {
+                    long nowMs = fadeInMs != 0L ? Util.getMillis() : 0L;
+                    int texelBlockSize = BindGroupLayouts.TERRAIN_VERTEX_TEXEL_FORMAT.blockSize();
+                    Object[] sectionArr = sections.elements();
+                    ChunkSectionLayer[] layers = ANVIL_CHUNK_LAYERS;
+                    int gapThreshold = ANVIL_GAP_MERGE_THRESHOLD;
+
+                    for (int si = 0; si < sectionCount; si++) {
+                        Object rawSec = sectionArr[si];
+                        AnvilRenderSectionFastAccess fastSec = (AnvilRenderSectionFastAccess) rawSec;
+                        int layerMask = fastSec.anvil$renderableLayerMask();
+                        if (layerMask == 0) {
+                            continue;
+                        }
+                        AnvilCachedLayerSlice[] slices = fastSec.anvil$layerSlices();
+                        if (slices == null) {
+                            continue;
+                        }
+                        CompiledSectionMesh compiledMesh = fastSec.anvil$compiledMesh();
+                        if (compiledMesh == null) {
+                            continue;
+                        }
+                        int ox = fastSec.anvil$originX();
+                        int oy = fastSec.anvil$originY();
+                        int oz = fastSec.anvil$originZ();
+
+                        int visMask = 0xFF;
+                        if (useBucketCull) {
+                            int sx = ox >> 4;
+                            int sy = oy >> 4;
+                            int sz = oz >> 4;
+                            visMask = 129;
+                            if (camSecY <= sy) {
+                                visMask |= 2;
+                            }
+                            if (camSecY >= sy) {
+                                visMask |= 4;
+                            }
+                            if (camSecZ <= sz) {
+                                visMask |= 8;
+                            }
+                            if (camSecZ >= sz) {
+                                visMask |= 16;
+                            }
+                            if (camSecX <= sx) {
+                                visMask |= 32;
+                            }
+                            if (camSecX >= sx) {
+                                visMask |= 64;
+                            }
+                        }
+
+                        float visibility = fadeInMs == 0L ? 1.0F : -1.0F;
+
+                        for (int li = 0; li < 3; li++) {
+                            if ((layerMask & (1 << li)) == 0) {
+                                continue;
+                            }
+                            AnvilCachedLayerSlice cached = slices[li];
+                            if (cached == null || cached.ownerDispatcher != dispatcher || cached.closeEpoch != uberEpoch) {
+                                cached = AnvilCachedLayerSlice.populate(
+                                    dispatcher,
+                                    compiledMesh,
+                                    (AnvilCompiledSectionMeshAccess) (Object) compiledMesh,
+                                    slices,
+                                    layers[li],
+                                    li,
+                                    texelBlockSize,
+                                    uberEpoch
+                                );
+                                if (cached == null) {
+                                    continue;
+                                }
+                            }
+
+                            int[] bucketCounts = (useBucketCull && (visMask & 0x7F) != 0x7F) ? cached.bucketCounts : null;
+                            if (bucketCounts != null) {
+                                int visibleFaceTotal = 0;
+                                if ((visMask & 1) != 0) visibleFaceTotal += bucketCounts[0];
+                                if ((visMask & 2) != 0) visibleFaceTotal += bucketCounts[1];
+                                if ((visMask & 4) != 0) visibleFaceTotal += bucketCounts[2];
+                                if ((visMask & 8) != 0) visibleFaceTotal += bucketCounts[3];
+                                if ((visMask & 16) != 0) visibleFaceTotal += bucketCounts[4];
+                                if ((visMask & 32) != 0) visibleFaceTotal += bucketCounts[5];
+                                if ((visMask & 64) != 0) visibleFaceTotal += bucketCounts[6];
+                                if (bucketCounts.length > 7) visibleFaceTotal += bucketCounts[7];
+                                if (visibleFaceTotal == 0) {
+                                    continue;
+                                }
+                            }
+
+                            if (sectionInfoCount >= infoCap) {
+                                infoBuf = this.anvil$ensureSectionInfoCapacity(sectionInfoCount + 1);
+                                infoAddr = MemoryUtil.memAddress(infoBuf);
+                                infoCap = infoBuf.capacity() / 24;
+                            }
+                            if (visibility < 0.0F) {
+                                visibility = ((SectionRenderDispatcher.RenderSection) rawSec).getVisibility(nowMs, fadeInMs);
+                                if (visibility < 1.0F) {
+                                    anyFading = true;
+                                }
+                            }
+                            long infoOff = (long) sectionInfoCount * 24L;
+                            MemoryUtil.memPutInt(infoAddr + infoOff, ox);
+                            MemoryUtil.memPutInt(infoAddr + infoOff + 4L, oy);
+                            MemoryUtil.memPutInt(infoAddr + infoOff + 8L, oz);
+                            MemoryUtil.memPutFloat(infoAddr + infoOff + 12L, visibility);
+                            MemoryUtil.memPutInt(infoAddr + infoOff + 16L, cached.bufferStartOffset);
+                            MemoryUtil.memPutInt(infoAddr + infoOff + 20L, cached.bakedBufferOffset);
+                            int sectionInfoIdx = sectionInfoCount++;
+
+                            int drawKey = cached.drawKey;
+                            AnvilDirectDrawGroup drawGroup;
+                            if (li == 0 && lastGroup0 != null && drawKey == lastKey0) {
+                                drawGroup = lastGroup0;
+                            } else if (li == 1 && lastGroup1 != null && drawKey == lastKey1) {
+                                drawGroup = lastGroup1;
+                            } else {
+                                int prevSize = layerGroups[li].size();
+                                drawGroup = this.anvil$findOrCreateLayerGroup(
+                                    li,
+                                    drawKey,
+                                    sortTranslucent,
+                                    cached,
+                                    poolCursor
+                                );
+                                if (layerGroups[li].size() > prevSize) {
+                                    poolCursor++;
+                                }
+                                if (li == 0) {
+                                    lastKey0 = drawKey;
+                                    lastGroup0 = drawGroup;
+                                } else if (li == 1) {
+                                    lastKey1 = drawKey;
+                                    lastGroup1 = drawGroup;
+                                }
+                            }
+
+                            if (bucketCounts != null) {
+                                maxIndices = anvil$emitBucketDraws(
+                                    drawGroup,
+                                    bucketCounts,
+                                    visMask,
+                                    gapThreshold,
+                                    sectionInfoIdx,
+                                    maxIndices
+                                );
+                            } else {
+                                int totalIndexCount = cached.totalIndexCount;
+                                if (!cached.hasCustomIndex && totalIndexCount > maxIndices) {
+                                    maxIndices = totalIndexCount;
+                                }
+                                drawGroup.addDraw(totalIndexCount, 1, cached.firstIndex, 0, sectionInfoIdx);
+                            }
+                        }
+                    }
+                } finally {
+                    dispatcher.unlock();
                 }
             }
+
+            int totalGroups = layerGroups[0].size() + layerGroups[1].size() + layerGroups[2].size();
+            this.anvil$ensureFlatGroupCapacity(totalGroups);
+            int[][] flatData = this.anvil$flatDrawData;
+            int[] flatCounts = this.anvil$flatDrawCounts;
+            boolean[] flatRev = this.anvil$flatReverse;
+
+            flatIdx = 0;
+            totalDraws = 0;
+            for (int li = 0; li < 3; li++) {
+                ArrayList<AnvilDirectDrawGroup> groups = layerGroups[li];
+                int gSize = groups.size();
+                boolean reverse = (li == 2 && sortTranslucent);
+                if (!reverse) {
+                    for (int gi = 0; gi < gSize; gi++) {
+                        AnvilDirectDrawGroup g = groups.get(gi);
+                        flatData[flatIdx] = g.drawData;
+                        flatCounts[flatIdx] = g.drawCount;
+                        flatRev[flatIdx] = false;
+                        totalDraws += g.drawCount;
+                        flatIdx++;
+                    }
+                } else {
+                    for (int gi = gSize - 1; gi >= 0; gi--) {
+                        AnvilDirectDrawGroup g = groups.get(gi);
+                        flatData[flatIdx] = g.drawData;
+                        flatCounts[flatIdx] = g.drawCount;
+                        flatRev[flatIdx] = true;
+                        totalDraws += g.drawCount;
+                        flatIdx++;
+                    }
+                }
+            }
+
+            this.anvil$cachedDispatcher = dispatcher;
+            this.anvil$cachedVisibleSize = sectionCount;
+            this.anvil$cachedGraphEpoch = graphEpoch;
+            this.anvil$cachedMeshEpoch = meshEpoch;
+            this.anvil$cachedUberEpoch = uberEpoch;
+            this.anvil$cachedCamSecX = camSecX;
+            this.anvil$cachedCamSecY = camSecY;
+            this.anvil$cachedCamSecZ = camSecZ;
+            this.anvil$cachedUseBucketCull = useBucketCull;
+            this.anvil$cachedSortTranslucent = sortTranslucent;
+            this.anvil$cachedAnyFading = anyFading;
+            this.anvil$cachedSectionInfoCount = sectionInfoCount;
+            this.anvil$cachedMaxIndices = maxIndices;
+            this.anvil$cachedFlatIdx = flatIdx;
+            this.anvil$cachedTotalDraws = totalDraws;
+            this.anvil$indirectCacheValid = dispatcher != null;
         }
 
         GpuBufferSlice[] cmdSlices = directGpuData.anvil$writeChunkSectionCommandsDirect(
-            flatData,
-            flatCounts,
-            flatRev,
+            this.anvil$flatDrawData,
+            this.anvil$flatDrawCounts,
+            this.anvil$flatReverse,
             flatIdx,
             totalDraws
         );
@@ -699,9 +802,9 @@ public abstract class LevelRendererDrawMixin {
                 int oy = origin.getY();
                 int oz = origin.getZ();
 
-                int visMask = 0x7F;
+                int visMask = 0xFF;
                 if (useBucketCull) {
-                    visMask = 1;
+                    visMask = 129;
                     if (camY < (double) (oy + 16)) {
                         visMask |= 2;
                     }
@@ -744,7 +847,7 @@ public abstract class LevelRendererDrawMixin {
                         }
                     }
 
-                    int[] bucketCounts = (useBucketCull && visMask != 0x7F) ? cached.bucketCounts : null;
+                    int[] bucketCounts = (useBucketCull && (visMask & 0x7F) != 0x7F) ? cached.bucketCounts : null;
                     if (bucketCounts != null) {
                         int visibleFaceTotal = 0;
                         if ((visMask & 1) != 0) visibleFaceTotal += bucketCounts[0];
@@ -754,6 +857,7 @@ public abstract class LevelRendererDrawMixin {
                         if ((visMask & 16) != 0) visibleFaceTotal += bucketCounts[4];
                         if ((visMask & 32) != 0) visibleFaceTotal += bucketCounts[5];
                         if ((visMask & 64) != 0) visibleFaceTotal += bucketCounts[6];
+                        if (bucketCounts.length > 7) visibleFaceTotal += bucketCounts[7];
                         if (visibleFaceTotal == 0) {
                             continue;
                         }
@@ -813,7 +917,7 @@ public abstract class LevelRendererDrawMixin {
                         int runStart = -1;
                         int runFaces = 0;
                         int gapFaces = 0;
-                        for (int b = 0; b < 7; b++) {
+                        for (int b = 0, bucketLen = bucketCounts.length; b < bucketLen; b++) {
                             int cnt = bucketCounts[b];
                             if (cnt == 0) {
                                 continue;
