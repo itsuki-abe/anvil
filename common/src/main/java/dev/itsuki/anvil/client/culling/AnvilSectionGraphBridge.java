@@ -1,5 +1,7 @@
 package dev.itsuki.anvil.client.culling;
 
+import dev.itsuki.anvil.AnvilStrictParity;
+
 import dev.itsuki.anvil.nativebridge.AnvilLayouts;
 import it.unimi.dsi.fastutil.longs.LongCollection;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
@@ -722,6 +724,7 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
         if (needGraphRebuild) {
             boolean runSync = !this.graphCacheValid
                 || this.forceSyncNextRebuild
+                || AnvilStrictParity.isEnabled()
                 || faultMode != this.cachedFaultMode
                 || smartCull != this.cachedSmartCull
                 || viewDistance != this.cachedViewDistance
@@ -864,6 +867,41 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
 
         if (rCount > 0) {
             float[] pl = this.scratchFrustumPlanes;
+            double offCamX = fCamX;
+            double offCamY = fCamY;
+            double offCamZ = fCamZ;
+            if (AnvilStrictParity.isEnabled()) {
+                double cubeX1 = Math.floor(offCamX / 8.0D) * 8.0D;
+                double cubeY1 = Math.floor(offCamY / 8.0D) * 8.0D;
+                double cubeZ1 = Math.floor(offCamZ / 8.0D) * 8.0D;
+                double cubeX2 = Math.ceil(offCamX / 8.0D) * 8.0D;
+                double cubeY2 = Math.ceil(offCamY / 8.0D) * 8.0D;
+                double cubeZ2 = Math.ceil(offCamZ / 8.0D) * 8.0D;
+                float vx = viewVector.x();
+                float vy = viewVector.y();
+                float vz = viewVector.z();
+                int offSteps = 0;
+                while (!isBoxFullyInsideFrustum(
+                    pl,
+                    (float) (cubeX1 - offCamX),
+                    (float) (cubeY1 - offCamY),
+                    (float) (cubeZ1 - offCamZ),
+                    (float) (cubeX2 - offCamX),
+                    (float) (cubeY2 - offCamY),
+                    (float) (cubeZ2 - offCamZ)
+                )) {
+                    if (offSteps >= 4096) {
+                        return false;
+                    }
+                    offSteps++;
+                    offCamX -= (double) (vx * 4.0F);
+                    offCamY -= (double) (vy * 4.0F);
+                    offCamZ -= (double) (vz * 4.0F);
+                    if (!Double.isFinite(offCamX) || !Double.isFinite(offCamY) || !Double.isFinite(offCamZ)) {
+                        return false;
+                    }
+                }
+            }
             float p0x = pl[0], p0y = pl[1], p0z = pl[2];
             float p0b = pl[3] + p0x * (p0x < 0.0F ? -FRUSTUM_AABB_MARGIN : 16.0F + FRUSTUM_AABB_MARGIN)
                 + p0y * (p0y < 0.0F ? -FRUSTUM_AABB_MARGIN : 16.0F + FRUSTUM_AABB_MARGIN)
@@ -904,9 +942,9 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
                 int minY = rMinY[i];
                 int minZ = rMinZ[i];
                 if (minX != camSecMinX || minY != camSecMinY || minZ != camSecMinZ) {
-                    float rx = (float) ((double) minX - fCamX);
-                    float ry = (float) ((double) minY - fCamY);
-                    float rz = (float) ((double) minZ - fCamZ);
+                    float rx = (float) ((double) minX - offCamX);
+                    float ry = (float) ((double) minY - offCamY);
+                    float rz = (float) ((double) minZ - offCamZ);
                     if (!(p0x * rx + p0y * ry + p0z * rz + p0b >= 0.0F)) {
                         continue;
                     }
@@ -953,6 +991,31 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
 
         this.managingNativeGraph = true;
         noteNativeGraphCamera(camBlockX, camBlockY, camBlockZ, smartCull);
+        return true;
+    }
+
+    private static boolean isBoxFullyInsideFrustum(
+        float[] planes,
+        float minX,
+        float minY,
+        float minZ,
+        float maxX,
+        float maxY,
+        float maxZ
+    ) {
+        for (int p = 0; p < 6; p++) {
+            int base = p << 2;
+            float nx = planes[base];
+            float ny = planes[base + 1];
+            float nz = planes[base + 2];
+            float nw = planes[base + 3];
+            float qx = nx < 0.0F ? maxX : minX;
+            float qy = ny < 0.0F ? maxY : minY;
+            float qz = nz < 0.0F ? maxZ : minZ;
+            if (!(((nx * qx) + (ny * qy)) + (nz * qz) >= -nw)) {
+                return false;
+            }
+        }
         return true;
     }
 
