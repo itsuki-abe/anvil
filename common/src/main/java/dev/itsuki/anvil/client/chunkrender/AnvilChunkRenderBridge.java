@@ -1,5 +1,7 @@
 package dev.itsuki.anvil.client.chunkrender;
 
+import dev.itsuki.anvil.AnvilStrictParity;
+
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.VertexSorting;
 import com.mojang.renderpearl.api.pipeline.IndexType;
@@ -87,7 +89,7 @@ public final class AnvilChunkRenderBridge {
     }
 
     public static boolean isStrictParity() {
-        return Boolean.getBoolean("anvil.strictParity");
+        return AnvilStrictParity.isEnabled();
     }
 
     static int meshFaultModeOverride() {

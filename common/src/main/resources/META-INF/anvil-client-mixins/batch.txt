@@ -4,3 +4,5 @@ client.batch.ItemFeatureRendererMixin
 client.batch.BlockModelFeatureRendererMixin
 client.batch.NativeImageMixin
 client.batch.ModelPartCubeMixin
+client.batch.GuiRenderStateMixin
+client.batch.GuiRenderStateNodeMixin
