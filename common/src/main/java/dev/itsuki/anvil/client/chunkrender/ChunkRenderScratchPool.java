@@ -21,7 +21,10 @@ import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.HalfTransparentBlock;
+import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.lighting.LayerLightEventListener;
@@ -152,6 +155,10 @@ public final class ChunkRenderScratchPool {
         final BlockPos.MutableBlockPos lightPos = new BlockPos.MutableBlockPos();
         final RandomSource random = RandomSource.createThreadLocalInstance(0L);
         final List<BlockStateModelPart> parts = new it.unimi.dsi.fastutil.objects.ObjectArrayList<>(4);
+        final int[] stagingCounts = new int[4];
+        final int[] activeCoords = new int[3];
+        final int[] multiTintValues = new int[8];
+        boolean fluidNonStandardAbort;
 
         int[] exoticFallbackCoords = new int[32];
         int exoticFallbackCount;
@@ -194,7 +201,7 @@ public final class ChunkRenderScratchPool {
             this.voxelLight8000Segment = auto.allocate((long) ChunkRenderLayouts.ANVIL_MESH_GRID_VOLUME * Integer.BYTES, align);
             this.meshSectionConfigSegment = auto.allocate(ChunkRenderLayouts.MESH_SECTION_CONFIG_LAYOUT.byteSize(), align);
             this.meshSectionStatsSegment = auto.allocate(ChunkRenderLayouts.MESH_SECTION_STATS_LAYOUT.byteSize(), align);
-            this.emittedFaces3Segment = auto.allocate(3L * Integer.BYTES, align);
+            this.emittedFaces3Segment = auto.allocate((long) ChunkRenderLayouts.ANVIL_MESH_EMITTED_BUCKETED_LEN * Integer.BYTES, align);
             this.uniqueCounts3Segment = auto.allocate(3L * Integer.BYTES, align);
 
             this.meshQuadCapacity = INITIAL_MESH_QUAD_CAPACITY;
@@ -500,6 +507,12 @@ public final class ChunkRenderScratchPool {
             if (state.emissiveRendering()) {
                 f |= ChunkRenderLayouts.ANVIL_VOXEL_FLAG_EMISSIVE;
             }
+            Block block = state.getBlock();
+            if (block instanceof LeavesBlock && state.getFluidState().isEmpty()) {
+                f |= ChunkRenderLayouts.ANVIL_VOXEL_FLAG_LEAVES;
+            } else if (block instanceof HalfTransparentBlock) {
+                f |= ChunkRenderLayouts.ANVIL_VOXEL_FLAG_GLASS_LIKE;
+            }
             for (int d = 0; d < 6; d++) {
                 if (state.getFaceOcclusionShape(DIRECTIONS[d]) == Shapes.block()) {
                     f |= (1 << (ChunkRenderLayouts.ANVIL_VOXEL_OPAQUE_FACE_SHIFT + d));
@@ -521,6 +534,12 @@ public final class ChunkRenderScratchPool {
             }
             if (state.emissiveRendering()) {
                 f |= ChunkRenderLayouts.ANVIL_VOXEL_FLAG_EMISSIVE;
+            }
+            Block block = state.getBlock();
+            if (block instanceof LeavesBlock && state.getFluidState().isEmpty()) {
+                f |= ChunkRenderLayouts.ANVIL_VOXEL_FLAG_LEAVES;
+            } else if (block instanceof HalfTransparentBlock) {
+                f |= ChunkRenderLayouts.ANVIL_VOXEL_FLAG_GLASS_LIKE;
             }
             for (int d = 0; d < 6; d++) {
                 if (state.getFaceOcclusionShape(DIRECTIONS[d]) == Shapes.block()) {

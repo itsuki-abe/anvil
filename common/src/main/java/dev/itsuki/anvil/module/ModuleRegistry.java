@@ -22,6 +22,7 @@ public final class ModuleRegistry {
     private static final String CLIENT_MANIFEST_RESOURCE_DIR = "META-INF/anvil-client-mixins/";
 
     private static final List<String> SLICE_MANIFESTS = List.of(
+        "offheap",
         "worldgen",
         "lightredstone",
         "asset",
@@ -38,6 +39,8 @@ public final class ModuleRegistry {
     );
 
     private static final List<String> CANDIDATE_MIXINS = List.of(
+        "offheap.StateHolderMixin",
+        "offheap.StateDefinitionMixin",
         "worldgen.GradientNoiseAccessor",
         "worldgen.PerlinNoiseMixin",
         "lightredstone.DataLayerMixin",
@@ -84,6 +87,9 @@ public final class ModuleRegistry {
         String rel = mixinClassName.startsWith(MIXIN_PACKAGE_PREFIX)
             ? mixinClassName.substring(MIXIN_PACKAGE_PREFIX.length())
             : mixinClassName;
+        if (rel.startsWith("offheap.")) {
+            return AnvilModuleId.OFFHEAP_CORE;
+        }
         if (rel.startsWith("worldgen.")) {
             return AnvilModuleId.WORLDGEN_IO;
         }

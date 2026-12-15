@@ -86,6 +86,10 @@ public final class AnvilChunkRenderBridge {
         meshFaultModeOverride = faultMode;
     }
 
+    public static boolean isStrictParity() {
+        return Boolean.getBoolean("anvil.strictParity");
+    }
+
     static int meshFaultModeOverride() {
         return meshFaultModeOverride;
     }

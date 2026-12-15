@@ -9,3 +9,5 @@ client.chunkrender.SectionCopyAccessor
 client.chunkrender.SectionBufferBuilderAccessor
 client.chunkrender.SingleVariantAccessor
 client.chunkrender.SectionCompilerMixin
+client.chunkrender.SectionCompilerResultsMixin
+client.chunkrender.LevelRendererDrawMixin
