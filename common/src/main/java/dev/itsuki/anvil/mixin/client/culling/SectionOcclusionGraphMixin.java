@@ -111,6 +111,7 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
 
     @Inject(method = "invalidate", at = @At("RETURN"))
     private void anvil$onInvalidate(CallbackInfo ci) {
+        this.anvil$graphBridge.markGraphDirty();
         if (this.anvil$graphBridge.isManagingNativeGraph() || this.anvil$graphBridge.isFrustumCaptured()) {
             this.anvil$graphBridge.markVanillaGraphDirty();
         }
@@ -201,7 +202,11 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
         boolean changed = this.needsFullUpdate
             || this.anvil$graphBridge.consumePropagationDirty()
             || loadingChanged;
+        if (loadingChanged) {
+            this.anvil$graphBridge.markLoadingChanged();
+        }
         if (changed) {
+            this.anvil$graphBridge.markGraphDirty();
             this.anvil$graphBridge.markVanillaGraphDirty();
             this.needsFullUpdate = false;
             this.needsFrustumUpdate.set(true);
@@ -331,6 +336,7 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
         List<SectionRenderDispatcher.RenderSection> nearbySections
     ) {
         this.anvil$graphBridge.recordCameraSnapshot(camera);
+        this.anvil$graphBridge.markForceSyncRebuild();
         if (!ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING)) {
             this.anvil$syncRebuildVanillaGraph(camera);
             this.anvil$graphBridge.consumeVanillaGraphSync();

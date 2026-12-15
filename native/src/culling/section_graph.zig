@@ -8,6 +8,7 @@ const exports = @import("occlusion_v4_exports.zig");
 const COORD_WORLD_LIMIT: f64 = 6.0e7;
 const MIN_ADV_CULL_SEC_DIST: i32 = 3;
 const CEILED_SECTION_DIAGONAL: f64 = 28.0;
+const ADV_CULL_DIST_LIMIT: f64 = 60.0;
 const ADV_CULL_DIST_SQ_LIMIT: f64 = 3600.0;
 const NEARBY_CLOSE_DISTANCE: i32 = 32;
 const MAX_FRUSTUM_OFFSET_STEPS: usize = 4096;
@@ -59,6 +60,7 @@ const SeedEntry = struct {
     dist_sq: f64,
     order: u32,
     idx: u32,
+    packed_g: u32,
     src_dirs: u6,
     dirs: u6,
 };
@@ -105,7 +107,36 @@ const GridDesc = struct {
         };
     }
 
+    inline fn packGridCoords(gx: u32, gy: u32, gz: u32) u32 {
+        return gx | (gy << 9) | (gz << 20);
+    }
+
+    inline fn indexInBounds(self: GridDesc, sx: i32, sy: i32, sz: i32) ?u32 {
+        if (sy < self.min_sec_y or sy > self.max_sec_y or
+            sx < self.lowest_x or sx > self.highest_x or
+            sz < self.lowest_z or sz > self.highest_z)
+        {
+            return null;
+        }
+        const ox: u32 = @intCast(sx - self.lowest_x);
+        const oz: u32 = @intCast(sz - self.lowest_z);
+        const sum_x: u32 = self.base_gx + ox;
+        const sum_z: u32 = self.base_gz + oz;
+        const gx: u32 = if (sum_x >= self.u_size_xz) (sum_x - self.u_size_xz) else sum_x;
+        const gy: u32 = @intCast(sy - self.min_sec_y);
+        const gz: u32 = if (sum_z >= self.u_size_xz) (sum_z - self.u_size_xz) else sum_z;
+        return (gz * self.u_size_y + gy) * self.u_size_xz + gx;
+    }
+
     inline fn lookupValid(self: GridDesc, states: [*]const u64, sx: i32, sy: i32, sz: i32) ?u32 {
+        const idx = self.indexInBounds(sx, sy, sz) orelse return null;
+        if ((states[idx] & exports.ANVIL_SEC_FLAG_VALID) == 0) {
+            return null;
+        }
+        return idx;
+    }
+
+    inline fn lookupValidPacked(self: GridDesc, states: [*]const u64, sx: i32, sy: i32, sz: i32) ?struct { idx: u32, packed_g: u32 } {
         if (sy < self.min_sec_y or sy > self.max_sec_y or
             sx < self.lowest_x or sx > self.highest_x or
             sz < self.lowest_z or sz > self.highest_z)
@@ -123,7 +154,7 @@ const GridDesc = struct {
         if ((states[idx] & exports.ANVIL_SEC_FLAG_VALID) == 0) {
             return null;
         }
-        return idx;
+        return .{ .idx = idx, .packed_g = packGridCoords(gx, gy, gz) };
     }
 
     inline fn coordsOf(self: GridDesc, idx: u32) struct { sx: i32, sy: i32, sz: i32 } {
@@ -589,9 +620,9 @@ pub fn traverseSectionGraph(
     const init_cam_sec_y: i32 = c.cam_block_y >> 4;
     const init_cam_sec_z: i32 = c.cam_block_z >> 4;
 
-    if (grid.lookupValid(states, init_cam_sec_x, init_cam_sec_y, init_cam_sec_z)) |root_idx| {
-        node_flags[root_idx] = NODE_VISITED_BIT;
-        bfs_queue[0] = root_idx;
+    if (grid.lookupValidPacked(states, init_cam_sec_x, init_cam_sec_y, init_cam_sec_z)) |root| {
+        node_flags[root.idx] = NODE_VISITED_BIT;
+        bfs_queue[0] = root.packed_g;
         q_tail = 1;
     } else {
         const max_seeds = pool_bytes / @sizeOf(SeedEntry);
@@ -609,7 +640,7 @@ pub fn traverseSectionGraph(
             while (dz <= c.view_distance) : (dz += 1) {
                 const sx = dx + init_cam_sec_x;
                 const sz = dz + init_cam_sec_z;
-                if (grid.lookupValid(states, sx, seed_sy, sz)) |s_idx| {
+                if (grid.lookupValidPacked(states, sx, seed_sy, sz)) |s_hit| {
                     if (isInViewDistance(init_cam_sec_x, init_cam_sec_z, c.view_distance, sx, sz)) {
                         if (seed_count >= seeds.len) {
                             return @intFromEnum(abi.ErrorCode.buffer_too_small);
@@ -634,7 +665,8 @@ pub fn traverseSectionGraph(
                         seeds[seed_count] = .{
                             .dist_sq = (ddx * ddx) + (ddy * ddy) + (ddz * ddz),
                             .order = @intCast(seed_count),
-                            .idx = s_idx,
+                            .idx = s_hit.idx,
+                            .packed_g = s_hit.packed_g,
                             .src_dirs = src_bit,
                             .dirs = dirs,
                         };
@@ -651,7 +683,7 @@ pub fn traverseSectionGraph(
             node_flags[entry.idx] = NODE_VISITED_BIT |
                 @as(u16, entry.src_dirs) |
                 (@as(u16, entry.dirs) << 6);
-            bfs_queue[q_tail] = entry.idx;
+            bfs_queue[q_tail] = entry.packed_g;
             q_tail += 1;
         }
     }
@@ -705,10 +737,20 @@ pub fn traverseSectionGraph(
     var emp_count: u32 = 0;
     var bfs_popped: u64 = 0;
 
+    const u_view_dist: u32 = @intCast(c.view_distance);
+    const max_xz_m1: u32 = grid.u_size_xz - 1;
+    const plane_stride: u32 = grid.u_size_y * grid.u_size_xz;
+
     while (q_head < q_tail) {
-        const cur_idx = bfs_queue[q_head];
+        const packed_cur = bfs_queue[q_head];
         q_head += 1;
         bfs_popped += 1;
+
+        const gx: u32 = packed_cur & 0x1FF;
+        const gy: u32 = (packed_cur >> 9) & 0x7FF;
+        const gz: u32 = packed_cur >> 20;
+        const cur_idx: u32 = gz * plane_stride + gy * grid.u_size_xz + gx;
+
         const cur_nf = node_flags[cur_idx] | NODE_POPPED_BIT;
         node_flags[cur_idx] = cur_nf;
 
@@ -722,7 +764,12 @@ pub fn traverseSectionGraph(
             continue;
         }
 
-        const coords = grid.coordsOf(cur_idx);
+        const ox: u32 = if (gx >= grid.base_gx) (gx - grid.base_gx) else (gx + grid.u_size_xz - grid.base_gx);
+        const oz: u32 = if (gz >= grid.base_gz) (gz - grid.base_gz) else (gz + grid.u_size_xz - grid.base_gz);
+        const cur_sx: i32 = grid.lowest_x + @as(i32, @intCast(ox));
+        const cur_sy: i32 = grid.min_sec_y + @as(i32, @intCast(gy));
+        const cur_sz: i32 = grid.lowest_z + @as(i32, @intCast(oz));
+
         if ((st & exports.ANVIL_SEC_FLAG_EMPTY) == 0) {
             if (fault != .cull_all_sections) {
                 if (!octreeInsert(
@@ -731,9 +778,9 @@ pub fn traverseSectionGraph(
                     oct_cam_cx,
                     oct_cam_cy,
                     oct_cam_cz,
-                    coords.sx,
-                    coords.sy,
-                    coords.sz,
+                    cur_sx,
+                    cur_sy,
+                    cur_sz,
                     cur_idx,
                 )) {
                     return @intFromEnum(abi.ErrorCode.buffer_too_small);
@@ -752,43 +799,68 @@ pub fn traverseSectionGraph(
         const cur_dirs: u6 = @truncate(cur_nf >> 6);
         const opp_sources: u64 = @as(u64, ((cur_src & 0b010101) << 1) | ((cur_src & 0b101010) >> 1));
 
-        const distant = (@abs(coords.sx - run_cam_sec_x) > MIN_ADV_CULL_SEC_DIST) or
-            (@abs(coords.sy - run_cam_sec_y) > MIN_ADV_CULL_SEC_DIST) or
-            (@abs(coords.sz - run_cam_sec_z) > MIN_ADV_CULL_SEC_DIST);
+        const distant = (@abs(cur_sx - run_cam_sec_x) > MIN_ADV_CULL_SEC_DIST) or
+            (@abs(cur_sy - run_cam_sec_y) > MIN_ADV_CULL_SEC_DIST) or
+            (@abs(cur_sz - run_cam_sec_z) > MIN_ADV_CULL_SEC_DIST);
 
         for (0..6) |dir| {
-            const nx = coords.sx + DIR_DX[dir];
-            const ny = coords.sy + DIR_DY[dir];
-            const nz = coords.sz + DIR_DZ[dir];
-
-            if (!isInViewDistance(run_cam_sec_x, run_cam_sec_z, c.view_distance, nx, nz)) {
-                continue;
-            }
-            if (@abs(run_cam_sec_y - ny) > @as(u32, @intCast(c.view_distance))) {
-                continue;
-            }
-            const nb_idx = grid.lookupValid(states, nx, ny, nz) orelse continue;
-            const dir_bit: u6 = @as(u6, 1) << @intCast(dir);
-            const nb_nf = node_flags[nb_idx];
-            if ((nb_nf & (NODE_POPPED_BIT | @as(u16, dir_bit))) != 0) {
-                continue;
-            }
-
             const opp_dir: u3 = @intCast(dir ^ 1);
             if (effective_smart_cull and (cur_dirs & (@as(u6, 1) << opp_dir)) != 0) {
                 continue;
             }
-
             if (effective_smart_cull and cur_src != 0) {
                 if (((st >> @intCast(dir * 6)) & opp_sources) == 0) {
                     continue;
                 }
             }
 
+            const nx = cur_sx + DIR_DX[dir];
+            const ny = cur_sy + DIR_DY[dir];
+            const nz = cur_sz + DIR_DZ[dir];
+
+            if (ny < grid.min_sec_y or ny > grid.max_sec_y or
+                nx < grid.lowest_x or nx > grid.highest_x or
+                nz < grid.lowest_z or nz > grid.highest_z)
+            {
+                continue;
+            }
+            if (@abs(run_cam_sec_y - ny) > u_view_dist) {
+                continue;
+            }
+            if (!isInViewDistance(run_cam_sec_x, run_cam_sec_z, c.view_distance, nx, nz)) {
+                continue;
+            }
+
+            const ngx: u32 = switch (dir) {
+                4 => if (gx == 0) max_xz_m1 else gx - 1,
+                5 => if (gx == max_xz_m1) 0 else gx + 1,
+                else => gx,
+            };
+            const ngy: u32 = switch (dir) {
+                0 => gy - 1,
+                1 => gy + 1,
+                else => gy,
+            };
+            const ngz: u32 = switch (dir) {
+                2 => if (gz == 0) max_xz_m1 else gz - 1,
+                3 => if (gz == max_xz_m1) 0 else gz + 1,
+                else => gz,
+            };
+            const nb_idx: u32 = ngz * plane_stride + ngy * grid.u_size_xz + ngx;
+
+            if ((states[nb_idx] & exports.ANVIL_SEC_FLAG_VALID) == 0) {
+                continue;
+            }
+            const dir_bit: u6 = @as(u6, 1) << @intCast(dir);
+            const nb_nf = node_flags[nb_idx];
+            if ((nb_nf & (NODE_POPPED_BIT | @as(u16, dir_bit))) != 0) {
+                continue;
+            }
+
             if (effective_smart_cull and distant) {
-                const orig_x = coords.sx << 4;
-                const orig_y = coords.sy << 4;
-                const orig_z = coords.sz << 4;
+                const orig_x = cur_sx << 4;
+                const orig_y = cur_sy << 4;
+                const orig_z = cur_sz << 4;
                 const axis = DIR_AXIS[dir];
                 const max_x = if (axis == 0) (run_cam_cx > orig_x) else (run_cam_cx < orig_x);
                 const max_y = if (axis == 1) (run_cam_cy > orig_y) else (run_cam_cy < orig_y);
@@ -802,20 +874,16 @@ pub fn traverseSectionGraph(
                 const v_dy = c.cam_y - check_y;
                 const v_dz = c.cam_z - check_z;
                 const len_sq = (v_dx * v_dx) + (v_dy * v_dy) + (v_dz * v_dz);
-                if (len_sq > 0.0) {
-                    const inv_len = 1.0 / @sqrt(len_sq);
-                    const step_x = (v_dx * inv_len) * CEILED_SECTION_DIAGONAL;
-                    const step_y = (v_dy * inv_len) * CEILED_SECTION_DIAGONAL;
-                    const step_z = (v_dz * inv_len) * CEILED_SECTION_DIAGONAL;
+                if (len_sq > ADV_CULL_DIST_SQ_LIMIT) {
+                    const len = @sqrt(len_sq);
+                    const inv_len = CEILED_SECTION_DIAGONAL / len;
+                    const step_x = v_dx * inv_len;
+                    const step_y = v_dy * inv_len;
+                    const step_z = v_dz * inv_len;
+                    var rem_dist = len;
 
                     var ray_visible = true;
                     while (true) {
-                        const rdx = check_x - c.cam_x;
-                        const rdy = check_y - c.cam_y;
-                        const rdz = check_z - c.cam_z;
-                        if (((rdx * rdx) + (rdy * rdy) + (rdz * rdz)) <= ADV_CULL_DIST_SQ_LIMIT) {
-                            break;
-                        }
                         check_x += step_x;
                         check_y += step_y;
                         check_z += step_z;
@@ -825,12 +893,16 @@ pub fn traverseSectionGraph(
                         const bx: i32 = @intFromFloat(@floor(check_x));
                         const by: i32 = @intFromFloat(@floor(check_y));
                         const bz: i32 = @intFromFloat(@floor(check_z));
-                        const c_idx = grid.lookupValid(states, bx >> 4, by >> 4, bz >> 4) orelse {
+                        const c_idx = grid.indexInBounds(bx >> 4, by >> 4, bz >> 4) orelse {
                             ray_visible = false;
                             break;
                         };
                         if ((node_flags[c_idx] & NODE_VISITED_BIT) == 0) {
                             ray_visible = false;
+                            break;
+                        }
+                        rem_dist -= CEILED_SECTION_DIAGONAL;
+                        if (rem_dist <= ADV_CULL_DIST_LIMIT) {
                             break;
                         }
                     }
@@ -847,7 +919,7 @@ pub fn traverseSectionGraph(
                 node_flags[nb_idx] = NODE_VISITED_BIT |
                     @as(u16, dir_bit) |
                     (@as(u16, next_dirs) << 6);
-                bfs_queue[q_tail] = nb_idx;
+                bfs_queue[q_tail] = GridDesc.packGridCoords(ngx, ngy, ngz);
                 q_tail += 1;
             }
         }

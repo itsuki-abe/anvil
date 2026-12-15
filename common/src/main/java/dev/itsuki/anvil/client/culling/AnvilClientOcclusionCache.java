@@ -6,11 +6,9 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
-import java.lang.ref.Cleaner;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.client.multiplayer.ClientChunkCache;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
@@ -21,26 +19,9 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 
 public final class AnvilClientOcclusionCache implements AutoCloseable {
-    private static final Cleaner CLEANER = Cleaner.create();
     private static final int SLOTS_PER_PAGE = 256;
     private static final long SLOT_BYTE_SIZE = CullingLayouts.OPAQUE_WORDS_BYTE_SIZE;
     private static final int INITIAL_SORTED_CAPACITY = 1024;
-
-    private static final class GenerationState implements Runnable {
-        private final Arena arena;
-        private final AtomicBoolean closed = new AtomicBoolean(false);
-
-        GenerationState(Arena arena) {
-            this.arena = arena;
-        }
-
-        @Override
-        public void run() {
-            if (closed.compareAndSet(false, true)) {
-                arena.close();
-            }
-        }
-    }
 
     private static final class CachedSection {
         int slotId = -1;
@@ -48,7 +29,6 @@ public final class AnvilClientOcclusionCache implements AutoCloseable {
     }
 
     private Arena arena;
-    private Cleaner.Cleanable cleanable;
     private MemorySegment zeroWords;
     private final List<MemorySegment> slotPages = new ArrayList<>();
     private final IntArrayList freeSlots = new IntArrayList();
@@ -118,11 +98,8 @@ public final class AnvilClientOcclusionCache implements AutoCloseable {
     private void initGeneration() {
         clearFastSnapshot();
         this.mutationEpoch++;
-        Cleaner.Cleanable prev = this.cleanable;
-        Arena nextArena = Arena.ofShared();
-        GenerationState state = new GenerationState(nextArena);
+        Arena nextArena = Arena.ofAuto();
         this.arena = nextArena;
-        this.cleanable = CLEANER.register(this, state);
         this.zeroWords = nextArena.allocate(SLOT_BYTE_SIZE, CullingLayouts.SIMD_BYTE_ALIGNMENT);
         this.zeroWords.fill((byte) 0);
         this.slotPages.clear();
@@ -143,9 +120,6 @@ public final class AnvilClientOcclusionCache implements AutoCloseable {
         this.lastStampGameTime = Long.MIN_VALUE;
         this.lastWindowChunkStamp = 0L;
         this.indexDirty = true;
-        if (prev != null) {
-            prev.clean();
-        }
     }
 
     private static int voxelBitIndex(int vx, int vy, int vz) {
@@ -261,7 +235,7 @@ public final class AnvilClientOcclusionCache implements AutoCloseable {
         boolean countChanged = loadedChunks != lastLoadedChunksCount;
         boolean chunksChanged = countChanged;
         long currentStamp = lastWindowChunkStamp;
-        if (windowMoved || countChanged || indexDirty || gameTime != lastStampGameTime) {
+        if (windowMoved || countChanged || indexDirty || Math.abs(gameTime - lastStampGameTime) >= 4L) {
             currentStamp = computeWindowChunkStamp(chunkSource, minCx, maxCx, minCz, maxCz);
             lastStampGameTime = gameTime;
             if (currentStamp != lastWindowChunkStamp) {
@@ -538,8 +512,6 @@ public final class AnvilClientOcclusionCache implements AutoCloseable {
     public synchronized void close() {
         clearFastSnapshot();
         this.mutationEpoch++;
-        Cleaner.Cleanable c = this.cleanable;
-        this.cleanable = null;
         this.arena = null;
         this.zeroWords = null;
         this.slotPages.clear();
@@ -548,8 +520,5 @@ public final class AnvilClientOcclusionCache implements AutoCloseable {
         this.dirtySections.clear();
         this.sortedEntriesSegment = null;
         this.sortedSectionCount = 0;
-        if (c != null) {
-            c.clean();
-        }
     }
 }
