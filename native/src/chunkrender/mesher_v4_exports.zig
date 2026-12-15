@@ -12,6 +12,8 @@ pub const ANVIL_VOXEL_FLAG_SOLID_RENDER: u16 = 2;
 pub const ANVIL_VOXEL_FLAG_COLLISION_FULL_BLOCK: u16 = 4;
 pub const ANVIL_VOXEL_FLAG_EMISSIVE: u16 = 8;
 pub const ANVIL_VOXEL_OPAQUE_FACE_SHIFT: u4 = 4;
+pub const ANVIL_VOXEL_FLAG_LEAVES: u16 = 1024;
+pub const ANVIL_VOXEL_FLAG_GLASS_LIKE: u16 = 2048;
 
 pub const MeshLighterMode = enum(u32) {
     vanilla = 0,
@@ -49,10 +51,15 @@ pub const ANVIL_QUAD_FLAG_PRECHECKED_VISIBLE: u32 = 4;
 pub const ANVIL_QUAD_FLAG_SKIP_FAST_CULL: u32 = 8;
 
 pub const ANVIL_MESH_CFG_FLAG_RAW_LIGHT_MSB: u32 = 1;
+pub const ANVIL_MESH_CFG_FLAG_BUCKET_FACES: u32 = 2;
+pub const ANVIL_MESH_CFG_FLAG_LIGHTWEIGHT_CULL: u32 = 4;
 pub const ANVIL_QUAD_EXT_FLAT_USE_CULL_POS: u32 = 0x100;
 pub const ANVIL_QUAD_EXT_HAS_SHADE_OVERRIDE: u32 = 0x200;
 pub const ANVIL_QUAD_EXT_NO_NOMINAL_DIR: u32 = 0x400;
+pub const ANVIL_QUAD_EXT_UNBUCKETED: u32 = 0x800;
 pub const ANVIL_QUAD_EXT2_PRELIT_FLUID: u32 = 0x8000_0000;
+pub const ANVIL_MESH_BUCKET_COUNT: u32 = 7;
+pub const ANVIL_MESH_EMITTED_BUCKETED_LEN: u32 = 17;
 
 pub const MeshQuadInput = extern struct {
     local_x: u8,
@@ -174,10 +181,17 @@ pub export fn anvil_mesh_compile_section_quads(
 
     const em_arr: *[3]u32 = em_ptr[0..3];
     const uq_arr: *[3]u32 = uq_ptr[0..3];
+    const bucket_counts_14: ?*[14]u32 = if ((c.flags & ANVIL_MESH_CFG_FLAG_BUCKET_FACES) != 0)
+        em_ptr[3..17]
+    else
+        null;
 
     if (c.quad_count == 0) {
         em_arr.* = .{ 0, 0, 0 };
         uq_arr.* = .{ 0, 0, 0 };
+        if (bucket_counts_14) |bc| {
+            bc.* = [_]u32{0} ** 14;
+        }
         if (out_stats) |st| {
             st.* = .{
                 .sections_compiled = 1,
@@ -210,6 +224,7 @@ pub export fn anvil_mesh_compile_section_quads(
         dedup_ptr,
         dedup_stride,
         em_arr,
+        bucket_counts_14,
         uq_arr,
         out_stats,
     ));
@@ -575,4 +590,210 @@ test "mesher_v4 compiles 8-wide hidden-face culling, Vanilla and NeoForge Smooth
     try std.testing.expectEqual(@as(i32, -1), terrain_mesher.javaMathRoundF32(-0.500001));
     try std.testing.expectEqual(@as(u32, 7), terrain_mesher.packPositionChannel(0.0));
     try std.testing.expectEqual(@as(u32, 22), terrain_mesher.packPositionChannel(1.0));
+}
+
+test "mesher_v4 partitions solid and cutout faces into 7 directional buckets and leaves translucent untouched" {
+    var flags: [8000]u16 = [_]u16{ANVIL_VOXEL_FLAG_LIGHT_PERMEABLE} ** 8000;
+    var shade: [8000]u32 = [_]u32{@bitCast(@as(f32, 1.0))} ** 8000;
+    var light: [8000]u32 = [_]u32{testPackLight(15, 15)} ** 8000;
+
+    var quads: [9]MeshQuadInput = undefined;
+    const dirs = [7]u8{ 5, 0, 3, 1, 4, 2, 1 };
+    for (0..7) |i| {
+        const is_unassigned = (i == 6);
+        quads[i] = .{
+            .local_x = @intCast(i + 1),
+            .local_y = 4,
+            .local_z = 4,
+            .nominal_dir = dirs[i],
+            .cull_dir = dirs[i],
+            .shade_dir = dirs[i],
+            .layer_id = 0,
+            .light_emission = 0,
+            .quad_flags = if (is_unassigned) 0 else ANVIL_QUAD_FLAG_HAS_CULL_DIR,
+            .tint_color_argb = @as(u32, 0xFF000000) | @as(u32, @intCast(i + 1)),
+            .baked_quad_slot = 0,
+            .pos_x_f32_bits = @bitCast(@as(f32, @floatFromInt(i + 1))),
+            .pos_y_f32_bits = @bitCast(@as(f32, 4.0)),
+            .pos_z_f32_bits = @bitCast(@as(f32, 4.0)),
+            .vert_xyz_f32_bits = testMakeUpFaceVerts(1.0, 0.0, 0.0, 1.0, 1.0),
+            .reserved0 = 0,
+            .reserved1 = 0,
+        };
+    }
+    quads[7] = quads[0];
+    quads[7].layer_id = 1;
+    quads[7].nominal_dir = 2;
+    quads[7].cull_dir = 2;
+    quads[7].tint_color_argb = 0xFF000077;
+
+    quads[8] = quads[0];
+    quads[8].layer_id = 2;
+    quads[8].nominal_dir = 1;
+    quads[8].cull_dir = 1;
+    quads[8].tint_color_argb = 0xFF000088;
+
+    var cfg: MeshSectionConfig = .{
+        .lighter_mode = @intFromEnum(MeshLighterMode.vanilla),
+        .cardinal_shade_f32_bits = testDefaultCardinals(),
+        .fault_mode = @intFromEnum(MeshFaultMode.none),
+        .flags = ANVIL_MESH_CFG_FLAG_BUCKET_FACES,
+        .quad_count = 9,
+        .max_faces_per_layer = .{ 16, 16, 16 },
+        .reserved = 0,
+    };
+
+    var out_solid: [16 * 32]u8 = [_]u8{0xAA} ** (16 * 32);
+    var out_cutout: [16 * 32]u8 = [_]u8{0xAA} ** (16 * 32);
+    var out_trans: [16 * 32]u8 = [_]u8{0xAA} ** (16 * 32);
+    var uniq_solid: [16]u32 = undefined;
+    var uniq_cutout: [16]u32 = undefined;
+    var uniq_trans: [16]u32 = undefined;
+    var dedup: [3 * 4]i32 = [_]i32{-1} ** 12;
+    var emitted: [17]u32 = [_]u32{0} ** 17;
+    var unique_cnt: [3]u32 = .{ 0, 0, 0 };
+
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        anvil_mesh_compile_section_quads(
+            &flags,
+            &shade,
+            &light,
+            &quads,
+            &cfg,
+            &out_solid,
+            &out_cutout,
+            &out_trans,
+            &uniq_solid,
+            &uniq_cutout,
+            &uniq_trans,
+            &dedup,
+            4,
+            &emitted,
+            &unique_cnt,
+            null,
+        ),
+    );
+    try std.testing.expectEqual(@as(u32, 7), emitted[0]);
+    try std.testing.expectEqual(@as(u32, 1), emitted[1]);
+    try std.testing.expectEqual(@as(u32, 1), emitted[2]);
+    for (0..7) |b| {
+        try std.testing.expectEqual(@as(u32, 1), emitted[3 + b]);
+        try std.testing.expectEqual(@as(u64, 0), std.mem.readInt(u64, out_solid[b * 32 + 24 ..][0..8], .little));
+    }
+    try std.testing.expectEqual(@as(u8, 7), out_solid[0 * 32 + 7]);
+    try std.testing.expectEqual(@as(u8, 2), out_solid[1 * 32 + 7]);
+    try std.testing.expectEqual(@as(u8, 4), out_solid[2 * 32 + 7]);
+    try std.testing.expectEqual(@as(u8, 6), out_solid[3 * 32 + 7]);
+    try std.testing.expectEqual(@as(u8, 3), out_solid[4 * 32 + 7]);
+    try std.testing.expectEqual(@as(u8, 5), out_solid[5 * 32 + 7]);
+    try std.testing.expectEqual(@as(u8, 1), out_solid[6 * 32 + 7]);
+
+    try std.testing.expectEqual(@as(u32, 1), emitted[10 + 3]);
+    try std.testing.expectEqual(@as(u64, 0), std.mem.readInt(u64, out_cutout[24..32], .little));
+    try std.testing.expectEqual(@as(u8, 0x88), out_trans[7]);
+}
+
+test "mesher_v4 lightweight leaf culling keeps depth-1 canopy and culls interior leaves" {
+    var flags: [8000]u16 = [_]u16{ANVIL_VOXEL_FLAG_LIGHT_PERMEABLE} ** 8000;
+    var shade: [8000]u32 = [_]u32{@bitCast(@as(f32, 1.0))} ** 8000;
+    var light: [8000]u32 = [_]u32{testPackLight(15, 15)} ** 8000;
+
+    flags[testGridIndex(4, 4, 4)] = ANVIL_VOXEL_FLAG_LEAVES;
+    flags[testGridIndex(4, 5, 4)] = ANVIL_VOXEL_FLAG_LEAVES;
+    flags[testGridIndex(4, 6, 4)] = ANVIL_VOXEL_FLAG_LEAVES;
+
+    var quads: [2]MeshQuadInput = undefined;
+    for (0..2) |i| {
+        quads[i] = .{
+            .local_x = 4,
+            .local_y = @intCast(4 + i),
+            .local_z = 4,
+            .nominal_dir = 1,
+            .cull_dir = 1,
+            .shade_dir = 1,
+            .layer_id = 1,
+            .light_emission = 0,
+            .quad_flags = ANVIL_QUAD_FLAG_HAS_CULL_DIR,
+            .tint_color_argb = 0xFF00FF00,
+            .baked_quad_slot = 0,
+            .pos_x_f32_bits = @bitCast(@as(f32, 4.0)),
+            .pos_y_f32_bits = @bitCast(@as(f32, @floatFromInt(4 + i))),
+            .pos_z_f32_bits = @bitCast(@as(f32, 4.0)),
+            .vert_xyz_f32_bits = testMakeUpFaceVerts(1.0, 0.0, 0.0, 1.0, 1.0),
+            .reserved0 = 0,
+            .reserved1 = 0,
+        };
+    }
+
+    var cfg: MeshSectionConfig = .{
+        .lighter_mode = @intFromEnum(MeshLighterMode.vanilla),
+        .cardinal_shade_f32_bits = testDefaultCardinals(),
+        .fault_mode = @intFromEnum(MeshFaultMode.none),
+        .flags = ANVIL_MESH_CFG_FLAG_LIGHTWEIGHT_CULL,
+        .quad_count = 2,
+        .max_faces_per_layer = .{ 4, 4, 4 },
+        .reserved = 0,
+    };
+
+    var out_s: [4 * 32]u8 = undefined;
+    var out_c: [4 * 32]u8 = undefined;
+    var out_t: [4 * 32]u8 = undefined;
+    var us: [4]u32 = undefined;
+    var uc: [4]u32 = undefined;
+    var ut: [4]u32 = undefined;
+    var dedup: [3 * 4]i32 = [_]i32{-1} ** 12;
+    var emitted: [3]u32 = .{ 0, 0, 0 };
+    var unique_cnt: [3]u32 = .{ 0, 0, 0 };
+    var stats: MeshSectionStats = undefined;
+
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        anvil_mesh_compile_section_quads(
+            &flags,
+            &shade,
+            &light,
+            &quads,
+            &cfg,
+            &out_s,
+            &out_c,
+            &out_t,
+            &us,
+            &uc,
+            &ut,
+            &dedup,
+            4,
+            &emitted,
+            &unique_cnt,
+            &stats,
+        ),
+    );
+    try std.testing.expectEqual(@as(u32, 1), emitted[1]);
+    try std.testing.expectEqual(@as(u64, 1), stats.quads_culled);
+
+    cfg.flags = 0;
+    dedup = [_]i32{-1} ** 12;
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        anvil_mesh_compile_section_quads(
+            &flags,
+            &shade,
+            &light,
+            &quads,
+            &cfg,
+            &out_s,
+            &out_c,
+            &out_t,
+            &us,
+            &uc,
+            &ut,
+            &dedup,
+            4,
+            &emitted,
+            &unique_cnt,
+            &stats,
+        ),
+    );
+    try std.testing.expectEqual(@as(u32, 2), emitted[1]);
+    try std.testing.expectEqual(@as(u64, 0), stats.quads_culled);
 }

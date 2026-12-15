@@ -1,5 +1,6 @@
 package dev.itsuki.anvil.mixin.client.culling;
 
+import dev.itsuki.anvil.client.chunkrender.AnvilSectionResultsBucketAccess;
 import dev.itsuki.anvil.client.culling.AnvilAnimatedSpriteTracker;
 import dev.itsuki.anvil.client.culling.AnvilCompiledSectionMeshAccess;
 import dev.itsuki.anvil.client.culling.CullingLayouts;
@@ -21,6 +22,12 @@ public abstract class CompiledSectionMeshMixin implements AnvilCompiledSectionMe
     @Unique
     private long[] anvil$animatedSpriteWords;
 
+    @Unique
+    private int[] anvil$solidBucketCounts;
+
+    @Unique
+    private int[] anvil$cutoutBucketCounts;
+
     @Inject(method = "<init>", at = @At("TAIL"))
     private void anvil$cacheVisibilityAndAnimatedSprites(
         TranslucencyPointOfView translucencyPointOfView,
@@ -34,6 +41,10 @@ public abstract class CompiledSectionMeshMixin implements AnvilCompiledSectionMe
                 long[] raw = data.toLongArray();
                 this.anvil$visibilityMask = raw.length > 0 ? (raw[0] & CullingLayouts.ANVIL_SEC_VIS_MASK_ALL) : 0L;
             }
+        }
+        if (((Object) results) instanceof AnvilSectionResultsBucketAccess bucketResults) {
+            this.anvil$solidBucketCounts = bucketResults.anvil$solidBucketCounts();
+            this.anvil$cutoutBucketCounts = bucketResults.anvil$cutoutBucketCounts();
         }
         if (results != null && !results.renderedLayers.isEmpty() && !AnvilAnimatedSpriteTracker.isChunkRenderConflictYielded()) {
             AnvilAnimatedSpriteTracker.AtlasUvTable table = AnvilAnimatedSpriteTracker.currentBlocksUvTable();
@@ -51,5 +62,15 @@ public abstract class CompiledSectionMeshMixin implements AnvilCompiledSectionMe
     @Override
     public long[] anvil$animatedSpriteWords() {
         return this.anvil$animatedSpriteWords;
+    }
+
+    @Override
+    public int[] anvil$solidBucketCounts() {
+        return this.anvil$solidBucketCounts;
+    }
+
+    @Override
+    public int[] anvil$cutoutBucketCounts() {
+        return this.anvil$cutoutBucketCounts;
     }
 }
