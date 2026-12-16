@@ -1,6 +1,7 @@
 package dev.itsuki.anvil.client.culling;
 
 import dev.itsuki.anvil.AnvilStrictParity;
+import dev.itsuki.anvil.client.chunkrender.AnvilRenderSectionEpochs;
 
 import dev.itsuki.anvil.nativebridge.AnvilLayouts;
 import it.unimi.dsi.fastutil.longs.LongCollection;
@@ -841,6 +842,9 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
         double fCamZ = frustum.getCamZ();
 
         if (this.visibleCacheValid && isSameFrustum(fCamX, fCamY, fCamZ)) {
+            if (!this.managingNativeGraph) {
+                AnvilRenderSectionEpochs.bumpVisibleGraphEpoch();
+            }
             SectionRenderDispatcher.RenderSection[] visCached = this.cachedVisibleSections;
             int visLen = this.cachedVisibleCount;
             for (int i = 0; i < visLen; i++) {
@@ -988,6 +992,7 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
         this.cachedFrustumCamZ = fCamZ;
         System.arraycopy(this.scratchFrustumPlanes, 0, this.cachedFrustumPlanes, 0, 24);
         this.visibleCacheValid = true;
+        AnvilRenderSectionEpochs.bumpVisibleGraphEpoch();
 
         this.managingNativeGraph = true;
         noteNativeGraphCamera(camBlockX, camBlockY, camBlockZ, smartCull);

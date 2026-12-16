@@ -1,8 +1,12 @@
 package dev.itsuki.anvil.mixin.client.chunkrender;
 
 import com.mojang.renderpearl.api.device.DeviceInfo;
+import com.mojang.renderpearl.api.device.DeviceType;
 import com.mojang.renderpearl.api.device.HintsAndWorkarounds;
 import com.mojang.renderpearl.backend.opengl.GlHeuristics;
+import dev.itsuki.anvil.client.chunkrender.AnvilChunkRenderBridge;
+import dev.itsuki.anvil.module.AnvilModuleId;
+import dev.itsuki.anvil.module.ModuleRegistry;
 import java.util.Set;
 import org.lwjgl.opengl.GLCapabilities;
 import org.spongepowered.asm.mixin.Final;
@@ -29,8 +33,17 @@ public abstract class GlHeuristicsMixin {
         Set<String> extensions,
         CallbackInfoReturnable<DeviceInfo> cir
     ) {
+        if (AnvilChunkRenderBridge.isStrictParity()) {
+            return;
+        }
+        if (!ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.CHUNK_RENDER)) {
+            return;
+        }
         DeviceInfo info = cir.getReturnValue();
         if (info == null) {
+            return;
+        }
+        if (info.type() != DeviceType.INTEGRATED && info.type() != DeviceType.DISCRETE) {
             return;
         }
         HintsAndWorkarounds hints = info.hintsAndWorkarounds();

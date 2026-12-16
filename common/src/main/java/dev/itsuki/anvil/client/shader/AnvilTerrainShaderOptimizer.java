@@ -85,7 +85,10 @@ public final class AnvilTerrainShaderOptimizer {
         if (out.contains(TERRAIN_VSH_MVP)) {
             out = out.replace(TERRAIN_VSH_MVP, FAST_TERRAIN_VSH_MVP);
         }
-        if (out.contains(TERRAIN_VSH_VIS)) {
+        int visIdx = out.indexOf(TERRAIN_VSH_VIS);
+        if (visIdx >= 0
+            && out.contains("sphericalVertexDistance = ")
+            && !out.substring(visIdx + TERRAIN_VSH_VIS.length()).contains("dist")) {
             out = out.replace(TERRAIN_VSH_VIS, FAST_TERRAIN_VSH_VIS);
         }
         return out;

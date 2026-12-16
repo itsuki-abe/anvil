@@ -222,6 +222,7 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
         List<SectionRenderDispatcher.RenderSection> nearbyVisibleSection,
         CallbackInfo ci
     ) {
+        AnvilRenderSectionEpochs.markVisibleGraphHookActive();
         AnvilRenderSectionEpochs.bumpVisibleGraphEpoch();
     }
 
@@ -256,6 +257,7 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
             visibleSections,
             nearbyVisibleSection
         )) {
+            AnvilRenderSectionEpochs.markVisibleGraphHookActive();
             ci.cancel();
             return;
         }

@@ -20,16 +20,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(SectionRenderDispatcher.RenderSection.class)
 public abstract class RenderSectionMixin implements AnvilRenderSectionFastAccess {
     @Unique
-    private int anvil$renderableLayerMask;
-
-    @Unique
-    private CompiledSectionMesh anvil$compiledMesh;
-
-    @Unique
-    private AnvilCachedLayerSlice[] anvil$layerSlices;
-
-    @Unique
-    private List<BlockEntity> anvil$renderableBlockEntities;
+    private volatile Snapshot anvil$snapshot = Snapshot.EMPTY;
 
     @Unique
     private int anvil$originX;
@@ -48,52 +39,52 @@ public abstract class RenderSectionMixin implements AnvilRenderSectionFastAccess
         AnvilRenderSectionEpochs.bumpMeshEpoch();
     }
 
-    @Inject(method = "setSectionMesh", at = @At("HEAD"))
+    @Inject(method = "setSectionMesh", at = @At("RETURN"))
     private void anvil$cacheSectionMeshFastFields(SectionMesh mesh, CallbackInfoReturnable<SectionMesh> cir) {
+        Snapshot next;
         if (mesh instanceof CompiledSectionMesh compiled && mesh instanceof AnvilCompiledSectionMeshAccess acc) {
             int mask = acc.anvil$renderableLayerMask();
-            this.anvil$compiledMesh = compiled;
-            this.anvil$layerSlices = acc.anvil$cachedLayerSlices();
-            this.anvil$renderableLayerMask = mask;
             List<BlockEntity> blockEntities = compiled.getRenderableBlockEntities();
-            this.anvil$renderableBlockEntities = (blockEntities != null && !blockEntities.isEmpty()) ? blockEntities : null;
+            List<BlockEntity> nonEmptyBes = (blockEntities != null && !blockEntities.isEmpty()) ? blockEntities : null;
+            next = new Snapshot(mask, compiled, acc.anvil$cachedLayerSlices(), nonEmptyBes);
         } else {
-            this.anvil$renderableLayerMask = 0;
-            this.anvil$compiledMesh = null;
-            this.anvil$layerSlices = null;
             List<BlockEntity> blockEntities = mesh != null ? mesh.getRenderableBlockEntities() : null;
-            this.anvil$renderableBlockEntities = (blockEntities != null && !blockEntities.isEmpty()) ? blockEntities : null;
+            List<BlockEntity> nonEmptyBes = (blockEntities != null && !blockEntities.isEmpty()) ? blockEntities : null;
+            next = nonEmptyBes == null ? Snapshot.EMPTY : new Snapshot(0, null, null, nonEmptyBes);
         }
+        this.anvil$snapshot = next;
         AnvilRenderSectionEpochs.bumpMeshEpoch();
     }
 
-    @Inject(method = "reset", at = @At("HEAD"))
+    @Inject(method = "reset", at = @At("RETURN"))
     private void anvil$clearSectionMeshFastFields(CallbackInfo ci) {
-        this.anvil$renderableLayerMask = 0;
-        this.anvil$compiledMesh = null;
-        this.anvil$layerSlices = null;
-        this.anvil$renderableBlockEntities = null;
+        this.anvil$snapshot = Snapshot.EMPTY;
         AnvilRenderSectionEpochs.bumpMeshEpoch();
+    }
+
+    @Override
+    public Snapshot anvil$snapshot() {
+        return this.anvil$snapshot;
     }
 
     @Override
     public int anvil$renderableLayerMask() {
-        return this.anvil$renderableLayerMask;
+        return this.anvil$snapshot.renderableLayerMask();
     }
 
     @Override
     public CompiledSectionMesh anvil$compiledMesh() {
-        return this.anvil$compiledMesh;
+        return this.anvil$snapshot.compiledMesh();
     }
 
     @Override
     public AnvilCachedLayerSlice[] anvil$layerSlices() {
-        return this.anvil$layerSlices;
+        return this.anvil$snapshot.layerSlices();
     }
 
     @Override
     public List<BlockEntity> anvil$renderableBlockEntities() {
-        return this.anvil$renderableBlockEntities;
+        return this.anvil$snapshot.renderableBlockEntities();
     }
 
     @Override

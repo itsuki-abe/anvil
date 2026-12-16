@@ -157,6 +157,9 @@ public abstract class LevelRendererDrawMixin {
     private boolean anvil$cachedAnyFading;
 
     @Unique
+    private long anvil$cachedFadeInMs = -1L;
+
+    @Unique
     private int anvil$cachedSectionInfoCount;
 
     @Unique
@@ -419,6 +422,7 @@ public abstract class LevelRendererDrawMixin {
         int totalDraws;
 
         if (this.anvil$indirectCacheValid
+            && AnvilRenderSectionEpochs.isVisibleGraphHookActive()
             && dispatcher != null
             && dispatcher == this.anvil$cachedDispatcher
             && sectionCount == this.anvil$cachedVisibleSize
@@ -427,6 +431,7 @@ public abstract class LevelRendererDrawMixin {
             && uberEpoch == this.anvil$cachedUberEpoch
             && useBucketCull == this.anvil$cachedUseBucketCull
             && sortTranslucent == this.anvil$cachedSortTranslucent
+            && fadeInMs == this.anvil$cachedFadeInMs
             && (!useBucketCull
                 || (camSecX == this.anvil$cachedCamSecX
                     && camSecY == this.anvil$cachedCamSecY
@@ -467,15 +472,16 @@ public abstract class LevelRendererDrawMixin {
                     for (int si = 0; si < sectionCount; si++) {
                         Object rawSec = sectionArr[si];
                         AnvilRenderSectionFastAccess fastSec = (AnvilRenderSectionFastAccess) rawSec;
-                        int layerMask = fastSec.anvil$renderableLayerMask();
+                        AnvilRenderSectionFastAccess.Snapshot snap = fastSec.anvil$snapshot();
+                        int layerMask = snap.renderableLayerMask();
                         if (layerMask == 0) {
                             continue;
                         }
-                        AnvilCachedLayerSlice[] slices = fastSec.anvil$layerSlices();
+                        AnvilCachedLayerSlice[] slices = snap.layerSlices();
                         if (slices == null) {
                             continue;
                         }
-                        CompiledSectionMesh compiledMesh = fastSec.anvil$compiledMesh();
+                        CompiledSectionMesh compiledMesh = snap.compiledMesh();
                         if (compiledMesh == null) {
                             continue;
                         }
@@ -662,6 +668,7 @@ public abstract class LevelRendererDrawMixin {
             this.anvil$cachedUseBucketCull = useBucketCull;
             this.anvil$cachedSortTranslucent = sortTranslucent;
             this.anvil$cachedAnyFading = anyFading;
+            this.anvil$cachedFadeInMs = fadeInMs;
             this.anvil$cachedSectionInfoCount = sectionInfoCount;
             this.anvil$cachedMaxIndices = maxIndices;
             this.anvil$cachedFlatIdx = flatIdx;

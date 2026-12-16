@@ -457,11 +457,13 @@ public abstract class LevelExtractorMixin implements AnvilLevelExtractorCullAcce
             Object[] visibleArr = visibleSections.elements();
             for (int s = 0, sLen = visibleSections.size(); s < sLen; s++) {
                 Object rawSection = visibleArr[s];
-                List<BlockEntity> renderable = ((AnvilRenderSectionFastAccess) rawSection).anvil$renderableBlockEntities();
-                if (renderable == null) {
+                SectionRenderDispatcher.RenderSection section = (SectionRenderDispatcher.RenderSection) rawSection;
+                List<BlockEntity> renderable = (rawSection instanceof AnvilRenderSectionFastAccess fastSec)
+                    ? fastSec.anvil$renderableBlockEntities()
+                    : section.getSectionMesh().getRenderableBlockEntities();
+                if (renderable == null || renderable.isEmpty()) {
                     continue;
                 }
-                SectionRenderDispatcher.RenderSection section = (SectionRenderDispatcher.RenderSection) rawSection;
                 if (section.getVisibility(nowMs, fadeDurationMs) < 0.3F) {
                     continue;
                 }

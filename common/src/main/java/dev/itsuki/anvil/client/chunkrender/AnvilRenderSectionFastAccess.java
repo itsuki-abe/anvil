@@ -5,6 +5,17 @@ import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
 import net.minecraft.world.level.block.entity.BlockEntity;
 
 public interface AnvilRenderSectionFastAccess {
+    record Snapshot(
+        int renderableLayerMask,
+        CompiledSectionMesh compiledMesh,
+        AnvilCachedLayerSlice[] layerSlices,
+        List<BlockEntity> renderableBlockEntities
+    ) {
+        public static final Snapshot EMPTY = new Snapshot(0, null, null, null);
+    }
+
+    Snapshot anvil$snapshot();
+
     int anvil$renderableLayerMask();
 
     CompiledSectionMesh anvil$compiledMesh();

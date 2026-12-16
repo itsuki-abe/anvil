@@ -28,6 +28,10 @@ public abstract class GlslCompilerMixin {
         if (AnvilChunkRenderBridge.isStrictParity()) {
             return;
         }
+        if (!ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.SHADER_PIPELINE)
+            && !ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.CHUNK_RENDER)) {
+            return;
+        }
         long options = cir.getReturnValue();
         if (options != 0L) {
             Shaderc.shaderc_compile_options_set_optimization_level(

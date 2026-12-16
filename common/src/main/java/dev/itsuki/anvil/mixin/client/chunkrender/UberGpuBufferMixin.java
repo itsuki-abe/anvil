@@ -2,6 +2,7 @@ package dev.itsuki.anvil.mixin.client.chunkrender;
 
 import com.mojang.blaze3d.vertex.UberGpuBuffer;
 import dev.itsuki.anvil.client.chunkrender.AnvilCachedLayerSlice;
+import dev.itsuki.anvil.client.chunkrender.AnvilRenderSectionEpochs;
 import dev.itsuki.anvil.client.culling.AnvilCompiledSectionMeshAccess;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -15,6 +16,7 @@ public abstract class UberGpuBufferMixin {
         if (key instanceof AnvilCompiledSectionMeshAccess access) {
             access.anvil$invalidateAllLayerSlices();
         }
+        AnvilRenderSectionEpochs.bumpMeshEpoch();
     }
 
     @Inject(method = "close", at = @At("HEAD"))
