@@ -28,6 +28,8 @@ public final class ChunkRenderLayouts {
     public static final short ANVIL_VOXEL_FLAG_COLLISION_FULL_BLOCK = 4;
     public static final short ANVIL_VOXEL_FLAG_EMISSIVE = 8;
     public static final int ANVIL_VOXEL_OPAQUE_FACE_SHIFT = 4;
+    public static final short ANVIL_VOXEL_FLAG_LEAVES = 1024;
+    public static final short ANVIL_VOXEL_FLAG_GLASS_LIKE = 2048;
 
     public static final int ANVIL_MESH_LIGHTER_VANILLA = 0;
     public static final int ANVIL_MESH_LIGHTER_NEOFORGE_ENHANCED = 1;
@@ -43,10 +45,15 @@ public final class ChunkRenderLayouts {
     public static final int ANVIL_QUAD_FLAG_SKIP_FAST_CULL = 8;
 
     public static final int ANVIL_MESH_CFG_FLAG_RAW_LIGHT_MSB = 1;
+    public static final int ANVIL_MESH_CFG_FLAG_BUCKET_FACES = 2;
+    public static final int ANVIL_MESH_CFG_FLAG_LIGHTWEIGHT_CULL = 4;
     public static final int ANVIL_QUAD_EXT_FLAT_USE_CULL_POS = 0x100;
     public static final int ANVIL_QUAD_EXT_HAS_SHADE_OVERRIDE = 0x200;
     public static final int ANVIL_QUAD_EXT_NO_NOMINAL_DIR = 0x400;
+    public static final int ANVIL_QUAD_EXT_UNBUCKETED = 0x800;
     public static final int ANVIL_QUAD_EXT2_PRELIT_FLUID = 0x8000_0000;
+    public static final int ANVIL_MESH_BUCKET_COUNT = 7;
+    public static final int ANVIL_MESH_EMITTED_BUCKETED_LEN = 17;
 
     public static final StructLayout VISGRAPH_CONFIG_LAYOUT = MemoryLayout.structLayout(
         ValueLayout.JAVA_INT.withName("fault_mode"),

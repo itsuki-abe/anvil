@@ -1,6 +1,7 @@
 package dev.itsuki.anvil.mixin.client.culling;
 
 import dev.itsuki.anvil.client.culling.AnvilSectionGraphBridge;
+import dev.itsuki.anvil.client.chunkrender.AnvilRenderSectionEpochs;
 import dev.itsuki.anvil.client.culling.AnvilSectionOcclusionGraphAccess;
 import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.module.ModuleRegistry;
@@ -111,6 +112,7 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
 
     @Inject(method = "invalidate", at = @At("RETURN"))
     private void anvil$onInvalidate(CallbackInfo ci) {
+        this.anvil$graphBridge.markGraphDirty();
         if (this.anvil$graphBridge.isManagingNativeGraph() || this.anvil$graphBridge.isFrustumCaptured()) {
             this.anvil$graphBridge.markVanillaGraphDirty();
         }
@@ -201,12 +203,27 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
         boolean changed = this.needsFullUpdate
             || this.anvil$graphBridge.consumePropagationDirty()
             || loadingChanged;
+        if (loadingChanged) {
+            this.anvil$graphBridge.markLoadingChanged();
+        }
         if (changed) {
+            this.anvil$graphBridge.markGraphDirty();
             this.anvil$graphBridge.markVanillaGraphDirty();
             this.needsFullUpdate = false;
             this.needsFrustumUpdate.set(true);
         }
         ci.cancel();
+    }
+
+    @Inject(method = "addSectionsInFrustum", at = @At("RETURN"))
+    private void anvil$onAddSectionsInFrustumReturn(
+        Frustum frustum,
+        List<SectionRenderDispatcher.RenderSection> visibleSections,
+        List<SectionRenderDispatcher.RenderSection> nearbyVisibleSection,
+        CallbackInfo ci
+    ) {
+        AnvilRenderSectionEpochs.markVisibleGraphHookActive();
+        AnvilRenderSectionEpochs.bumpVisibleGraphEpoch();
     }
 
     @Inject(method = "addSectionsInFrustum", at = @At("HEAD"), cancellable = true)
@@ -240,6 +257,7 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
             visibleSections,
             nearbyVisibleSection
         )) {
+            AnvilRenderSectionEpochs.markVisibleGraphHookActive();
             ci.cancel();
             return;
         }
@@ -331,6 +349,7 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
         List<SectionRenderDispatcher.RenderSection> nearbySections
     ) {
         this.anvil$graphBridge.recordCameraSnapshot(camera);
+        this.anvil$graphBridge.markForceSyncRebuild();
         if (!ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING)) {
             this.anvil$syncRebuildVanillaGraph(camera);
             this.anvil$graphBridge.consumeVanillaGraphSync();

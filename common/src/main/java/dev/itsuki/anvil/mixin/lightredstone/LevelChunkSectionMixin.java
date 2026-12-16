@@ -1,5 +1,6 @@
 package dev.itsuki.anvil.mixin.lightredstone;
 
+import dev.itsuki.anvil.lightredstone.AnvilPalettedContainerLightAccess;
 import dev.itsuki.anvil.lightredstone.AnvilTrackedLightSection;
 import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.module.ModuleRegistry;
@@ -106,6 +107,17 @@ public abstract class LevelChunkSectionMixin implements AnvilTrackedLightSection
             this.anvil$partialState == 0 && this.maybeHas(AnvilTrackedLightSection::isPartialLightOccluder);
         byte[] props = new byte[4096];
         PalettedContainer<BlockState> container = this.states;
+        int fastResult = AnvilPalettedContainerLightAccess.fillLightProps(container, props, checkVoxelsForPartial);
+        if (fastResult == CLASSIFY_PARTIAL_OCCLUDER) {
+            this.anvil$partialState = 2;
+            this.anvil$lightProps = null;
+            return CLASSIFY_PARTIAL_OCCLUDER;
+        }
+        if (fastResult == CLASSIFY_READY_PROPS) {
+            this.anvil$partialState = 1;
+            this.anvil$lightProps = props;
+            return CLASSIFY_READY_PROPS;
+        }
         int idx = 0;
         for (int y = 0; y < 16; y++) {
             for (int z = 0; z < 16; z++) {

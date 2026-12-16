@@ -3,33 +3,21 @@ package dev.itsuki.anvil.client.culling;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
-import java.lang.ref.Cleaner;
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.joml.Matrix4fc;
 import org.joml.Vector4fc;
 
 final class AnvilSectionGraphBuffer implements AutoCloseable {
-    private static final Cleaner CLEANER = Cleaner.create();
     private static final int INITIAL_SECTION_CAPACITY = 512;
-
-    private static final class GenerationState implements Runnable {
-        private final Arena arena;
-        private final AtomicBoolean closed = new AtomicBoolean(false);
-
-        GenerationState(Arena arena) {
-            this.arena = arena;
-        }
-
-        @Override
-        public void run() {
-            if (closed.compareAndSet(false, true)) {
-                arena.close();
-            }
-        }
-    }
+    private static final int[] ALL_INSIDE_PLANES = new int[] {
+        Float.floatToRawIntBits(1.0F), Float.floatToRawIntBits(0.0F), Float.floatToRawIntBits(0.0F), Float.floatToRawIntBits(1.0e7F),
+        Float.floatToRawIntBits(-1.0F), Float.floatToRawIntBits(0.0F), Float.floatToRawIntBits(0.0F), Float.floatToRawIntBits(1.0e7F),
+        Float.floatToRawIntBits(0.0F), Float.floatToRawIntBits(1.0F), Float.floatToRawIntBits(0.0F), Float.floatToRawIntBits(1.0e7F),
+        Float.floatToRawIntBits(0.0F), Float.floatToRawIntBits(-1.0F), Float.floatToRawIntBits(0.0F), Float.floatToRawIntBits(1.0e7F),
+        Float.floatToRawIntBits(0.0F), Float.floatToRawIntBits(0.0F), Float.floatToRawIntBits(1.0F), Float.floatToRawIntBits(1.0e7F),
+        Float.floatToRawIntBits(0.0F), Float.floatToRawIntBits(0.0F), Float.floatToRawIntBits(-1.0F), Float.floatToRawIntBits(1.0e7F)
+    };
 
     private Arena arena;
-    private Cleaner.Cleanable cleanable;
     private int sectionCapacity;
     private int scratchByteCapacity;
 
@@ -57,14 +45,11 @@ final class AnvilSectionGraphBuffer implements AutoCloseable {
     }
 
     private void allocateGeneration(int requestedSections) {
-        Cleaner.Cleanable prev = this.cleanable;
         int cap = Math.max(INITIAL_SECTION_CAPACITY, ((requestedSections + 63) >>> 6) << 6);
         int scratchBytes = Math.max(8192, CullingNative.invokeRuntimeSectionGraphScratchBytes(cap));
 
-        Arena nextArena = Arena.ofShared();
-        GenerationState state = new GenerationState(nextArena);
+        Arena nextArena = Arena.ofAuto();
         this.arena = nextArena;
-        this.cleanable = CLEANER.register(this, state);
         this.sectionCapacity = cap;
         this.scratchByteCapacity = scratchBytes;
 
@@ -91,10 +76,6 @@ final class AnvilSectionGraphBuffer implements AutoCloseable {
         this.heapNearby = new int[cap];
         this.heapWaiting = new int[cap];
         this.heapEmptyUncompiled = new int[cap];
-
-        if (prev != null) {
-            prev.clean();
-        }
     }
 
     void ensureCapacity(int totalSections) {
@@ -165,6 +146,52 @@ final class AnvilSectionGraphBuffer implements AutoCloseable {
         this.heapConfigInts[14] = Float.floatToRawIntBits(viewVector.z());
         this.heapConfigInts[15] = Float.floatToRawIntBits(viewVector.w());
         FrustumPlaneExtractor.writeNormalizedPlanesToInts(frustumMatrix, this.heapConfigInts, 16);
+
+        MemorySegment.copy(this.heapConfigDoubles, 0, this.configSegment, ValueLayout.JAVA_DOUBLE, 0L, 6);
+        MemorySegment.copy(this.heapConfigInts, 0, this.configSegment, ValueLayout.JAVA_INT, 48L, 40);
+    }
+
+    void writeConfigAllInside(
+        double camX,
+        double camY,
+        double camZ,
+        int camBlockX,
+        int camBlockY,
+        int camBlockZ,
+        int centerSecX,
+        int centerSecZ,
+        int minSecY,
+        int maxSecY,
+        int viewDistance,
+        int minBlockY,
+        int maxBlockY,
+        boolean smartCull,
+        int faultMode
+    ) {
+        this.heapConfigDoubles[0] = camX;
+        this.heapConfigDoubles[1] = camY;
+        this.heapConfigDoubles[2] = camZ;
+        this.heapConfigDoubles[3] = camX;
+        this.heapConfigDoubles[4] = camY;
+        this.heapConfigDoubles[5] = camZ;
+
+        this.heapConfigInts[0] = camBlockX;
+        this.heapConfigInts[1] = camBlockY;
+        this.heapConfigInts[2] = camBlockZ;
+        this.heapConfigInts[3] = centerSecX;
+        this.heapConfigInts[4] = centerSecZ;
+        this.heapConfigInts[5] = minSecY;
+        this.heapConfigInts[6] = maxSecY;
+        this.heapConfigInts[7] = viewDistance;
+        this.heapConfigInts[8] = minBlockY;
+        this.heapConfigInts[9] = maxBlockY;
+        this.heapConfigInts[10] = smartCull ? 1 : 0;
+        this.heapConfigInts[11] = faultMode;
+        this.heapConfigInts[12] = Float.floatToRawIntBits(0.0F);
+        this.heapConfigInts[13] = Float.floatToRawIntBits(0.0F);
+        this.heapConfigInts[14] = Float.floatToRawIntBits(1.0F);
+        this.heapConfigInts[15] = Float.floatToRawIntBits(0.0F);
+        System.arraycopy(ALL_INSIDE_PLANES, 0, this.heapConfigInts, 16, 24);
 
         MemorySegment.copy(this.heapConfigDoubles, 0, this.configSegment, ValueLayout.JAVA_DOUBLE, 0L, 6);
         MemorySegment.copy(this.heapConfigInts, 0, this.configSegment, ValueLayout.JAVA_INT, 48L, 40);
@@ -268,13 +295,17 @@ final class AnvilSectionGraphBuffer implements AutoCloseable {
 
     @Override
     public void close() {
-        Cleaner.Cleanable c = this.cleanable;
-        this.cleanable = null;
         this.arena = null;
+        this.configSegment = null;
+        this.statsSegment = null;
+        this.countsSegment = null;
+        this.sectionStatesSegment = null;
+        this.scratchSegment = null;
+        this.outVisibleSegment = null;
+        this.outNearbySegment = null;
+        this.outWaitingSegment = null;
+        this.outEmptyUncompiledSegment = null;
         this.sectionCapacity = 0;
         this.scratchByteCapacity = 0;
-        if (c != null) {
-            c.clean();
-        }
     }
 }

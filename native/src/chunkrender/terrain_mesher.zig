@@ -1220,6 +1220,39 @@ inline fn applyQuadEmissionAndPackRg8(light_coords: u32, emission: u8) u16 {
     return @intCast((lc & 0xFF) | ((lc >> 8) & 0xFF00));
 }
 
+
+fn partitionFacesInto7Buckets(buf: [*]u8, counts: [7]u32) void {
+    var write_pos: [7]u32 = undefined;
+    var ends: [7]u32 = undefined;
+    var acc: u32 = 0;
+    inline for (0..7) |b| {
+        write_pos[b] = acc;
+        acc += counts[b];
+        ends[b] = acc;
+    }
+    var b: usize = 0;
+    while (b < 7) : (b += 1) {
+        while (write_pos[b] < ends[b]) {
+            const src_idx: usize = write_pos[b];
+            const src_off = src_idx * 32;
+            const face_bucket: usize = buf[src_off + 24];
+            if (face_bucket == b) {
+                buf[src_off + 24] = 0;
+                write_pos[b] += 1;
+            } else {
+                const dst_idx: usize = write_pos[face_bucket];
+                const dst_off = dst_idx * 32;
+                const tmp: [32]u8 = buf[dst_off..][0..32].*;
+                var moving: [32]u8 = buf[src_off..][0..32].*;
+                moving[24] = 0;
+                buf[dst_off..][0..32].* = moving;
+                buf[src_off..][0..32].* = tmp;
+                write_pos[face_bucket] += 1;
+            }
+        }
+    }
+}
+
 pub fn compileSectionQuads(
     voxel_flags_8000: [*]const u16,
     voxel_shade_8000: [*]const u32,
@@ -1233,12 +1266,16 @@ pub fn compileSectionQuads(
     scratch_dedup_3x: [*]i32,
     dedup_stride: u32,
     out_emitted_3: *[3]u32,
+    out_bucket_counts_14: ?*[14]u32,
     out_unique_3: *[3]u32,
     out_stats: ?*exp.MeshSectionStats,
 ) abi.ErrorCode {
     @setFloatMode(.strict);
     out_emitted_3.* = .{ 0, 0, 0 };
     out_unique_3.* = .{ 0, 0, 0 };
+    if (out_bucket_counts_14) |bc| {
+        bc.* = [_]u32{0} ** 14;
+    }
 
     var cardinals: [6]f32 = undefined;
     inline for (0..6) |d| {
@@ -1247,6 +1284,9 @@ pub fn compileSectionQuads(
 
     const use_avx2 = (builtin.cpu.arch == .x86_64 and cpu_features.activeSimdLevel() == .avx2);
     const has_raw_msb = (cfg.flags & exp.ANVIL_MESH_CFG_FLAG_RAW_LIGHT_MSB) != 0;
+    const bucket_faces = out_bucket_counts_14 != null;
+    const lightweight_cull = (cfg.flags & exp.ANVIL_MESH_CFG_FLAG_LIGHTWEIGHT_CULL) != 0;
+    var bucket_counts: [2][7]u32 = .{ [_]u32{0} ** 7, [_]u32{0} ** 7 };
 
     var total_culled: u64 = 0;
     var total_emitted: u64 = 0;
@@ -1288,6 +1328,26 @@ pub fn compileSectionQuads(
             const bit_idx: u32 = @ctz(vis_mask);
             const q = &quads_in[base_q + bit_idx];
             const layer: usize = q.layer_id;
+
+            if (lightweight_cull and
+                (q.quad_flags & exp.ANVIL_QUAD_FLAG_HAS_CULL_DIR) != 0 and
+                (q.quad_flags & exp.ANVIL_QUAD_FLAG_SKIP_FAST_CULL) == 0)
+            {
+                const lc_idx: i32 = ((@as(i32, q.local_z) + 2) * 20 + (@as(i32, q.local_y) + 2)) * 20 + (@as(i32, q.local_x) + 2);
+                if ((voxel_flags_8000[@intCast(lc_idx)] & exp.ANVIL_VOXEL_FLAG_LEAVES) != 0) {
+                    const lstep = DIR_STEPS[q.cull_dir];
+                    const n1_idx: usize = @intCast(lc_idx + lstep);
+                    if ((voxel_flags_8000[n1_idx] & exp.ANVIL_VOXEL_FLAG_LEAVES) != 0) {
+                        const n2_idx: usize = @intCast(lc_idx + lstep * 2);
+                        const lopp: u4 = @intCast(q.cull_dir ^ 1);
+                        const lopp_mask: u16 = @as(u16, 1) << (exp.ANVIL_VOXEL_OPAQUE_FACE_SHIFT + lopp);
+                        if ((voxel_flags_8000[n2_idx] & (exp.ANVIL_VOXEL_FLAG_LEAVES | lopp_mask)) != 0) {
+                            total_culled += 1;
+                            continue;
+                        }
+                    }
+                }
+            }
 
             const cur_face_idx = out_emitted_3[layer];
             if (cur_face_idx >= cfg.max_faces_per_layer[layer]) {
@@ -1461,12 +1521,34 @@ pub fn compileSectionQuads(
             std.mem.writeInt(u64, out_slice[12..20], light_packed_u64, .little);
             std.mem.writeInt(u32, out_slice[20..24], baked_quad_index, .little);
             std.mem.writeInt(u64, out_slice[24..32], 0, .little);
+            if (bucket_faces and layer < 2) {
+                const is_bucketable =
+                    (q.quad_flags & exp.ANVIL_QUAD_FLAG_HAS_CULL_DIR) != 0 and
+                    (q.reserved1 & exp.ANVIL_QUAD_EXT2_PRELIT_FLUID) == 0 and
+                    (q.reserved0 & exp.ANVIL_QUAD_EXT_NO_NOMINAL_DIR) == 0 and
+                    (q.reserved0 & exp.ANVIL_QUAD_EXT_UNBUCKETED) == 0 and
+                    q.nominal_dir == q.cull_dir;
+                const bucket: u8 = if (is_bucketable) (q.cull_dir + 1) else 0;
+                out_slice[24] = bucket;
+                bucket_counts[layer][bucket] += 1;
+            }
 
             out_emitted_3[layer] = cur_face_idx + 1;
             total_emitted += 1;
         }
 
         base_q += batch_len;
+    }
+
+    if (out_bucket_counts_14) |bc| {
+        inline for (0..2) |layer| {
+            if (out_emitted_3[layer] > 0) {
+                partitionFacesInto7Buckets(face_bufs[layer].?, bucket_counts[layer]);
+            }
+            inline for (0..7) |b| {
+                bc[layer * 7 + b] = bucket_counts[layer][b];
+            }
+        }
     }
 
     if (out_stats) |st| {

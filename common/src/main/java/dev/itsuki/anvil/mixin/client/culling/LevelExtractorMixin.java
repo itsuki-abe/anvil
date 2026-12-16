@@ -1,6 +1,7 @@
 package dev.itsuki.anvil.mixin.client.culling;
 
 import com.mojang.blaze3d.vertex.PoseStack;
+import dev.itsuki.anvil.client.chunkrender.AnvilRenderSectionFastAccess;
 import dev.itsuki.anvil.client.culling.AnvilBatchCullBuffer;
 import dev.itsuki.anvil.client.culling.AnvilClientOcclusionCache;
 import dev.itsuki.anvil.client.culling.AnvilEntityCullClassifier;
@@ -453,10 +454,14 @@ public abstract class LevelExtractorMixin implements AnvilLevelExtractorCullAcce
         long nowMs = Util.getMillis();
         int batchCount = 0;
         try {
+            Object[] visibleArr = visibleSections.elements();
             for (int s = 0, sLen = visibleSections.size(); s < sLen; s++) {
-                SectionRenderDispatcher.RenderSection section = visibleSections.get(s);
-                List<BlockEntity> renderable = section.getSectionMesh().getRenderableBlockEntities();
-                if (renderable.isEmpty()) {
+                Object rawSection = visibleArr[s];
+                SectionRenderDispatcher.RenderSection section = (SectionRenderDispatcher.RenderSection) rawSection;
+                List<BlockEntity> renderable = (rawSection instanceof AnvilRenderSectionFastAccess fastSec)
+                    ? fastSec.anvil$renderableBlockEntities()
+                    : section.getSectionMesh().getRenderableBlockEntities();
+                if (renderable == null || renderable.isEmpty()) {
                     continue;
                 }
                 if (section.getVisibility(nowMs, fadeDurationMs) < 0.3F) {

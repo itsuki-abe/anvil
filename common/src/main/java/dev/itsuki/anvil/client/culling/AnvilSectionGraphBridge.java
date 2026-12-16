@@ -1,9 +1,15 @@
 package dev.itsuki.anvil.client.culling;
 
+import dev.itsuki.anvil.AnvilStrictParity;
+import dev.itsuki.anvil.client.chunkrender.AnvilRenderSectionEpochs;
+
 import dev.itsuki.anvil.nativebridge.AnvilLayouts;
 import it.unimi.dsi.fastutil.longs.LongCollection;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
@@ -25,10 +31,29 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
     private static final Direction[] DIRECTIONS = Direction.values();
     private static final double COORD_WORLD_LIMIT = 6.0e7D;
     private static final int MAX_SECTIONS_EXCLUSIVE = 1 << 29;
+    private static final float FRUSTUM_AABB_MARGIN = 0.0F;
+    private static final double FRUSTUM_CAM_EPSILON = 1.0e-5D;
+    private static final float FRUSTUM_PLANE_EPSILON = 1.0e-5F;
+    private static final ExecutorService GRAPH_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "Anvil-SectionGraph-Worker");
+        t.setDaemon(true);
+        return t;
+    });
 
     private final AnvilSectionGraphBuffer buffer = new AnvilSectionGraphBuffer();
+    private final AnvilSectionGraphBuffer bgBuffer = new AnvilSectionGraphBuffer();
+    private final AtomicBoolean bgRebuildInFlight = new AtomicBoolean(false);
+    private volatile CompletedGraphSnapshot pendingSnapshot;
+    private int viewAreaGen;
+    private boolean forceSyncNextRebuild;
+    private long loadingStamp;
+    private long lastClonedLoadingStamp = -1L;
+    private LongOpenHashSet loadedChunksSnap;
+    private LongOpenHashSet emptySectionsSnap;
+    private int lastSnapLoadedSize = -1;
+    private int lastSnapEmptySize = -1;
     private final AtomicBoolean propagationDirty = new AtomicBoolean(false);
-    private final LongOpenHashSet expectedChunks = new LongOpenHashSet();
+    private LongOpenHashSet expectedChunks = new LongOpenHashSet();
 
     private ViewArea boundViewArea;
     private SectionRenderDispatcher.RenderSection[] sectionsByIndex;
@@ -64,6 +89,41 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
     private boolean lastVanillaSyncedSmartCull;
     private boolean lastDispatchNativeActive;
     private int lastObservedOcclusionFaultMode = CullingLayouts.ANVIL_OCCLUSION_FAULT_NONE;
+
+    private boolean graphDirty = true;
+    private boolean graphCacheValid;
+    private int cachedCamCellX;
+    private int cachedCamCellY;
+    private int cachedCamCellZ;
+    private int cachedCenterSecX;
+    private int cachedCenterSecZ;
+    private int cachedMinSecY;
+    private int cachedMaxSecY;
+    private int cachedViewDistance;
+    private boolean cachedSmartCull;
+    private int cachedFaultMode;
+    private int cachedLoadedChunksSize;
+    private int cachedEmptySectionsSize;
+
+    private SectionRenderDispatcher.RenderSection[] reachableSections = new SectionRenderDispatcher.RenderSection[0];
+    private int[] reachableMinX = new int[0];
+    private int[] reachableMinY = new int[0];
+    private int[] reachableMinZ = new int[0];
+    private byte[] reachableNearby = new byte[0];
+    private byte[] nearbyMarkScratch = new byte[0];
+    private int reachableCount;
+
+    private boolean visibleCacheValid;
+    private double cachedFrustumCamX;
+    private double cachedFrustumCamY;
+    private double cachedFrustumCamZ;
+    private final float[] cachedFrustumPlanes = new float[24];
+    private final float[] scratchFrustumPlanes = new float[24];
+    private final int[] scratchFrustumPlaneBits = new int[24];
+    private SectionRenderDispatcher.RenderSection[] cachedVisibleSections = new SectionRenderDispatcher.RenderSection[0];
+    private int cachedVisibleCount;
+    private SectionRenderDispatcher.RenderSection[] cachedNearbySections = new SectionRenderDispatcher.RenderSection[0];
+    private int cachedNearbyCount;
 
     private static boolean isValidNativeCameraCoord(double x, double y, double z) {
         return Double.isFinite(x)
@@ -132,6 +192,54 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
         this.vanillaGraphNeedsSync = hasViewArea && nativeDispatchActive;
         this.lastDispatchNativeActive = nativeDispatchActive;
         this.lastObservedOcclusionFaultMode = CullingNative.occlusionFaultMode();
+        invalidateGraphCache(true);
+    }
+
+    private void invalidateGraphCache(boolean clearRefs) {
+        this.viewAreaGen++;
+        this.pendingSnapshot = null;
+        this.loadedChunksSnap = null;
+        this.emptySectionsSnap = null;
+        this.lastClonedLoadingStamp = -1L;
+        this.lastSnapLoadedSize = -1;
+        this.lastSnapEmptySize = -1;
+        this.graphDirty = true;
+        this.graphCacheValid = false;
+        this.visibleCacheValid = false;
+        if (clearRefs) {
+            if (this.reachableCount > 0) {
+                Arrays.fill(this.reachableSections, 0, this.reachableCount, null);
+            }
+            if (this.cachedVisibleCount > 0) {
+                Arrays.fill(this.cachedVisibleSections, 0, this.cachedVisibleCount, null);
+            }
+            if (this.cachedNearbyCount > 0) {
+                Arrays.fill(this.cachedNearbySections, 0, this.cachedNearbyCount, null);
+            }
+        }
+        this.reachableCount = 0;
+        this.cachedVisibleCount = 0;
+        this.cachedNearbyCount = 0;
+    }
+
+    public void markGraphDirty() {
+        this.graphDirty = true;
+        this.visibleCacheValid = false;
+    }
+
+    public void markForceSyncRebuild() {
+        this.graphDirty = true;
+        this.forceSyncNextRebuild = true;
+        this.visibleCacheValid = false;
+    }
+
+    public void markLoadingChanged() {
+        this.loadingStamp++;
+    }
+
+    private static boolean isLiveGameplayClient() {
+        Minecraft mc = Minecraft.getInstance();
+        return mc != null && mc.level != null;
     }
 
     public void bindViewArea(ViewArea viewArea, boolean nativeDispatchActive) {
@@ -204,6 +312,8 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
             this.propagationDirty.set(true);
             this.hasLastVanillaSync = false;
             this.vanillaGraphNeedsSync = true;
+            this.graphDirty = true;
+            this.visibleCacheValid = false;
             return true;
         }
         if (this.hasCameraSnapshot) {
@@ -377,6 +487,7 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
             this.hasLastVanillaSync = false;
         }
         this.expectedChunks.clear();
+        invalidateGraphCache(false);
     }
 
     public void markVanillaGraphDirty() {
@@ -390,6 +501,8 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
 
     public void markPropagationDirty() {
         this.propagationDirty.set(true);
+        this.graphDirty = true;
+        this.visibleCacheValid = false;
         if (this.frustumCaptured) {
             this.deferredDirtyWhileCaptured = true;
             return;
@@ -421,6 +534,7 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
         this.hasLastVanillaSync = false;
         this.propagationDirty.set(false);
         this.expectedChunks.clear();
+        invalidateGraphCache(false);
         return needed;
     }
 
@@ -564,8 +678,513 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
             return false;
         }
 
-        this.buffer.ensureCapacity(total);
-        long[] states = this.buffer.heapSectionStates();
+        if (!extractAndValidateFrustumPlanes(frustumMatrix)) {
+            return false;
+        }
+
+        int faultMode = CullingNative.occlusionFaultMode();
+        this.lastObservedOcclusionFaultMode = faultMode;
+        this.lastDispatchNativeActive = true;
+
+        CompletedGraphSnapshot ready = this.pendingSnapshot;
+        if (ready != null) {
+            this.pendingSnapshot = null;
+            if (ready.viewAreaGen == this.viewAreaGen) {
+                applyCompletedSnapshot(ready, sections);
+            }
+        }
+
+        int camCellX = (int) Math.floor(camX / 8.0D);
+        int camCellY = (int) Math.floor(camY / 8.0D);
+        int camCellZ = (int) Math.floor(camZ / 8.0D);
+        int loadedSize = loadedChunks != null ? loadedChunks.size() : 0;
+        int emptySize = emptySections != null ? emptySections.size() : 0;
+        int minSecY = viewArea.minSectionY();
+        int maxSecY = viewArea.maxSectionY();
+        int minBlockY = viewArea.minY();
+        int maxBlockY = viewArea.maxY();
+        int centerSecX = centerPos.x();
+        int centerSecZ = centerPos.z();
+
+        boolean needGraphRebuild = !this.graphCacheValid
+            || this.graphDirty
+            || this.forceSyncNextRebuild
+            || camCellX != this.cachedCamCellX
+            || camCellY != this.cachedCamCellY
+            || camCellZ != this.cachedCamCellZ
+            || centerSecX != this.cachedCenterSecX
+            || centerSecZ != this.cachedCenterSecZ
+            || minSecY != this.cachedMinSecY
+            || maxSecY != this.cachedMaxSecY
+            || viewDistance != this.cachedViewDistance
+            || smartCull != this.cachedSmartCull
+            || faultMode != this.cachedFaultMode
+            || loadedSize != this.cachedLoadedChunksSize
+            || emptySize != this.cachedEmptySectionsSize;
+
+        if (needGraphRebuild) {
+            boolean runSync = !this.graphCacheValid
+                || this.forceSyncNextRebuild
+                || AnvilStrictParity.isEnabled()
+                || faultMode != this.cachedFaultMode
+                || smartCull != this.cachedSmartCull
+                || viewDistance != this.cachedViewDistance
+                || minSecY != this.cachedMinSecY
+                || maxSecY != this.cachedMaxSecY
+                || Math.abs(centerSecX - this.cachedCenterSecX) > 2
+                || Math.abs(centerSecZ - this.cachedCenterSecZ) > 2
+                || !isLiveGameplayClient();
+
+            if (runSync) {
+                CompletedGraphSnapshot snap = buildGraphSnapshot(
+                    this.buffer,
+                    this.nearbyMarkScratch,
+                    sections,
+                    total,
+                    sizeXz,
+                    sizeY,
+                    loadedChunks,
+                    emptySections,
+                    camX,
+                    camY,
+                    camZ,
+                    camBlockX,
+                    camBlockY,
+                    camBlockZ,
+                    camCellX,
+                    camCellY,
+                    camCellZ,
+                    centerSecX,
+                    centerSecZ,
+                    minSecY,
+                    maxSecY,
+                    viewDistance,
+                    minBlockY,
+                    maxBlockY,
+                    smartCull,
+                    faultMode,
+                    loadedSize,
+                    emptySize,
+                    this.viewAreaGen
+                );
+                if (snap == null) {
+                    return false;
+                }
+                if (this.nearbyMarkScratch.length < total) {
+                    this.nearbyMarkScratch = new byte[total];
+                }
+                applyCompletedSnapshot(snap, sections);
+                this.graphDirty = false;
+                this.forceSyncNextRebuild = false;
+            } else if (this.bgRebuildInFlight.compareAndSet(false, true)) {
+                if (this.loadingStamp != this.lastClonedLoadingStamp
+                    || this.loadedChunksSnap == null
+                    || loadedSize != this.lastSnapLoadedSize
+                    || emptySize != this.lastSnapEmptySize) {
+                    this.loadedChunksSnap = loadedChunks != null ? loadedChunks.clone() : null;
+                    this.emptySectionsSnap = (emptySections != null && !emptySections.isEmpty())
+                        ? emptySections.clone()
+                        : null;
+                    this.lastClonedLoadingStamp = this.loadingStamp;
+                    this.lastSnapLoadedSize = loadedSize;
+                    this.lastSnapEmptySize = emptySize;
+                }
+                final LongOpenHashSet bgLoaded = this.loadedChunksSnap;
+                final LongOpenHashSet bgEmpty = this.emptySectionsSnap;
+                final int gen = this.viewAreaGen;
+                this.graphDirty = false;
+                GRAPH_EXECUTOR.execute(() -> {
+                    try {
+                        CompletedGraphSnapshot snap = buildGraphSnapshot(
+                            this.bgBuffer,
+                            null,
+                            sections,
+                            total,
+                            sizeXz,
+                            sizeY,
+                            bgLoaded,
+                            bgEmpty,
+                            camX,
+                            camY,
+                            camZ,
+                            camBlockX,
+                            camBlockY,
+                            camBlockZ,
+                            camCellX,
+                            camCellY,
+                            camCellZ,
+                            centerSecX,
+                            centerSecZ,
+                            minSecY,
+                            maxSecY,
+                            viewDistance,
+                            minBlockY,
+                            maxBlockY,
+                            smartCull,
+                            faultMode,
+                            loadedSize,
+                            emptySize,
+                            gen
+                        );
+                        if (snap != null) {
+                            this.pendingSnapshot = snap;
+                        }
+                    } catch (Throwable ignored) {
+                    } finally {
+                        this.bgRebuildInFlight.set(false);
+                    }
+                });
+            }
+        }
+
+        double fCamX = frustum.getCamX();
+        double fCamY = frustum.getCamY();
+        double fCamZ = frustum.getCamZ();
+
+        if (this.visibleCacheValid && isSameFrustum(fCamX, fCamY, fCamZ)) {
+            if (!this.managingNativeGraph) {
+                AnvilRenderSectionEpochs.bumpVisibleGraphEpoch();
+            }
+            SectionRenderDispatcher.RenderSection[] visCached = this.cachedVisibleSections;
+            int visLen = this.cachedVisibleCount;
+            for (int i = 0; i < visLen; i++) {
+                visibleOut.add(visCached[i]);
+            }
+            SectionRenderDispatcher.RenderSection[] nearCached = this.cachedNearbySections;
+            int nearLen = this.cachedNearbyCount;
+            for (int i = 0; i < nearLen; i++) {
+                nearbyOut.add(nearCached[i]);
+            }
+            this.managingNativeGraph = true;
+            noteNativeGraphCamera(camBlockX, camBlockY, camBlockZ, smartCull);
+            return true;
+        }
+
+        int rCount = this.reachableCount;
+        ensureVisibleCacheCapacity(rCount);
+        int prevVisCount = this.cachedVisibleCount;
+        int prevNearCount = this.cachedNearbyCount;
+        SectionRenderDispatcher.RenderSection[] visCached = this.cachedVisibleSections;
+        SectionRenderDispatcher.RenderSection[] nearCached = this.cachedNearbySections;
+        int visOutCount = 0;
+        int nearOutCount = 0;
+
+        if (rCount > 0) {
+            float[] pl = this.scratchFrustumPlanes;
+            double offCamX = fCamX;
+            double offCamY = fCamY;
+            double offCamZ = fCamZ;
+            if (AnvilStrictParity.isEnabled()) {
+                double cubeX1 = Math.floor(offCamX / 8.0D) * 8.0D;
+                double cubeY1 = Math.floor(offCamY / 8.0D) * 8.0D;
+                double cubeZ1 = Math.floor(offCamZ / 8.0D) * 8.0D;
+                double cubeX2 = Math.ceil(offCamX / 8.0D) * 8.0D;
+                double cubeY2 = Math.ceil(offCamY / 8.0D) * 8.0D;
+                double cubeZ2 = Math.ceil(offCamZ / 8.0D) * 8.0D;
+                float vx = viewVector.x();
+                float vy = viewVector.y();
+                float vz = viewVector.z();
+                int offSteps = 0;
+                while (!isBoxFullyInsideFrustum(
+                    pl,
+                    (float) (cubeX1 - offCamX),
+                    (float) (cubeY1 - offCamY),
+                    (float) (cubeZ1 - offCamZ),
+                    (float) (cubeX2 - offCamX),
+                    (float) (cubeY2 - offCamY),
+                    (float) (cubeZ2 - offCamZ)
+                )) {
+                    if (offSteps >= 4096) {
+                        return false;
+                    }
+                    offSteps++;
+                    offCamX -= (double) (vx * 4.0F);
+                    offCamY -= (double) (vy * 4.0F);
+                    offCamZ -= (double) (vz * 4.0F);
+                    if (!Double.isFinite(offCamX) || !Double.isFinite(offCamY) || !Double.isFinite(offCamZ)) {
+                        return false;
+                    }
+                }
+            }
+            float p0x = pl[0], p0y = pl[1], p0z = pl[2];
+            float p0b = pl[3] + p0x * (p0x < 0.0F ? -FRUSTUM_AABB_MARGIN : 16.0F + FRUSTUM_AABB_MARGIN)
+                + p0y * (p0y < 0.0F ? -FRUSTUM_AABB_MARGIN : 16.0F + FRUSTUM_AABB_MARGIN)
+                + p0z * (p0z < 0.0F ? -FRUSTUM_AABB_MARGIN : 16.0F + FRUSTUM_AABB_MARGIN);
+            float p1x = pl[4], p1y = pl[5], p1z = pl[6];
+            float p1b = pl[7] + p1x * (p1x < 0.0F ? -FRUSTUM_AABB_MARGIN : 16.0F + FRUSTUM_AABB_MARGIN)
+                + p1y * (p1y < 0.0F ? -FRUSTUM_AABB_MARGIN : 16.0F + FRUSTUM_AABB_MARGIN)
+                + p1z * (p1z < 0.0F ? -FRUSTUM_AABB_MARGIN : 16.0F + FRUSTUM_AABB_MARGIN);
+            float p2x = pl[8], p2y = pl[9], p2z = pl[10];
+            float p2b = pl[11] + p2x * (p2x < 0.0F ? -FRUSTUM_AABB_MARGIN : 16.0F + FRUSTUM_AABB_MARGIN)
+                + p2y * (p2y < 0.0F ? -FRUSTUM_AABB_MARGIN : 16.0F + FRUSTUM_AABB_MARGIN)
+                + p2z * (p2z < 0.0F ? -FRUSTUM_AABB_MARGIN : 16.0F + FRUSTUM_AABB_MARGIN);
+            float p3x = pl[12], p3y = pl[13], p3z = pl[14];
+            float p3b = pl[15] + p3x * (p3x < 0.0F ? -FRUSTUM_AABB_MARGIN : 16.0F + FRUSTUM_AABB_MARGIN)
+                + p3y * (p3y < 0.0F ? -FRUSTUM_AABB_MARGIN : 16.0F + FRUSTUM_AABB_MARGIN)
+                + p3z * (p3z < 0.0F ? -FRUSTUM_AABB_MARGIN : 16.0F + FRUSTUM_AABB_MARGIN);
+            float p4x = pl[16], p4y = pl[17], p4z = pl[18];
+            float p4b = pl[19] + p4x * (p4x < 0.0F ? -FRUSTUM_AABB_MARGIN : 16.0F + FRUSTUM_AABB_MARGIN)
+                + p4y * (p4y < 0.0F ? -FRUSTUM_AABB_MARGIN : 16.0F + FRUSTUM_AABB_MARGIN)
+                + p4z * (p4z < 0.0F ? -FRUSTUM_AABB_MARGIN : 16.0F + FRUSTUM_AABB_MARGIN);
+            float p5x = pl[20], p5y = pl[21], p5z = pl[22];
+            float p5b = pl[23] + p5x * (p5x < 0.0F ? -FRUSTUM_AABB_MARGIN : 16.0F + FRUSTUM_AABB_MARGIN)
+                + p5y * (p5y < 0.0F ? -FRUSTUM_AABB_MARGIN : 16.0F + FRUSTUM_AABB_MARGIN)
+                + p5z * (p5z < 0.0F ? -FRUSTUM_AABB_MARGIN : 16.0F + FRUSTUM_AABB_MARGIN);
+
+            int camSecMinX = SectionPos.sectionToBlockCoord(centerPos.x());
+            int camSecMinY = SectionPos.sectionToBlockCoord(centerPos.y());
+            int camSecMinZ = SectionPos.sectionToBlockCoord(centerPos.z());
+
+            SectionRenderDispatcher.RenderSection[] rSecs = this.reachableSections;
+            int[] rMinX = this.reachableMinX;
+            int[] rMinY = this.reachableMinY;
+            int[] rMinZ = this.reachableMinZ;
+            byte[] rNear = this.reachableNearby;
+
+            for (int i = 0; i < rCount; i++) {
+                int minX = rMinX[i];
+                int minY = rMinY[i];
+                int minZ = rMinZ[i];
+                if (minX != camSecMinX || minY != camSecMinY || minZ != camSecMinZ) {
+                    float rx = (float) ((double) minX - offCamX);
+                    float ry = (float) ((double) minY - offCamY);
+                    float rz = (float) ((double) minZ - offCamZ);
+                    if (!(p0x * rx + p0y * ry + p0z * rz + p0b >= 0.0F)) {
+                        continue;
+                    }
+                    if (!(p1x * rx + p1y * ry + p1z * rz + p1b >= 0.0F)) {
+                        continue;
+                    }
+                    if (!(p2x * rx + p2y * ry + p2z * rz + p2b >= 0.0F)) {
+                        continue;
+                    }
+                    if (!(p3x * rx + p3y * ry + p3z * rz + p3b >= 0.0F)) {
+                        continue;
+                    }
+                    if (!(p4x * rx + p4y * ry + p4z * rz + p4b >= 0.0F)) {
+                        continue;
+                    }
+                    if (!(p5x * rx + p5y * ry + p5z * rz + p5b >= 0.0F)) {
+                        continue;
+                    }
+                }
+                SectionRenderDispatcher.RenderSection s = rSecs[i];
+                visibleOut.add(s);
+                visCached[visOutCount++] = s;
+                if (rNear[i] != 0) {
+                    nearbyOut.add(s);
+                    nearCached[nearOutCount++] = s;
+                }
+            }
+        }
+
+        if (prevVisCount > visOutCount) {
+            Arrays.fill(visCached, visOutCount, prevVisCount, null);
+        }
+        if (prevNearCount > nearOutCount) {
+            Arrays.fill(nearCached, nearOutCount, prevNearCount, null);
+        }
+
+        this.cachedVisibleCount = visOutCount;
+        this.cachedNearbyCount = nearOutCount;
+        this.cachedFrustumCamX = fCamX;
+        this.cachedFrustumCamY = fCamY;
+        this.cachedFrustumCamZ = fCamZ;
+        System.arraycopy(this.scratchFrustumPlanes, 0, this.cachedFrustumPlanes, 0, 24);
+        this.visibleCacheValid = true;
+        AnvilRenderSectionEpochs.bumpVisibleGraphEpoch();
+
+        this.managingNativeGraph = true;
+        noteNativeGraphCamera(camBlockX, camBlockY, camBlockZ, smartCull);
+        return true;
+    }
+
+    private static boolean isBoxFullyInsideFrustum(
+        float[] planes,
+        float minX,
+        float minY,
+        float minZ,
+        float maxX,
+        float maxY,
+        float maxZ
+    ) {
+        for (int p = 0; p < 6; p++) {
+            int base = p << 2;
+            float nx = planes[base];
+            float ny = planes[base + 1];
+            float nz = planes[base + 2];
+            float nw = planes[base + 3];
+            float qx = nx < 0.0F ? maxX : minX;
+            float qy = ny < 0.0F ? maxY : minY;
+            float qz = nz < 0.0F ? maxZ : minZ;
+            if (!(((nx * qx) + (ny * qy)) + (nz * qz) >= -nw)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean extractAndValidateFrustumPlanes(Matrix4f frustumMatrix) {
+        int[] bits = this.scratchFrustumPlaneBits;
+        float[] planes = this.scratchFrustumPlanes;
+        FrustumPlaneExtractor.writeNormalizedPlanesToInts(frustumMatrix, bits, 0);
+        boolean anyNonZero = false;
+        for (int p = 0; p < 6; p++) {
+            int base = p << 2;
+            float nx = Float.intBitsToFloat(bits[base]);
+            float ny = Float.intBitsToFloat(bits[base + 1]);
+            float nz = Float.intBitsToFloat(bits[base + 2]);
+            float nw = Float.intBitsToFloat(bits[base + 3]);
+            if (!Float.isFinite(nx) || !Float.isFinite(ny) || !Float.isFinite(nz) || !Float.isFinite(nw)) {
+                return false;
+            }
+            if (nx != 0.0F || ny != 0.0F || nz != 0.0F) {
+                anyNonZero = true;
+            }
+            planes[base] = nx;
+            planes[base + 1] = ny;
+            planes[base + 2] = nz;
+            planes[base + 3] = nw;
+        }
+        return anyNonZero;
+    }
+
+    private boolean isSameFrustum(double fCamX, double fCamY, double fCamZ) {
+        if (Math.abs(fCamX - this.cachedFrustumCamX) > FRUSTUM_CAM_EPSILON
+            || Math.abs(fCamY - this.cachedFrustumCamY) > FRUSTUM_CAM_EPSILON
+            || Math.abs(fCamZ - this.cachedFrustumCamZ) > FRUSTUM_CAM_EPSILON) {
+            return false;
+        }
+        float[] cur = this.scratchFrustumPlanes;
+        float[] prev = this.cachedFrustumPlanes;
+        for (int i = 0; i < 24; i++) {
+            if (Math.abs(cur[i] - prev[i]) > FRUSTUM_PLANE_EPSILON) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void ensureVisibleCacheCapacity(int required) {
+        if (required <= this.cachedVisibleSections.length) {
+            return;
+        }
+        int next = Math.max(512, this.cachedVisibleSections.length);
+        while (next < required) {
+            next <<= 1;
+        }
+        this.cachedVisibleSections = new SectionRenderDispatcher.RenderSection[next];
+        this.cachedNearbySections = new SectionRenderDispatcher.RenderSection[next];
+    }
+
+    private static long extractMeshVisibilityMask(SectionMesh mesh) {
+        if (mesh instanceof AnvilCompiledSectionMeshAccess acc) {
+            return acc.anvil$visibilityMask() & CullingLayouts.ANVIL_SEC_VIS_MASK_ALL;
+        }
+        long mask = 0L;
+        for (int d1 = 0; d1 < 6; d1++) {
+            for (int d2 = 0; d2 < 6; d2++) {
+                if (mesh.facesCanSeeEachother(DIRECTIONS[d1], DIRECTIONS[d2])) {
+                    mask |= (1L << (d1 + d2 * 6));
+                }
+            }
+        }
+        return mask;
+    }
+
+    @Override
+    public void close() {
+        this.managingNativeGraph = false;
+        this.vanillaGraphNeedsSync = false;
+        this.hasLastVanillaSync = false;
+        this.hasCameraSnapshot = false;
+        this.frustumCaptured = false;
+        this.deferredDirtyWhileCaptured = false;
+        this.snapCullFrustum = null;
+        this.hasLiveCamDuringCapture = false;
+        this.liveCullFrustum = null;
+        this.boundViewArea = null;
+        this.sectionsByIndex = null;
+        this.expectedChunks.clear();
+        invalidateGraphCache(true);
+        this.buffer.close();
+    }
+
+    private void applyCompletedSnapshot(
+        CompletedGraphSnapshot snap,
+        SectionRenderDispatcher.RenderSection[] sections
+    ) {
+        int empCount = snap.emptyUncompiledCount;
+        int[] empArr = snap.emptyUncompiledIndices;
+        for (int i = 0; i < empCount; i++) {
+            int idx = empArr[i];
+            if (idx >= 0 && idx < sections.length) {
+                SectionRenderDispatcher.RenderSection s = sections[idx];
+                if (s != null && s.sectionMesh.compareAndSet(CompiledSectionMesh.UNCOMPILED, CompiledSectionMesh.EMPTY)) {
+                    s.updateUploadTime();
+                    markVanillaGraphDirty();
+                }
+            }
+        }
+
+        this.expectedChunks = snap.waitingChunks;
+
+        this.reachableSections = snap.reachableSections;
+        this.reachableMinX = snap.reachableMinX;
+        this.reachableMinY = snap.reachableMinY;
+        this.reachableMinZ = snap.reachableMinZ;
+        this.reachableNearby = snap.reachableNearby;
+        this.reachableCount = snap.reachableCount;
+
+        this.cachedCamCellX = snap.camCellX;
+        this.cachedCamCellY = snap.camCellY;
+        this.cachedCamCellZ = snap.camCellZ;
+        this.cachedCenterSecX = snap.centerSecX;
+        this.cachedCenterSecZ = snap.centerSecZ;
+        this.cachedMinSecY = snap.minSecY;
+        this.cachedMaxSecY = snap.maxSecY;
+        this.cachedViewDistance = snap.viewDistance;
+        this.cachedSmartCull = snap.smartCull;
+        this.cachedFaultMode = snap.faultMode;
+        this.cachedLoadedChunksSize = snap.loadedChunksSize;
+        this.cachedEmptySectionsSize = snap.emptySectionsSize;
+        this.graphCacheValid = true;
+        this.visibleCacheValid = false;
+    }
+
+    private static CompletedGraphSnapshot buildGraphSnapshot(
+        AnvilSectionGraphBuffer buf,
+        byte[] reuseNearMark,
+        SectionRenderDispatcher.RenderSection[] sections,
+        int total,
+        int sizeXz,
+        int sizeY,
+        LongOpenHashSet loadedChunks,
+        LongOpenHashSet emptySections,
+        double camX,
+        double camY,
+        double camZ,
+        int camBlockX,
+        int camBlockY,
+        int camBlockZ,
+        int camCellX,
+        int camCellY,
+        int camCellZ,
+        int centerSecX,
+        int centerSecZ,
+        int minSecY,
+        int maxSecY,
+        int viewDistance,
+        int minBlockY,
+        int maxBlockY,
+        boolean smartCull,
+        int faultMode,
+        int loadedSize,
+        int emptySize,
+        int viewAreaGen
+    ) {
+        buf.ensureCapacity(total);
+        long[] states = buf.heapSectionStates();
         boolean hasEmptySet = emptySections != null && !emptySections.isEmpty();
 
         for (int gz = 0; gz < sizeXz; gz++) {
@@ -621,126 +1240,148 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
             }
         }
 
-        this.buffer.flushSectionStates(total);
-        int faultMode = CullingNative.occlusionFaultMode();
-        this.lastObservedOcclusionFaultMode = faultMode;
-        this.lastDispatchNativeActive = true;
-
-        this.buffer.writeConfig(
+        buf.flushSectionStates(total);
+        buf.writeConfigAllInside(
             camX,
             camY,
             camZ,
-            frustum.getCamX(),
-            frustum.getCamY(),
-            frustum.getCamZ(),
             camBlockX,
             camBlockY,
             camBlockZ,
-            centerPos.x(),
-            centerPos.z(),
-            viewArea.minSectionY(),
-            viewArea.maxSectionY(),
+            centerSecX,
+            centerSecZ,
+            minSecY,
+            maxSecY,
             viewDistance,
-            viewArea.minY(),
-            viewArea.maxY(),
+            minBlockY,
+            maxBlockY,
             smartCull,
-            faultMode,
-            viewVector,
-            frustumMatrix
+            faultMode
         );
 
         int rc = CullingNative.invokeRuntimeTraverseSectionGraph(
-            this.buffer.configSegment(),
-            this.buffer.sectionStatesSegment(),
+            buf.configSegment(),
+            buf.sectionStatesSegment(),
             total,
-            this.buffer.scratchSegment(),
-            this.buffer.scratchByteCapacity(),
-            this.buffer.outVisibleSegment(),
-            this.buffer.outNearbySegment(),
-            this.buffer.outWaitingSegment(),
-            this.buffer.outEmptyUncompiledSegment(),
-            this.buffer.sectionCapacity(),
-            this.buffer.countsSegment(),
-            this.buffer.statsSegment()
+            buf.scratchSegment(),
+            buf.scratchByteCapacity(),
+            buf.outVisibleSegment(),
+            buf.outNearbySegment(),
+            buf.outWaitingSegment(),
+            buf.outEmptyUncompiledSegment(),
+            buf.sectionCapacity(),
+            buf.countsSegment(),
+            buf.statsSegment()
         );
         if (rc != AnvilLayouts.ANVIL_OK) {
-            return false;
+            return null;
         }
 
-        this.buffer.pullOutputs();
+        buf.pullOutputs();
 
-        int empCount = this.buffer.emptyUncompiledCount();
-        int[] empArr = this.buffer.heapEmptyUncompiled();
-        for (int i = 0; i < empCount; i++) {
-            SectionRenderDispatcher.RenderSection s = sections[empArr[i]];
-            if (s != null && s.sectionMesh.compareAndSet(CompiledSectionMesh.UNCOMPILED, CompiledSectionMesh.EMPTY)) {
-                s.updateUploadTime();
-                markVanillaGraphDirty();
-            }
-        }
+        int empCount = buf.emptyUncompiledCount();
+        int[] empIndices = empCount > 0 ? Arrays.copyOf(buf.heapEmptyUncompiled(), empCount) : new int[0];
 
-        this.expectedChunks.clear();
-        int waitCount = this.buffer.waitingChunkCount();
-        int[] waitArr = this.buffer.heapWaiting();
-        for (int i = 0; i < waitCount; i++) {
-            SectionRenderDispatcher.RenderSection s = sections[waitArr[i]];
-            if (s != null) {
-                this.expectedChunks.add(ChunkPos.fromSectionNode(s.getSectionNode()));
-            }
-        }
+        int waitCount = buf.waitingChunkCount();
+        int[] waitIndices = waitCount > 0 ? Arrays.copyOf(buf.heapWaiting(), waitCount) : new int[0];
 
-        int visCount = this.buffer.visibleCount();
-        int[] visArr = this.buffer.heapVisible();
-        for (int i = 0; i < visCount; i++) {
-            SectionRenderDispatcher.RenderSection s = sections[visArr[i]];
-            if (s != null) {
-                visibleOut.add(s);
-            }
-        }
-
-        int nearCount = this.buffer.nearbyCount();
-        int[] nearArr = this.buffer.heapNearby();
+        byte[] nearMark = (reuseNearMark != null && reuseNearMark.length >= total) ? reuseNearMark : new byte[total];
+        int nearCount = buf.nearbyCount();
+        int[] nearArr = buf.heapNearby();
         for (int i = 0; i < nearCount; i++) {
-            SectionRenderDispatcher.RenderSection s = sections[nearArr[i]];
-            if (s != null) {
-                nearbyOut.add(s);
+            nearMark[nearArr[i]] = 1;
+        }
+
+        int rawVisCount = buf.visibleCount();
+        int[] visArr = buf.heapVisible();
+        SectionRenderDispatcher.RenderSection[] rSecs = new SectionRenderDispatcher.RenderSection[rawVisCount];
+        int[] rMinX = new int[rawVisCount];
+        int[] rMinY = new int[rawVisCount];
+        int[] rMinZ = new int[rawVisCount];
+        byte[] rNear = new byte[rawVisCount];
+
+        int kept = 0;
+        for (int i = 0; i < rawVisCount; i++) {
+            int idx = visArr[i];
+            SectionRenderDispatcher.RenderSection s = sections[idx];
+            if (s == null) {
+                continue;
+            }
+            long sn = s.getSectionNode();
+            rSecs[kept] = s;
+            rMinX[kept] = SectionPos.sectionToBlockCoord(SectionPos.x(sn));
+            rMinY[kept] = SectionPos.sectionToBlockCoord(SectionPos.y(sn));
+            rMinZ[kept] = SectionPos.sectionToBlockCoord(SectionPos.z(sn));
+            rNear[kept] = nearMark[idx];
+            kept++;
+        }
+
+        if (reuseNearMark != null && reuseNearMark == nearMark) {
+            for (int i = 0; i < nearCount; i++) {
+                nearMark[nearArr[i]] = 0;
             }
         }
 
-        this.managingNativeGraph = true;
-        noteNativeGraphCamera(camBlockX, camBlockY, camBlockZ, smartCull);
-        return true;
-    }
-
-    private static long extractMeshVisibilityMask(SectionMesh mesh) {
-        if (mesh instanceof AnvilCompiledSectionMeshAccess acc) {
-            return acc.anvil$visibilityMask() & CullingLayouts.ANVIL_SEC_VIS_MASK_ALL;
-        }
-        long mask = 0L;
-        for (int d1 = 0; d1 < 6; d1++) {
-            for (int d2 = 0; d2 < 6; d2++) {
-                if (mesh.facesCanSeeEachother(DIRECTIONS[d1], DIRECTIONS[d2])) {
-                    mask |= (1L << (d1 + d2 * 6));
+        LongOpenHashSet waitingChunks = new LongOpenHashSet(Math.max(16, waitCount));
+        for (int i = 0; i < waitCount; i++) {
+            int idx = waitIndices[i];
+            if (idx >= 0 && idx < sections.length) {
+                SectionRenderDispatcher.RenderSection s = sections[idx];
+                if (s != null) {
+                    waitingChunks.add(ChunkPos.fromSectionNode(s.getSectionNode()));
                 }
             }
         }
-        return mask;
+
+        return new CompletedGraphSnapshot(
+            viewAreaGen,
+            rSecs,
+            rMinX,
+            rMinY,
+            rMinZ,
+            rNear,
+            kept,
+            empIndices,
+            empCount,
+            waitingChunks,
+            camCellX,
+            camCellY,
+            camCellZ,
+            centerSecX,
+            centerSecZ,
+            minSecY,
+            maxSecY,
+            viewDistance,
+            smartCull,
+            faultMode,
+            loadedSize,
+            emptySize
+        );
     }
 
-    @Override
-    public void close() {
-        this.managingNativeGraph = false;
-        this.vanillaGraphNeedsSync = false;
-        this.hasLastVanillaSync = false;
-        this.hasCameraSnapshot = false;
-        this.frustumCaptured = false;
-        this.deferredDirtyWhileCaptured = false;
-        this.snapCullFrustum = null;
-        this.hasLiveCamDuringCapture = false;
-        this.liveCullFrustum = null;
-        this.boundViewArea = null;
-        this.sectionsByIndex = null;
-        this.expectedChunks.clear();
-        this.buffer.close();
+    private record CompletedGraphSnapshot(
+        int viewAreaGen,
+        SectionRenderDispatcher.RenderSection[] reachableSections,
+        int[] reachableMinX,
+        int[] reachableMinY,
+        int[] reachableMinZ,
+        byte[] reachableNearby,
+        int reachableCount,
+        int[] emptyUncompiledIndices,
+        int emptyUncompiledCount,
+        LongOpenHashSet waitingChunks,
+        int camCellX,
+        int camCellY,
+        int camCellZ,
+        int centerSecX,
+        int centerSecZ,
+        int minSecY,
+        int maxSecY,
+        int viewDistance,
+        boolean smartCull,
+        int faultMode,
+        int loadedChunksSize,
+        int emptySectionsSize
+    ) {
     }
 }

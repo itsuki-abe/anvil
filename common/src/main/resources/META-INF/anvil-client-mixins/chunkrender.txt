@@ -9,3 +9,11 @@ client.chunkrender.SectionCopyAccessor
 client.chunkrender.SectionBufferBuilderAccessor
 client.chunkrender.SingleVariantAccessor
 client.chunkrender.SectionCompilerMixin
+client.chunkrender.SectionCompilerResultsMixin
+client.chunkrender.UberGpuBufferMixin
+client.chunkrender.DynamicGpuDataStorageNonMappedMixin
+client.chunkrender.DynamicGpuDataStorageMappedMixin
+client.chunkrender.DynamicGpuDataMixin
+client.chunkrender.LevelRendererDrawMixin
+client.chunkrender.RenderSectionMixin
+client.chunkrender.GlHeuristicsMixin
