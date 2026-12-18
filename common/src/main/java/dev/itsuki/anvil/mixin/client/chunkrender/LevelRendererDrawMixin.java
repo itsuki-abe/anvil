@@ -395,7 +395,7 @@ public abstract class LevelRendererDrawMixin {
         ObjectArrayList<SectionRenderDispatcher.RenderSection> sections = this.visibleSections;
         int sectionCount = sections.size();
 
-        boolean useBucketCull = !AnvilChunkRenderBridge.isStrictParity();
+        boolean useBucketCull = true;
         int camSecX = 0;
         int camSecY = 0;
         int camSecZ = 0;
@@ -756,7 +756,7 @@ public abstract class LevelRendererDrawMixin {
             return;
         }
 
-        boolean useBucketCull = !AnvilChunkRenderBridge.isStrictParity();
+        boolean useBucketCull = true;
         double camX = 0.0;
         double camY = 0.0;
         double camZ = 0.0;

@@ -541,40 +541,100 @@ public final class ChunkRenderClientHarnessSuite implements ClientSliceSuite {
         long natAddr = MemoryUtil.memAddress(natBuf);
         int faceStride = PulledFormats.TERRAIN_FACE_SIZE;
         int faceBytes = faceCount * faceStride;
+        int total = fbBuf.remaining();
+        int vertStride = PulledFormats.TERRAIN_BAKED_QUAD_VERTEX_SIZE;
+        int quadBytes = vertStride * 4;
+        int trailerBytes = total - faceBytes;
+        if (trailerBytes < 0 || (trailerBytes % quadBytes) != 0) {
+            throw new AssertionError("Invalid BakedQuad trailer size " + trailerBytes + " on " + layer + " " + sectionPos);
+        }
+        int uniqueQuads = trailerBytes / quadBytes;
 
-        for (int f = 0; f < faceCount; f++) {
-            long o = (long) f * faceStride;
-            if (MemoryUtil.memGetInt(fbAddr + o) != MemoryUtil.memGetInt(natAddr + o)) {
-                throw new AssertionError("Face position mismatch at face " + f + " on " + layer + " " + sectionPos);
-            }
-            for (int c = 5; c < 8; c++) {
-                if (MemoryUtil.memGetByte(fbAddr + o + c) != MemoryUtil.memGetByte(natAddr + o + c)) {
-                    throw new AssertionError("Face RGB tint mismatch at face " + f + " on " + layer + " " + sectionPos);
+        if (layer == ChunkSectionLayer.TRANSLUCENT) {
+            for (int f = 0; f < faceCount; f++) {
+                long o = (long) f * faceStride;
+                if (MemoryUtil.memGetInt(fbAddr + o) != MemoryUtil.memGetInt(natAddr + o)) {
+                    throw new AssertionError("Face position mismatch at face " + f + " on " + layer + " " + sectionPos);
+                }
+                for (int c = 5; c < 8; c++) {
+                    if (MemoryUtil.memGetByte(fbAddr + o + c) != MemoryUtil.memGetByte(natAddr + o + c)) {
+                        throw new AssertionError("Face RGB tint mismatch at face " + f + " on " + layer + " " + sectionPos);
+                    }
+                }
+                if (MemoryUtil.memGetInt(fbAddr + o + 8L) != MemoryUtil.memGetInt(natAddr + o + 8L)) {
+                    throw new AssertionError("Face AO brightness mismatch at face " + f + " on " + layer + " " + sectionPos);
+                }
+                if (MemoryUtil.memGetLong(fbAddr + o + 12L) != MemoryUtil.memGetLong(natAddr + o + 12L)) {
+                    throw new AssertionError("Face lightmap mismatch at face " + f + " on " + layer + " " + sectionPos);
+                }
+                if (MemoryUtil.memGetInt(fbAddr + o + 20L) != MemoryUtil.memGetInt(natAddr + o + 20L)) {
+                    throw new AssertionError("Face bakedQuadIndex mismatch at face " + f + " on " + layer + " " + sectionPos);
+                }
+                if (MemoryUtil.memGetLong(natAddr + o + 24L) != 0L) {
+                    throw new AssertionError("Expected zeroed +24..31 padding at face " + f + " on " + layer + " " + sectionPos);
                 }
             }
-            if (MemoryUtil.memGetInt(fbAddr + o + 8L) != MemoryUtil.memGetInt(natAddr + o + 8L)) {
-                throw new AssertionError("Face AO brightness mismatch at face " + f + " on " + layer + " " + sectionPos);
+            for (int off = faceBytes; off < total; off += vertStride) {
+                for (int b = 0; b < 24; b += 4) {
+                    if (MemoryUtil.memGetInt(fbAddr + off + b) != MemoryUtil.memGetInt(natAddr + off + b)) {
+                        throw new AssertionError(
+                            "BakedQuad trailer vertex mismatch at off=" + (off + b) + " on " + layer + " " + sectionPos
+                        );
+                    }
+                }
             }
-            if (MemoryUtil.memGetLong(fbAddr + o + 12L) != MemoryUtil.memGetLong(natAddr + o + 12L)) {
-                throw new AssertionError("Face lightmap mismatch at face " + f + " on " + layer + " " + sectionPos);
-            }
-            if (MemoryUtil.memGetInt(fbAddr + o + 20L) != MemoryUtil.memGetInt(natAddr + o + 20L)) {
-                throw new AssertionError("Face bakedQuadIndex mismatch at face " + f + " on " + layer + " " + sectionPos);
-            }
+            return;
+        }
+
+        byte[][] fbResolved = new byte[faceCount][115];
+        byte[][] natResolved = new byte[faceCount][115];
+        for (int f = 0; f < faceCount; f++) {
+            long o = (long) f * faceStride;
             if (MemoryUtil.memGetLong(natAddr + o + 24L) != 0L) {
                 throw new AssertionError("Expected zeroed +24..31 padding at face " + f + " on " + layer + " " + sectionPos);
             }
+            extractResolvedFaceRecord(fbAddr, faceBytes, vertStride, quadBytes, uniqueQuads, f, fbResolved[f], layer, sectionPos);
+            extractResolvedFaceRecord(natAddr, faceBytes, vertStride, quadBytes, uniqueQuads, f, natResolved[f], layer, sectionPos);
         }
+        java.util.Arrays.sort(fbResolved, java.util.Arrays::compareUnsigned);
+        java.util.Arrays.sort(natResolved, java.util.Arrays::compareUnsigned);
+        for (int f = 0; f < faceCount; f++) {
+            if (!java.util.Arrays.equals(fbResolved[f], natResolved[f])) {
+                throw new AssertionError("Resolved bucketed face mismatch at sorted index " + f + " on " + layer + " " + sectionPos);
+            }
+        }
+    }
 
-        int total = fbBuf.remaining();
-        int vertStride = PulledFormats.TERRAIN_BAKED_QUAD_VERTEX_SIZE;
-        for (int off = faceBytes; off < total; off += vertStride) {
-            for (int b = 0; b < 24; b += 4) {
-                if (MemoryUtil.memGetInt(fbAddr + off + b) != MemoryUtil.memGetInt(natAddr + off + b)) {
-                    throw new AssertionError(
-                        "BakedQuad trailer vertex mismatch at off=" + (off + b) + " on " + layer + " " + sectionPos
-                    );
-                }
+    private static void extractResolvedFaceRecord(
+        long baseAddr,
+        int faceBytes,
+        int vertStride,
+        int quadBytes,
+        int uniqueQuads,
+        int faceIndex,
+        byte[] dst,
+        ChunkSectionLayer layer,
+        SectionPos sectionPos
+    ) {
+        long o = (long) faceIndex * PulledFormats.TERRAIN_FACE_SIZE;
+        for (int i = 0; i < 4; i++) {
+            dst[i] = MemoryUtil.memGetByte(baseAddr + o + i);
+        }
+        for (int i = 0; i < 15; i++) {
+            dst[4 + i] = MemoryUtil.memGetByte(baseAddr + o + 5L + i);
+        }
+        int quadIdx = MemoryUtil.memGetInt(baseAddr + o + 20L);
+        if (quadIdx < 0 || quadIdx >= uniqueQuads) {
+            throw new AssertionError(
+                "Out-of-range bakedQuadIndex " + quadIdx + " (unique=" + uniqueQuads + ") on " + layer + " " + sectionPos
+            );
+        }
+        long qBase = baseAddr + faceBytes + (long) quadIdx * quadBytes;
+        int out = 19;
+        for (int corner = 0; corner < 4; corner++) {
+            long cAddr = qBase + (long) corner * vertStride;
+            for (int b = 0; b < 24; b++) {
+                dst[out++] = MemoryUtil.memGetByte(cAddr + b);
             }
         }
     }
@@ -631,8 +691,9 @@ public final class ChunkRenderClientHarnessSuite implements ClientSliceSuite {
                         checksum = Long.rotateLeft(checksum ^ vCount ^ vb.remaining(), 7) + 0x9E3779B97F4A7C15L;
 
                         if (faceCount > 0) {
-                            int[] sampleFaces = {0, faceCount >>> 1, faceCount - 1};
-                            for (int f : sampleFaces) {
+                            long faceSum = 0L;
+                            long faceXor = 0L;
+                            for (int f = 0; f < faceCount; f++) {
                                 long fOff = (long) f * PulledFormats.TERRAIN_FACE_SIZE;
                                 long wPos = Integer.toUnsignedLong(MemoryUtil.memGetInt(addr + fOff));
                                 long wRgb = Byte.toUnsignedLong(MemoryUtil.memGetByte(addr + fOff + 5L))
@@ -640,9 +701,13 @@ public final class ChunkRenderClientHarnessSuite implements ClientSliceSuite {
                                     | (Byte.toUnsignedLong(MemoryUtil.memGetByte(addr + fOff + 7L)) << 16);
                                 long wBrt = Integer.toUnsignedLong(MemoryUtil.memGetInt(addr + fOff + 8L));
                                 long wLgt = MemoryUtil.memGetLong(addr + fOff + 12L);
-                                long wBq = Integer.toUnsignedLong(MemoryUtil.memGetInt(addr + fOff + 20L));
-                                checksum = Long.rotateLeft(checksum ^ wPos ^ (wRgb << 24) ^ (wBrt << 32), 9) ^ wLgt ^ wBq;
+                                long h = (wPos ^ (wRgb << 24) ^ (wBrt << 32) ^ Long.rotateLeft(wLgt, 17)) * 0xBF58476D1CE4E5B9L;
+                                h = (h ^ (h >>> 30)) * 0x94D049BB133111EBL;
+                                h ^= (h >>> 31);
+                                faceSum += h;
+                                faceXor ^= h;
                             }
+                            checksum = Long.rotateLeft(checksum ^ faceSum, 9) ^ faceXor;
                         }
 
                         ByteBuffer ib = mesh.indexBuffer();

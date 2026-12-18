@@ -353,6 +353,14 @@ class ShaderFfmParityTest {
         assertTrue(clientMixins.contains("client.shader.GlslCompilerMixin"));
     }
 
+    @Test
+    void unboundVanillaTerrainShaderPreservesSampleNearestAndRgssUntouched() {
+        String vanillaTerrainSnippet =
+            "vec4 color = (UseRgss == 1 ? sampleRGSS(Sampler0, texCoord0, 1.0f / TextureSize) : sampleNearest(Sampler0, texCoord0, 1.0f / TextureSize)) * vertexColor;";
+        String adapted = AnvilShaderpackLoader.maybeAdaptBoundPackSource(vanillaTerrainSnippet);
+        assertEquals(vanillaTerrainSnippet, adapted);
+    }
+
     private static void verifyIncludeCycleMissingIncludeAndBufferTooSmall(ShaderNative api) {
         Map<String, byte[]> cycleMap = new LinkedHashMap<>();
         cycleMap.put("shaders/a.glsl", "#include \"/b.glsl\"\n".getBytes(StandardCharsets.UTF_8));

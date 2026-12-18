@@ -143,7 +143,6 @@ public final class AnvilTerrainMesher {
             BlockState airState = Blocks.AIR.defaultBlockState();
             BlockPos.MutableBlockPos scratchPos = scratch.scratchPos;
 
-            final boolean lightweightMode = !AnvilChunkRenderBridge.isStrictParity();
             final int[] counts = scratch.stagingCounts;
             counts[0] = 0;
             counts[1] = 0;
@@ -251,7 +250,6 @@ public final class AnvilTerrainMesher {
                                     stageModelBlock(
                                         scratch,
                                         hooks,
-                                        lightweightMode,
                                         ambientOcclusion,
                                         cutoutLeaves,
                                         blockModelSet,
@@ -300,13 +298,10 @@ public final class AnvilTerrainMesher {
             for (int d = 0; d < 6; d++) {
                 cfgSeg.set(ValueLayout.JAVA_INT, 4L + (long) d * 4L, Float.floatToRawIntBits(cardinal.byFace(DIRECTIONS[d])));
             }
-            boolean bucketFaces = lightweightMode && scratch.exoticFallbackCount == 0 && !hasAdditional;
+            boolean bucketFaces = scratch.exoticFallbackCount == 0 && !hasAdditional;
             int cfgFlags = ChunkRenderLayouts.ANVIL_MESH_CFG_FLAG_RAW_LIGHT_MSB;
             if (bucketFaces) {
                 cfgFlags |= ChunkRenderLayouts.ANVIL_MESH_CFG_FLAG_BUCKET_FACES;
-            }
-            if (lightweightMode) {
-                cfgFlags |= ChunkRenderLayouts.ANVIL_MESH_CFG_FLAG_LIGHTWEIGHT_CULL;
             }
             cfgSeg.set(ValueLayout.JAVA_INT, 28L, AnvilChunkRenderBridge.meshFaultModeOverride());
             cfgSeg.set(ValueLayout.JAVA_INT, 32L, cfgFlags);
@@ -483,7 +478,6 @@ public final class AnvilTerrainMesher {
     private static void stageModelBlock(
         ChunkRenderScratchPool.ThreadScratch scratch,
         ClientPlatformHooks hooks,
-        boolean lightweightMode,
         boolean ambientOcclusion,
         boolean cutoutLeaves,
         BlockStateModelSet blockModelSet,
@@ -524,38 +518,6 @@ public final class AnvilTerrainMesher {
         }
         if ((flagsArr[centerIdx + 1] & (1 << (ChunkRenderLayouts.ANVIL_VOXEL_OPAQUE_FACE_SHIFT + 4))) != 0) {
             occ6 |= 32;
-        }
-
-        int fastCulled6 = 0;
-        if (lightweightMode && occ6 != 0x3F) {
-            short cFlags = flagsArr[centerIdx];
-            if ((cFlags & ChunkRenderLayouts.ANVIL_VOXEL_FLAG_LEAVES) != 0) {
-                for (int d = 0; d < 6; d++) {
-                    int bit = 1 << d;
-                    if ((occ6 & bit) != 0) {
-                        continue;
-                    }
-                    int step = DIR_GRID_STEPS[d];
-                    if ((flagsArr[centerIdx + step] & ChunkRenderLayouts.ANVIL_VOXEL_FLAG_LEAVES) != 0) {
-                        int oppBit = 1 << (ChunkRenderLayouts.ANVIL_VOXEL_OPAQUE_FACE_SHIFT + (d ^ 1));
-                        if ((flagsArr[centerIdx + (step << 1)] & (ChunkRenderLayouts.ANVIL_VOXEL_FLAG_LEAVES | oppBit)) != 0) {
-                            fastCulled6 |= bit;
-                            occ6 |= bit;
-                        }
-                    }
-                }
-            } else if ((cFlags & ChunkRenderLayouts.ANVIL_VOXEL_FLAG_GLASS_LIKE) != 0) {
-                for (int d = 0; d < 6; d++) {
-                    int bit = 1 << d;
-                    if ((occ6 & bit) != 0) {
-                        continue;
-                    }
-                    if (states[centerIdx + DIR_GRID_STEPS[d]] == state) {
-                        fastCulled6 |= bit;
-                        occ6 |= bit;
-                    }
-                }
-            }
         }
 
         BlockStateModel model = blockModelSet.get(state);
@@ -635,9 +597,6 @@ public final class AnvilTerrainMesher {
 
             for (int d = 0; d < 6; d++) {
                 int dirBit = 1 << d;
-                if ((fastCulled6 & dirBit) != 0) {
-                    continue;
-                }
                 if ((faceCheckValidMask & dirBit) != 0 && (faceShouldRenderMask & dirBit) == 0) {
                     continue;
                 }
@@ -744,7 +703,9 @@ public final class AnvilTerrainMesher {
                         | ((meta & ChunkRenderScratchPool.SLOT_META_NO_NOMINAL_BIT) != 0L
                             ? ChunkRenderLayouts.ANVIL_QUAD_EXT_NO_NOMINAL_DIR
                             : 0)
-                        | (hasOffset ? ChunkRenderLayouts.ANVIL_QUAD_EXT_UNBUCKETED : 0);
+                        | ((hasOffset || (meta & ChunkRenderScratchPool.SLOT_META_OUTER_PLANE_BIT) == 0L)
+                            ? ChunkRenderLayouts.ANVIL_QUAD_EXT_UNBUCKETED
+                            : 0);
 
                     writeStagedModelQuad(
                         scratch,

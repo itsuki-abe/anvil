@@ -1,6 +1,5 @@
 package dev.itsuki.anvil.client.culling;
 
-import dev.itsuki.anvil.AnvilStrictParity;
 import dev.itsuki.anvil.client.chunkrender.AnvilRenderSectionEpochs;
 
 import dev.itsuki.anvil.nativebridge.AnvilLayouts;
@@ -724,8 +723,9 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
 
         if (needGraphRebuild) {
             boolean runSync = !this.graphCacheValid
+                || this.graphDirty
+                || viewDistance <= 24
                 || this.forceSyncNextRebuild
-                || AnvilStrictParity.isEnabled()
                 || faultMode != this.cachedFaultMode
                 || smartCull != this.cachedSmartCull
                 || viewDistance != this.cachedViewDistance
@@ -874,36 +874,34 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
             double offCamX = fCamX;
             double offCamY = fCamY;
             double offCamZ = fCamZ;
-            if (AnvilStrictParity.isEnabled()) {
-                double cubeX1 = Math.floor(offCamX / 8.0D) * 8.0D;
-                double cubeY1 = Math.floor(offCamY / 8.0D) * 8.0D;
-                double cubeZ1 = Math.floor(offCamZ / 8.0D) * 8.0D;
-                double cubeX2 = Math.ceil(offCamX / 8.0D) * 8.0D;
-                double cubeY2 = Math.ceil(offCamY / 8.0D) * 8.0D;
-                double cubeZ2 = Math.ceil(offCamZ / 8.0D) * 8.0D;
-                float vx = viewVector.x();
-                float vy = viewVector.y();
-                float vz = viewVector.z();
-                int offSteps = 0;
-                while (!isBoxFullyInsideFrustum(
-                    pl,
-                    (float) (cubeX1 - offCamX),
-                    (float) (cubeY1 - offCamY),
-                    (float) (cubeZ1 - offCamZ),
-                    (float) (cubeX2 - offCamX),
-                    (float) (cubeY2 - offCamY),
-                    (float) (cubeZ2 - offCamZ)
-                )) {
-                    if (offSteps >= 4096) {
-                        return false;
-                    }
-                    offSteps++;
-                    offCamX -= (double) (vx * 4.0F);
-                    offCamY -= (double) (vy * 4.0F);
-                    offCamZ -= (double) (vz * 4.0F);
-                    if (!Double.isFinite(offCamX) || !Double.isFinite(offCamY) || !Double.isFinite(offCamZ)) {
-                        return false;
-                    }
+            double cubeX1 = Math.floor(offCamX / 8.0D) * 8.0D;
+            double cubeY1 = Math.floor(offCamY / 8.0D) * 8.0D;
+            double cubeZ1 = Math.floor(offCamZ / 8.0D) * 8.0D;
+            double cubeX2 = Math.ceil(offCamX / 8.0D) * 8.0D;
+            double cubeY2 = Math.ceil(offCamY / 8.0D) * 8.0D;
+            double cubeZ2 = Math.ceil(offCamZ / 8.0D) * 8.0D;
+            float vx = viewVector.x();
+            float vy = viewVector.y();
+            float vz = viewVector.z();
+            int offSteps = 0;
+            while (!isBoxFullyInsideFrustum(
+                pl,
+                (float) (cubeX1 - offCamX),
+                (float) (cubeY1 - offCamY),
+                (float) (cubeZ1 - offCamZ),
+                (float) (cubeX2 - offCamX),
+                (float) (cubeY2 - offCamY),
+                (float) (cubeZ2 - offCamZ)
+            )) {
+                if (offSteps >= 4096) {
+                    return false;
+                }
+                offSteps++;
+                offCamX -= (double) (vx * 4.0F);
+                offCamY -= (double) (vy * 4.0F);
+                offCamZ -= (double) (vz * 4.0F);
+                if (!Double.isFinite(offCamX) || !Double.isFinite(offCamY) || !Double.isFinite(offCamZ)) {
+                    return false;
                 }
             }
             float p0x = pl[0], p0y = pl[1], p0z = pl[2];

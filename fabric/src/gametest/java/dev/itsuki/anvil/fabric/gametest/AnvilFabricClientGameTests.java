@@ -3,7 +3,6 @@ package dev.itsuki.anvil.fabric.gametest;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.device.DeviceInfo;
-import dev.itsuki.anvil.AnvilStrictParity;
 import dev.itsuki.anvil.harness.client.AnvilClientHarnessRunner;
 import dev.itsuki.anvil.harness.client.ClientSliceSuite;
 import dev.itsuki.anvil.harness.client.DeterministicClientScene;
@@ -30,12 +29,7 @@ import net.minecraft.server.level.ServerPlayer;
 public final class AnvilFabricClientGameTests implements FabricClientGameTest {
     @Override
     public void runTest(ClientGameTestContext context) {
-        AnvilStrictParity.setRuntimeOverride(true);
-        try {
-            runStrictParityTest(context);
-        } finally {
-            AnvilStrictParity.setRuntimeOverride(false);
-        }
+        runStrictParityTest(context);
     }
 
     private void runStrictParityTest(ClientGameTestContext context) {

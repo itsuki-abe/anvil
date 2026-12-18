@@ -1,6 +1,5 @@
 package dev.itsuki.anvil.client.chunkrender;
 
-import dev.itsuki.anvil.AnvilStrictParity;
 
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.VertexSorting;
@@ -86,10 +85,6 @@ public final class AnvilChunkRenderBridge {
 
     public static void setMeshFaultModeOverride(int faultMode) {
         meshFaultModeOverride = faultMode;
-    }
-
-    public static boolean isStrictParity() {
-        return AnvilStrictParity.isEnabled();
     }
 
     static int meshFaultModeOverride() {

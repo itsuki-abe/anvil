@@ -69,7 +69,6 @@ for backend in "${BACKENDS[@]}"; do
 	echo "[client-verify] Running :fabric:runClientGameTest (mode=${RENDER_MODE}, backend=${backend})..."
 	./gradlew :fabric:runClientGameTest --rerun \
 		"-Danvil.client.graphicsBackend=${backend}" \
-		"-Danvil.strictParity=true" \
 		"${EXTRA_GRADLE_ARGS[@]}"
 	shopt -s nullglob
 	for rpt in fabric/runs/clientGameTest/anvil-bench-client-*-fabric-"${backend}".json; do
