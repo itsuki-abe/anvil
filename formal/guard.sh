@@ -167,6 +167,15 @@ YAML
 
     sed -i '/anvil_mesh_compile_section_quads/d' common/src/test/java/dev/itsuki/anvil/FormalSpecsParityTest.java
     expect_guard 1 'ffm_symbol anvil_mesh_compile_section_quads'
+
+    cat > scripts/verify-all.sh << 'FAKEHD'
+#!/usr/bin/env bash
+set -euo pipefail
+cat << 'INNER' >/dev/null
+./scripts/verify-formal.sh --skip-gradle
+INNER
+FAKEHD
+    expect_guard 1 'call_script scripts/verify-formal.sh'
   ) || rc=$?
   rm -rf "$tmp"
   return "$rc"
@@ -306,6 +315,19 @@ obligations() {
       ;;
     *.sh)
       git show "$1:$2" | awk '
+        heredoc_end != "" {
+          line_hd = $0
+          sub(/^[[:space:]]+/, "", line_hd)
+          if (line_hd == heredoc_end) heredoc_end = ""
+          next
+        }
+        match($0, /<<-?[[:space:]]*[\047"]?[A-Za-z_][A-Za-z0-9_]*[\047"]?/) && $0 !~ /<<</ {
+          hd = substr($0, RSTART, RLENGTH)
+          sub(/^<<-?[[:space:]]*[\047"]?/, "", hd)
+          sub(/[\047"]?$/, "", hd)
+          heredoc_end = hd
+          next
+        }
         /^[[:space:]]*(#|$)/ {next}
         /^[[:space:]]*(set|export|cd|echo|printf|true|:)([[:space:]]|$)/ {next}
         /^exit([[:space:]]+0)?([;[:space:]]|$)/ {disabled=1; next}

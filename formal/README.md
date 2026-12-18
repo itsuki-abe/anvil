@@ -10,7 +10,7 @@ Run inside `nix develop`:
 nix develop -c ./scripts/verify-formal.sh
 ```
 
-`scripts/verify-formal.sh` verifies SHA-256 digests of Lean `4.19.0` and `tla2tools` `1.7.4`, checks zero `sorry`/`axiom` tokens across all eighty-nine theorems and lemmas and `formal/guard.sh` obligation retention (twenty self-test checks covering `.github/workflows/*.yml`, `scripts/verify-all.sh`, `scripts/verify-formal.sh`, `formal/lean/*.lean`, `formal/tla/*.tla`, `formal/tla/*.cfg`, and `FormalSpecsParityTest.java`), compiles and executes all three Lean 4 proof modules with `-DwarningAsError=true` to emit fresh JSON test vectors into `$ANVIL_FORMAL_CASES`, exhaustively model-checks all three TLA+ specifications plus four negative-control mutations, and runs `dev.itsuki.anvil.FormalSpecsParityTest` against live Java and Zig FFM kernels.
+`scripts/verify-formal.sh` verifies SHA-256 digests of Lean `4.19.0` and `tla2tools` `1.7.4`, checks zero `sorry`/`axiom` tokens across all eighty-nine theorems and lemmas and `formal/guard.sh` obligation retention (twenty-one self-test checks covering `.github/workflows/*.yml`, `scripts/verify-all.sh`, `scripts/verify-formal.sh`, `formal/lean/*.lean`, `formal/tla/*.tla`, `formal/tla/*.cfg`, and `FormalSpecsParityTest.java`), compiles and executes all three Lean 4 proof modules with `-DwarningAsError=true` to emit fresh JSON test vectors into `$ANVIL_FORMAL_CASES`, exhaustively model-checks all three TLA+ specifications plus four negative-control mutations, and runs `dev.itsuki.anvil.FormalSpecsParityTest` against live Java and Zig FFM kernels.
 
 ## TLA+ state-machine & concurrency specifications (`formal/tla/`)
 
