@@ -16,18 +16,18 @@
   "fault_controls_passed": 3,
   "measured_pairs": 7,
   "fallback_java_ms": {
-    "median": 37.1689,
-    "min": 24.8539,
-    "max": 54.0675,
-    "samples": [54.0675, 37.2573, 37.1689, 38.6134, 34.2790, 35.6589, 24.8539]
+    "median": 32.5026,
+    "min": 31.4474,
+    "max": 34.0619,
+    "samples": [33.6070, 32.1850, 32.5026, 31.8238, 31.4474, 33.5725, 34.0619]
   },
   "active_native_ms": {
-    "median": 15.9985,
-    "min": 11.9094,
-    "max": 18.7812,
-    "samples": [16.9912, 16.4259, 18.7812, 15.9985, 12.0158, 11.9094, 11.9905]
+    "median": 14.0970,
+    "min": 12.9595,
+    "max": 18.7618,
+    "samples": [18.7618, 18.4150, 15.7992, 14.0970, 13.5397, 13.1641, 12.9595]
   },
-  "speedup_ratio": 2.3233,
+  "speedup_ratio": 2.3056,
   "work_counters": {
     "live_sections_compiled": 16,
     "live_quads_input": 19734,
@@ -37,8 +37,8 @@
     "live_mesh_simd_batches_evaluated": 2465,
     "live_visgraphs_resolved": 16,
     "live_bfs_voxels_visited": 21012,
-    "live_sort_batches_executed": 787,
-    "live_quads_sorted": 69202,
+    "live_sort_batches_executed": 810,
+    "live_quads_sorted": 71226,
     "sections_compiled": 560,
     "quads_input": 568344,
     "quads_culled": 407568,

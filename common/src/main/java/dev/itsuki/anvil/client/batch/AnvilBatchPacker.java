@@ -19,7 +19,6 @@ import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.model.geom.builders.UVPair;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
-import org.lwjgl.system.MemoryUtil;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.Direction;
 import net.minecraft.util.ARGB;
@@ -266,26 +265,6 @@ public final class AnvilBatchPacker {
         int colorArgb,
         int overlayCoords
     ) {
-        if (IS_LITTLE_ENDIAN && baseAddr != 0L) {
-            long addr = baseAddr + ((long) index << 7);
-            MemoryUtil.memPutLong(addr, tmpl[tmplOffset]);
-            MemoryUtil.memPutLong(addr + 8L, tmpl[tmplOffset + 1]);
-            MemoryUtil.memPutLong(addr + 16L, tmpl[tmplOffset + 2]);
-            MemoryUtil.memPutLong(addr + 24L, tmpl[tmplOffset + 3]);
-            MemoryUtil.memPutLong(addr + 32L, tmpl[tmplOffset + 4]);
-            MemoryUtil.memPutLong(addr + 40L, tmpl[tmplOffset + 5]);
-            MemoryUtil.memPutLong(addr + 48L, tmpl[tmplOffset + 6]);
-            MemoryUtil.memPutLong(addr + 56L, tmpl[tmplOffset + 7]);
-            MemoryUtil.memPutLong(addr + 64L, tmpl[tmplOffset + 8]);
-            MemoryUtil.memPutLong(addr + 72L, tmpl[tmplOffset + 9]);
-            MemoryUtil.memPutLong(addr + 80L, packIntPairLE(light0, light1));
-            MemoryUtil.memPutLong(addr + 88L, packIntPairLE(light2, light3));
-            MemoryUtil.memPutLong(addr + 96L, packIntPairLE((int) b0, (int) b1));
-            MemoryUtil.memPutLong(addr + 104L, packIntPairLE((int) b2, (int) b3));
-            MemoryUtil.memPutLong(addr + 112L, packIntPairLE(colorArgb, overlayCoords));
-            MemoryUtil.memPutLong(addr + 120L, tmpl[tmplOffset + 10]);
-            return;
-        }
         int base = index << 7;
         buf.putLong(base, tmpl[tmplOffset]);
         buf.putLong(base + 8, tmpl[tmplOffset + 1]);
@@ -297,16 +276,11 @@ public final class AnvilBatchPacker {
         buf.putLong(base + 56, tmpl[tmplOffset + 7]);
         buf.putLong(base + 64, tmpl[tmplOffset + 8]);
         buf.putLong(base + 72, tmpl[tmplOffset + 9]);
-        buf.putInt(base + 80, light0);
-        buf.putInt(base + 84, light1);
-        buf.putInt(base + 88, light2);
-        buf.putInt(base + 92, light3);
-        buf.putInt(base + 96, (int) b0);
-        buf.putInt(base + 100, (int) b1);
-        buf.putInt(base + 104, (int) b2);
-        buf.putInt(base + 108, (int) b3);
-        buf.putInt(base + 112, colorArgb);
-        buf.putInt(base + 116, overlayCoords);
+        buf.putLong(base + 80, packIntPairLE(light0, light1));
+        buf.putLong(base + 88, packIntPairLE(light2, light3));
+        buf.putLong(base + 96, packIntPairLE((int) b0, (int) b1));
+        buf.putLong(base + 104, packIntPairLE((int) b2, (int) b3));
+        buf.putLong(base + 112, packIntPairLE(colorArgb, overlayCoords));
         buf.putLong(base + 120, tmpl[tmplOffset + 10]);
     }
 
@@ -351,26 +325,7 @@ public final class AnvilBatchPacker {
         Vector3fc p1 = quad.position1();
         Vector3fc p2 = quad.position2();
         Vector3fc p3 = quad.position3();
-        if (IS_LITTLE_ENDIAN && baseAddr != 0L) {
-            long addr = baseAddr + ((long) index << 7);
-            MemoryUtil.memPutLong(addr, packIntPairLE(Float.floatToRawIntBits(p0.x()), Float.floatToRawIntBits(p0.y())));
-            MemoryUtil.memPutLong(addr + 8L, packIntPairLE(Float.floatToRawIntBits(p0.z()), Float.floatToRawIntBits(p1.x())));
-            MemoryUtil.memPutLong(addr + 16L, packIntPairLE(Float.floatToRawIntBits(p1.y()), Float.floatToRawIntBits(p1.z())));
-            MemoryUtil.memPutLong(addr + 24L, packIntPairLE(Float.floatToRawIntBits(p2.x()), Float.floatToRawIntBits(p2.y())));
-            MemoryUtil.memPutLong(addr + 32L, packIntPairLE(Float.floatToRawIntBits(p2.z()), Float.floatToRawIntBits(p3.x())));
-            MemoryUtil.memPutLong(addr + 40L, packIntPairLE(Float.floatToRawIntBits(p3.y()), Float.floatToRawIntBits(p3.z())));
-            MemoryUtil.memPutLong(addr + 48L, quad.packedUV0());
-            MemoryUtil.memPutLong(addr + 56L, quad.packedUV1());
-            MemoryUtil.memPutLong(addr + 64L, quad.packedUV2());
-            MemoryUtil.memPutLong(addr + 72L, quad.packedUV3());
-            MemoryUtil.memPutLong(addr + 80L, packIntPairLE(light0, light1));
-            MemoryUtil.memPutLong(addr + 88L, packIntPairLE(light2, light3));
-            MemoryUtil.memPutLong(addr + 96L, packIntPairLE((int) b0, (int) b1));
-            MemoryUtil.memPutLong(addr + 104L, packIntPairLE((int) b2, (int) b3));
-            MemoryUtil.memPutLong(addr + 112L, packIntPairLE(colorArgb, overlayCoords));
-            MemoryUtil.memPutLong(addr + 120L, packIntPairLE(quad.materialInfo().lightEmission(), quad.direction().ordinal()));
-            return;
-        }
+
 
         int base = index << 7;
         buf.putFloat(base, p0.x());
@@ -860,49 +815,26 @@ public final class AnvilBatchPacker {
             long brightPair = packIntPairLE(255, 255);
             long colorOverlayPair = packIntPairLE(colorArgb, overlay);
 
-            if (IS_LITTLE_ENDIAN && baseAddr != 0L) {
-                long addr = baseAddr;
-                for (int i = 0; i < polyCount; i++) {
-                    int tOff = i * 11;
-                    MemoryUtil.memPutLong(addr, cubeTemplate[tOff]);
-                    MemoryUtil.memPutLong(addr + 8L, cubeTemplate[tOff + 1]);
-                    MemoryUtil.memPutLong(addr + 16L, cubeTemplate[tOff + 2]);
-                    MemoryUtil.memPutLong(addr + 24L, cubeTemplate[tOff + 3]);
-                    MemoryUtil.memPutLong(addr + 32L, cubeTemplate[tOff + 4]);
-                    MemoryUtil.memPutLong(addr + 40L, cubeTemplate[tOff + 5]);
-                    MemoryUtil.memPutLong(addr + 48L, cubeTemplate[tOff + 6]);
-                    MemoryUtil.memPutLong(addr + 56L, cubeTemplate[tOff + 7]);
-                    MemoryUtil.memPutLong(addr + 64L, cubeTemplate[tOff + 8]);
-                    MemoryUtil.memPutLong(addr + 72L, cubeTemplate[tOff + 9]);
-                    MemoryUtil.memPutLong(addr + 80L, lightPair);
-                    MemoryUtil.memPutLong(addr + 88L, lightPair);
-                    MemoryUtil.memPutLong(addr + 96L, brightPair);
-                    MemoryUtil.memPutLong(addr + 104L, brightPair);
-                    MemoryUtil.memPutLong(addr + 112L, colorOverlayPair);
-                    MemoryUtil.memPutLong(addr + 120L, cubeTemplate[tOff + 10]);
-                    addr += 128L;
-                }
-            } else {
-                short fullBright = (short) 255;
-                for (int i = 0; i < polyCount; i++) {
-                    stageTemplateBuf(
-                        stagedBuf,
-                        0L,
-                        i,
-                        cubeTemplate,
-                        i * 11,
-                        light,
-                        light,
-                        light,
-                        light,
-                        fullBright,
-                        fullBright,
-                        fullBright,
-                        fullBright,
-                        colorArgb,
-                        overlay
-                    );
-                }
+            int bOff = 0;
+            for (int i = 0; i < polyCount; i++) {
+                int tOff = i * 11;
+                stagedBuf.putLong(bOff, cubeTemplate[tOff]);
+                stagedBuf.putLong(bOff + 8, cubeTemplate[tOff + 1]);
+                stagedBuf.putLong(bOff + 16, cubeTemplate[tOff + 2]);
+                stagedBuf.putLong(bOff + 24, cubeTemplate[tOff + 3]);
+                stagedBuf.putLong(bOff + 32, cubeTemplate[tOff + 4]);
+                stagedBuf.putLong(bOff + 40, cubeTemplate[tOff + 5]);
+                stagedBuf.putLong(bOff + 48, cubeTemplate[tOff + 6]);
+                stagedBuf.putLong(bOff + 56, cubeTemplate[tOff + 7]);
+                stagedBuf.putLong(bOff + 64, cubeTemplate[tOff + 8]);
+                stagedBuf.putLong(bOff + 72, cubeTemplate[tOff + 9]);
+                stagedBuf.putLong(bOff + 80, lightPair);
+                stagedBuf.putLong(bOff + 88, lightPair);
+                stagedBuf.putLong(bOff + 96, brightPair);
+                stagedBuf.putLong(bOff + 104, brightPair);
+                stagedBuf.putLong(bOff + 112, colorOverlayPair);
+                stagedBuf.putLong(bOff + 120, cubeTemplate[tOff + 10]);
+                bOff += 128;
             }
 
             long dstAddr = bb.anvil$reserveBatchQuads(polyCount);

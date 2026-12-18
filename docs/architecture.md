@@ -1,6 +1,6 @@
 # Anvil architecture
 
-Anvil replaces allocation-heavy Minecraft `26.4` Java loops with pure Zig `0.16.0` kernels over off-heap memory segments. C-ABI version `4` exports forty-six active native entrypoints across ten modules. Headless Fabric `26.4` and NeoForge `26.4.0.25-beta` `GameTestServer` runs verify all six server and shared modules together. Headless Wayland `weston` `ClientGameTest` runs on Fabric via `:fabric:runClientGameTest` verify all ten modules together on Vulkan 1.4 and OpenGL 4.6 Core across Intel UHD Graphics 730 hardware and Mesa `llvmpipe` and `Lavapipe` software drivers, while NeoForge runs `:neoforge:runGameTestServer` plus dual-loader bytecode and FFM parity verification.
+Anvil replaces allocation-heavy Minecraft `26.4` Java loops with pure Zig `0.16.0` kernels over off-heap memory segments. C-ABI version `4` exports forty-nine active native entrypoints across ten modules. Headless Fabric `26.4` and NeoForge `26.4.0.25-beta` `GameTestServer` runs verify all six server and shared modules together. Headless Wayland `weston` `ClientGameTest` runs on Fabric via `:fabric:runClientGameTest` verify all ten modules together on Vulkan 1.4 and OpenGL 4.6 Core across Intel UHD Graphics 730 hardware and Mesa `llvmpipe` and `Lavapipe` software drivers, while NeoForge runs `:neoforge:runGameTestServer` plus dual-loader bytecode and FFM parity verification.
 
 ## Why Anvil crosses Java 25 FFM at slab and batch boundaries
 
@@ -27,7 +27,7 @@ Thirteen headers in `native/include/` define C-ABI version `4`. Those headers ar
 Four checks verify struct sizes, alignments, byte offsets, and Mixin bytecode bindings on every build:
 
 1. Zig `comptime` `@sizeOf`, `@alignOf`, and `@offsetOf` assertions in `native/src/abi.zig` and each module `exports.zig` verify every `extern struct` at compile time.
-2. `scripts/verify-c-abi.c` includes all twelve `scripts/abi_checks/verify_*.h` headers. It compiles with `zig cc` and links `libanvil` to verify ABI version `4` and all forty-six exported symbols.
+2. `scripts/verify-c-abi.c` includes all twelve `scripts/abi_checks/verify_*.h` headers. It compiles with `zig cc` and links `libanvil` to verify ABI version `4` and all forty-nine exported symbols.
 3. Ten Java layout classes from `AnvilLayouts` through `ShaderLayouts` run `verifyLayouts()` before `Linker.nativeLinker().downcallHandle` binds native entrypoints.
 4. `scripts/verify-mixin-targets.py` validates every compiled `@Mixin` target class, `@Shadow` member, `@Accessor`, `@Invoker`, and `@Inject` or `@At` method descriptor against both Fabric `26.4` and NeoForge `26.4.0.25-beta` bytecode after passing five self-test controls.
 
@@ -35,9 +35,9 @@ Inside `native/src/spatial/broadphase.zig`, `Engine` tracks native allocations u
 
 `NativeLoader` reads the embedded binary from classpath resource `natives/<targetId>/<libFileName>` and extracts it to `<gameDir>/.anvil/natives/<targetId>/<sha256_prefix16>-<libFileName>`. It writes a sibling temporary file, verifies the SHA-256 digest, and renames the file atomically so concurrent launches never truncate a mapped library. Every Linux `.so` builds with `link_libc = false` and carries zero `DT_NEEDED` entries.
 
-Portable `x86_64` builds compile baseline code at `SSE2` and isolate all `1,015` `ReleaseFast` `%ymm` instructions inside seven dedicated `AVX2` modules gated by `cpu_features.zig` `CPUID` and `XGETBV` checks:
+Portable `x86_64` builds compile baseline code at `SSE2` and isolate all `1,033` `ReleaseFast` `%ymm` instructions inside seven dedicated `AVX2` modules gated by `cpu_features.zig` `CPUID` and `XGETBV` checks:
 
-- `native/src/spatial/avx2_kernels.zig` holds `124` `%ymm` instructions across `scanSectionBucketAvx2`, `sweepSingleRunAvx2`, and `sweepMultiSoaAvx2`.
+- `native/src/spatial/avx2_kernels.zig` holds `142` `%ymm` instructions across `scanSectionBucketAvx2`, `sweepSingleRunAvx2`, `sweepMultiSoaAvx2`, and `avx2_adler32`.
 - `native/src/spatial/avx2_chunkrender.zig` holds `73` `%ymm` instructions in `computeQuadSortKeysAvx2`.
 - `native/src/spatial/avx2_culling.zig` holds `220` `%ymm` instructions across `evaluateFrustum8Avx2` and `evaluateRayPlaneSlab8Avx2`.
 - `native/src/spatial/avx2_batch.zig` holds `179` `%ymm` instructions across `packQuadPairsAvx2`, `scanTransparencySpanAvx2`, `abgrToArgbCopyAvx2`, and `fillRgbaSpanAvx2`.
@@ -113,12 +113,12 @@ When an active shaderpack is configured and uses supported stages, `LevelRendere
 
 ## Module conflict resolution and dynamic Mixin discovery
 
-`ModuleRegistry` evaluates all ten `AnvilModuleId` entries and fifty-seven Mixin classes during `AnvilMixinPlugin.onLoad`:
+`ModuleRegistry` evaluates all ten `AnvilModuleId` entries and eighty Mixin entries during `AnvilMixinPlugin.onLoad`:
 
 1. `-Danvil.disable=true` or `-Danvil.module.<id>=false` sets the module state to `DISABLED_CONFIG`.
 2. Dedicated servers leave all four `clientOnly` modules in `FALLBACK_JAVA` and check both `MixinEnvironment.Side.CLIENT` and `AnvilBootstrap.isClientEnvironment()` so zero `net.minecraft.client.*` Mixins load on servers.
 3. Installed mods listed in `AnvilModuleId.conflictingModIds()` set the owning module state to `YIELDED_CONFLICT`. Server modules yield to `ferritecore`, `lithium`, `c2me`, and `krypton`. Client modules yield `CHUNK_RENDER` to `sodium` and `embeddium`, `CLIENT_CULLING` to `entityculling` and `moreculling`, `BATCH_IMMEDIATE` to `immediatelyfast`, and `SHADER_PIPELINE` to `iris`, `oculus`, and `optifine`. When `CHUNK_RENDER` yields to `sodium` or `embeddium`, `AnvilAnimatedSpriteTracker` and `AnvilShaderPipelineController` also yield because Sodium replaces Vanilla section meshes and terrain buffers.
-4. `ModuleRegistry.discoverDynamicMixins` combines the six static Mixins in `anvil.mixins.json` with fifteen dynamic server Mixins from `META-INF/anvil-mixins/*.txt` and, on GPU clients, thirty-six dynamic client Mixins from `META-INF/anvil-client-mixins/*.txt`.
+4. `ModuleRegistry.discoverDynamicMixins` combines the six static Mixins in `anvil.mixins.json` with twenty-six dynamic server Mixins from `META-INF/anvil-mixins/*.txt` and, on GPU clients, forty-eight dynamic client Mixins from `META-INF/anvil-client-mixins/*.txt`.
 5. `AnvilBootstrap.initializeRuntime` loads `libanvil`, verifies C-ABI v4, creates the shared `AnvilEngine`, and activates six native modules on servers or all ten native modules on GPU clients.
 
 ## Differential parity verification and negative fault controls

@@ -12,20 +12,27 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@main
 
-      - name: Cache Gradle and Zig artifacts
+      - name: Cache Gradle, Zig, and Formal Verification tools
         uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.cache/zig
-          key: anvil-${{ runner.os }}-${{ hashFiles('**/*.gradle*', 'gradle/wrapper/gradle-wrapper.properties', 'gradle.properties', 'native/build.zig*') }}
+            ~/.cache/anvil-formal
+          key: anvil-${{ runner.os }}-${{ hashFiles('**/*.gradle*', 'gradle/wrapper/gradle-wrapper.properties', 'gradle.properties', 'native/build.zig*', 'scripts/verify-formal.sh') }}
           restore-keys: |
             anvil-${{ runner.os }}-
+
+      - name: Check formal proof and invariant retention on pull requests
+        if: github.event_name == 'pull_request'
+        run: ./formal/guard.sh "${{ github.event.pull_request.base.sha }}" HEAD
 
       - name: Run full verification suite
         run: nix develop -c ./scripts/verify-all.sh

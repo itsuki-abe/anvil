@@ -18,34 +18,34 @@
   "passes_per_sample": 64,
   "limiter": "single-core render-thread foreground entity and block-entity state extraction (EntityRenderDispatcher.extractEntity and BlockEntityRenderDispatcher.tryExtractRenderState), GPU block-atlas render-pass encoding for visible water, and FFM section-graph traversal across 2904 ViewArea sections",
   "fallback_java_ms": {
-    "median": 33.7659,
-    "min": 32.9073,
-    "max": 38.4099,
-    "samples": [33.9452, 38.4099, 38.3919, 33.3150, 32.9073, 33.7659, 33.2200]
+    "median": 34.2532,
+    "min": 33.2291,
+    "max": 35.5595,
+    "samples": [35.5595, 33.3929, 33.5098, 34.2532, 34.9992, 33.2291, 35.2722]
   },
   "active_native_ms": {
-    "median": 20.4368,
-    "min": 19.5286,
-    "max": 21.2921,
-    "samples": [19.5771, 20.6375, 19.5286, 21.2921, 19.5339, 20.7914, 20.4368]
+    "median": 17.4393,
+    "min": 16.2534,
+    "max": 27.0667,
+    "samples": [21.8037, 27.0667, 17.0926, 17.4393, 17.4360, 16.2534, 17.6580]
   },
-  "speedup_ratio": 1.6522,
+  "speedup_ratio": 1.9641,
   "cull_graph_only_ms": {
-    "fallback_java_median": 15.9924,
-    "active_native_median": 17.5395,
-    "speedup_ratio": 0.9118
+    "fallback_java_median": 17.5275,
+    "active_native_median": 15.4207,
+    "speedup_ratio": 1.1366
   },
   "work_counters": {
     "pixels_verified": 409920,
     "live_section_traversals_executed": 2,
-    "live_frame_occlusion_culled": 8080,
-    "live_sprites_culled": 126,
+    "live_frame_occlusion_culled": 6480,
+    "live_sprites_culled": 132,
     "live_sprites_uploaded": 2,
     "section_traversals_executed": 448,
     "section_bfs_nodes_popped": 523264,
-    "section_octree_branches_tested": 4480,
-    "visible_sections_emitted": 7168,
-    "nearby_sections_emitted": 7168,
+    "section_octree_branches_tested": 0,
+    "visible_sections_emitted": 8960,
+    "nearby_sections_emitted": 8960,
     "batches_executed": 896,
     "candidates_tested": 43008,
     "frustum_passed": 43008,

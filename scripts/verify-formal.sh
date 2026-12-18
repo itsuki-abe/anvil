@@ -5,13 +5,19 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
 
 SKIP_GRADLE=0
-for arg in "$@"; do
-  case "$arg" in
+CASES_OUT_DIR=""
+while (( $# > 0 )); do
+  case "$1" in
     --skip-gradle)
       SKIP_GRADLE=1
+      shift
+      ;;
+    --cases-out)
+      CASES_OUT_DIR="${2:?missing directory after --cases-out}"
+      shift 2
       ;;
     *)
-      echo "Unknown argument: $arg (supported: --skip-gradle)" >&2
+      echo "Unknown argument: $1 (supported: --skip-gradle, --cases-out <dir>)" >&2
       exit 2
       ;;
   esac
@@ -29,7 +35,11 @@ TLA_URL="https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.j
 TLA_SHA256="936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 
 TMP_WORK="$(mktemp -d "${TMPDIR:-/tmp}/anvil-formal.XXXXXX")"
-export ANVIL_FORMAL_CASES="${TMP_WORK}/cases"
+if [[ -n "${CASES_OUT_DIR}" ]]; then
+  export ANVIL_FORMAL_CASES="${CASES_OUT_DIR}"
+else
+  export ANVIL_FORMAL_CASES="${TMP_WORK}/cases"
+fi
 mkdir -p "${ANVIL_FORMAL_CASES}" "${CACHE_DIR}"
 trap 'rm -rf "${TMP_WORK}"' EXIT
 

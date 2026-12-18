@@ -1,10 +1,10 @@
 # Anvil
 
-Anvil is an optimization mod for Minecraft `26.4` on Fabric and NeoForge. It runs ten subsystems in a zero-libc Zig `0.16.0` shared library connected through the Java 25 Foreign Function and Memory API. Six server and shared modules accelerate entity broadphase queries, `VoxelShape` collisions, Perlin noise volumes, block light propagation, JSON data-pack parsing, and network packet codecs. Four client modules accelerate SIMD terrain section meshing, chunk `VisGraph` flood-fill, translucent quad sorting, `SectionOcclusionGraph` Octree traversal, animated sprite upload culling, frustum and voxel DDA occlusion culling, immediate vertex packing, `NativeImage` spans, and multi-pass RenderPearl shaderpack execution.
+Anvil is an optimization mod for Minecraft `26.4` on Fabric and NeoForge. It runs ten subsystems in a zero-libc Zig `0.16.0` shared library connected through the Java 25 Foreign Function and Memory API. Six server and shared modules accelerate `StateHolder` neighbor tables, entity broadphase queries, chunk-cached `BlockCollisions` and `VoxelShape` collisions, `PerlinNoise` and `SmearedPerlinNoise` (`BlendedNoise`) 3D volumes, `BlockLightEngine` and `SkyLightEngine` propagation, single-pass Redstone wire networks, JSON data-pack parsing, and dynamic-Huffman `zlib` plus zero-copy `AES/CFB8` packet codecs. Four client modules accelerate SIMD terrain section meshing, chunk `VisGraph` flood-fill, translucent quad sorting, `SectionOcclusionGraph` Octree traversal, animated sprite upload culling, frustum and voxel DDA occlusion culling, immediate vertex packing, `NativeImage` spans, and multi-pass RenderPearl shaderpack execution.
 
 ## Build and verify
 
-Enter the pinned Nix shell and run all six verification gates with one command:
+Enter the pinned Nix shell and run all seven verification gates with one command:
 
 ```bash
 nix develop -c ./scripts/verify-all.sh
@@ -30,34 +30,34 @@ nix develop -c ./gradlew :fabric:build :neoforge:build
 
 The build writes two production JARs that bundle all six native targets and exclude test classes:
 
-- `fabric/build/libs/anvil-fabric-26.4-0.1.0.jar` is `1,442,447` bytes and targets Fabric Loader `0.20.1` or newer with Fabric API `0.169.3+26.4`.
-- `neoforge/build/libs/anvil-neoforge-26.4-0.1.0.jar` is `1,441,029` bytes and targets NeoForge `26.4.0.25-beta` or newer.
+- `fabric/build/libs/anvil-fabric-26.4-0.1.0.jar` is `1,677,621` bytes and targets Fabric Loader `0.20.1` or newer with Fabric API `0.169.3+26.4`.
+- `neoforge/build/libs/anvil-neoforge-26.4-0.1.0.jar` is `1,675,387` bytes and targets NeoForge `26.4.0.25-beta` or newer.
 
 ## Supported platforms
 
 Each mod JAR embeds six release binaries under `natives/<os>-<arch>/`:
 
-- `natives/linux-x86_64/libanvil.so` at `311,688` bytes
-- `natives/linux-aarch64/libanvil.so` at `242,440` bytes
-- `natives/windows-x86_64/anvil.dll` at `374,272` bytes
-- `natives/windows-aarch64/anvil.dll` at `234,496` bytes
-- `natives/macos-x86_64/libanvil.dylib` at `303,244` bytes
-- `natives/macos-aarch64/libanvil.dylib` at `267,072` bytes
+- `natives/linux-x86_64/libanvil.so` at `355,464` bytes
+- `natives/linux-aarch64/libanvil.so` at `272,648` bytes
+- `natives/windows-x86_64/anvil.dll` at `419,840` bytes
+- `natives/windows-aarch64/anvil.dll` at `264,192` bytes
+- `natives/macos-x86_64/libanvil.dylib` at `348,573` bytes
+- `natives/macos-aarch64/libanvil.dylib` at `300,160` bytes
 
-At startup, `NativeLoader` hashes the embedded binary with SHA-256 and extracts it into `<gameDir>/.anvil/natives/<targetId>/<sha256_prefix16>-<libFileName>` with an atomic rename. It then resolves all forty-six C-ABI v4 symbols through `SymbolLookup.libraryLookup`. On `x86_64` hosts with `AVX2` enabled in `CPUID` and `XGETBV`, `libanvil` dispatches 256-bit kernels containing `1,015` `%ymm` instructions isolated inside seven `avx2_*.zig` modules. Older `x86_64` hosts stay on baseline `SSE2` instructions. On unsupported operating systems, Anvil moves modules to `FALLBACK_JAVA` and runs Vanilla Java code.
+At startup, `NativeLoader` hashes the embedded binary with SHA-256 and extracts it into `<gameDir>/.anvil/natives/<targetId>/<sha256_prefix16>-<libFileName>` with an atomic rename. It then resolves all forty-nine C-ABI v4 symbols through `SymbolLookup.libraryLookup`. On `x86_64` hosts with `AVX2` enabled in `CPUID` and `XGETBV`, `libanvil` dispatches 256-bit kernels containing `1,033` `%ymm` instructions isolated inside seven `avx2_*.zig` modules. Older `x86_64` hosts stay on baseline `SSE2` instructions. On unsupported operating systems, Anvil moves modules to `FALLBACK_JAVA` and runs Vanilla Java code.
 
 ## Configure modules and conflict yield
 
-`AnvilMixinPlugin` checks environment side, loaded mod IDs, and JVM properties before Mixin injection. Dedicated servers load only the six static Mixins and fifteen dynamic server Mixins while keeping all thirty-six dynamic client Mixins unloaded. When another installed mod owns a domain, Anvil sets that module to `YIELDED_CONFLICT` and skips its Mixins. When `CHUNK_RENDER` yields to `sodium` or `embeddium`, `AnvilAnimatedSpriteTracker` and `AnvilShaderPipelineController` also yield their hooks. When `dynamic_fps` or `fastquit` is loaded, `AnvilDynamicFpsController` or `AnvilFastQuitManager` yields its hooks.
+`AnvilMixinPlugin` checks environment side, loaded mod IDs, and JVM properties before Mixin injection. Dedicated servers load only the six static Mixins and twenty-six dynamic server Mixins while keeping all forty-eight dynamic client Mixins unloaded. When another installed mod owns a domain, Anvil sets that module to `YIELDED_CONFLICT` and skips its Mixins. When `CHUNK_RENDER` yields to `sodium` or `embeddium`, `AnvilAnimatedSpriteTracker` and `AnvilShaderPipelineController` also yield their hooks. When `dynamic_fps` or `fastquit` is loaded, `AnvilDynamicFpsController` or `AnvilFastQuitManager` yields its hooks.
 
 | Module | Server state | GPU client state | Yield mod IDs | Accelerated subsystem |
 | --- | --- | --- | --- | --- |
-| `OFFHEAP_CORE` | `ACTIVE_NATIVE` | `ACTIVE_NATIVE` | `ferritecore` | Native loader, reference-counted engine allocator, FFM arenas, and C-ABI v4 layout checks |
-| `ENTITY_SPATIAL` | `ACTIVE_NATIVE` | `ACTIVE_NATIVE` | `lithium` | Off-heap entity `AABB` broadphase with runtime `AVX2` dispatch and cached `VoxelShape` sweeps |
-| `WORLDGEN_IO` | `ACTIVE_NATIVE` | `ACTIVE_NATIVE` | `c2me` | Zero-ULP SIMD `PerlinNoise.addToVolume` 3D density accumulation |
-| `LIGHTING_REDSTONE` | `ACTIVE_NATIVE` | `ACTIVE_NATIVE` | `lithium` | Off-heap `BlockLightEngine` decrease and increase breadth-first queues |
+| `OFFHEAP_CORE` | `ACTIVE_NATIVE` | `ACTIVE_NATIVE` | `ferritecore`, `modernfix` | Shared `StateHolder` mixed-radix neighbor tables, native loader, reference-counted engine allocator, and C-ABI v4 checks |
+| `ENTITY_SPATIAL` | `ACTIVE_NATIVE` | `ACTIVE_NATIVE` | `lithium` | Off-heap entity `AABB` broadphase with runtime `AVX2` dispatch, chunk-cached `BlockCollisions`, and `VoxelShape` sweeps |
+| `WORLDGEN_IO` | `ACTIVE_NATIVE` | `ACTIVE_NATIVE` | `c2me` | Zero-ULP SIMD `PerlinNoise.addToVolume` and 40-octave `BlendedNoise` (`SmearedPerlinNoise`) 3D density accumulation |
+| `LIGHTING_REDSTONE` | `ACTIVE_NATIVE` | `ACTIVE_NATIVE` | `scalablelux`, `starlight`, `alternate-current` | Off-heap `BlockLightEngine` and `SkyLightEngine` BFS queues plus single-pass 16-bucket Redstone wire network solver |
 | `ASSET_STARTUP` | `ACTIVE_NATIVE` | `ACTIVE_NATIVE` | None | Direct UTF-8 SIMD `StrictJsonParser` tape scanner and `JsonElement` materializer |
-| `NETWORK_CODEC` | `ACTIVE_NATIVE` | `ACTIVE_NATIVE` | `krypton` | Zero-`Unsafe` Netty `Varint21` packet framing and RFC 1950 zlib compression |
+| `NETWORK_CODEC` | `ACTIVE_NATIVE` | `ACTIVE_NATIVE` | `krypton` | Zero-`Unsafe` Netty `Varint21` framing, RFC 1951 dynamic-Huffman zlib with `AVX2` `Adler-32`, and zero-copy `AES/CFB8` packet cipher |
 | `CHUNK_RENDER` | `FALLBACK_JAVA` | `ACTIVE_NATIVE` | `sodium`, `embeddium` | SIMD `SectionCompiler` terrain mesher with Vanilla, Indigo, and NeoForge AO, 4,096-bit `VisGraph` BFS, and `AVX2` quad sort |
 | `CLIENT_CULLING` | `FALLBACK_JAVA` | `ACTIVE_NATIVE` | `entityculling`, `moreculling` | Native `SectionOcclusionGraph` BFS and `AVX2` Octree frustum walk, AOVT block sprite upload culler, nine-ray voxel DDA culler, Dynamic FPS, and FastQuit |
 | `BATCH_IMMEDIATE` | `FALLBACK_JAVA` | `ACTIVE_NATIVE` | `immediatelyfast` | `AVX2` `BakedQuad` pose transform and vertex packer plus `NativeImage` RGBA SIMD kernels |

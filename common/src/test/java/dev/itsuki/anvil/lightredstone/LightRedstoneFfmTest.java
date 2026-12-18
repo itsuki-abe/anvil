@@ -50,15 +50,23 @@ class LightRedstoneFfmTest {
         assertTrue(discovered.contains("lightredstone.RedstoneWireBlockMixin"));
         assertTrue(discovered.contains("lightredstone.DefaultRedstoneWireEvaluatorMixin"));
 
-        ModuleRegistry yieldedReg = new ModuleRegistry();
-        yieldedReg.evaluateEarly("lithium"::equals, key -> null);
-        assertEquals(ModuleState.YIELDED_CONFLICT, yieldedReg.state(AnvilModuleId.LIGHTING_REDSTONE));
-        List<String> yieldedMixins = yieldedReg.discoverDynamicMixins(
-            LightRedstoneFfmTest.class.getClassLoader(),
-            ModuleRegistry.class
-        );
-        if (yieldedMixins != null) {
-            assertFalse(yieldedMixins.stream().anyMatch(m -> m.startsWith("lightredstone.")));
+        ModuleRegistry lithiumReg = new ModuleRegistry();
+        lithiumReg.evaluateEarly("lithium"::equals, key -> null);
+        lithiumReg.activateRuntime(true, "ok");
+        assertEquals(ModuleState.YIELDED_CONFLICT, lithiumReg.state(AnvilModuleId.ENTITY_SPATIAL));
+        assertEquals(ModuleState.ACTIVE_NATIVE, lithiumReg.state(AnvilModuleId.LIGHTING_REDSTONE));
+
+        for (String conflictMod : List.of("scalablelux", "starlight", "alternate-current", "alternate_current")) {
+            ModuleRegistry yieldedReg = new ModuleRegistry();
+            yieldedReg.evaluateEarly(conflictMod::equals, key -> null);
+            assertEquals(ModuleState.YIELDED_CONFLICT, yieldedReg.state(AnvilModuleId.LIGHTING_REDSTONE));
+            List<String> yieldedMixins = yieldedReg.discoverDynamicMixins(
+                LightRedstoneFfmTest.class.getClassLoader(),
+                ModuleRegistry.class
+            );
+            if (yieldedMixins != null) {
+                assertFalse(yieldedMixins.stream().anyMatch(m -> m.startsWith("lightredstone.")));
+            }
         }
 
         Map<String, String> disabledProps = Map.of("anvil.module.lighting_redstone", "false");
