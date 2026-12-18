@@ -28,6 +28,7 @@ public final class WorldgenScratchPool {
 
     public static final class ThreadScratch {
         private final MemorySegment paramsSegment;
+        private final MemorySegment smearedParamsSegment;
         private final MemorySegment statsSegment;
         private MemorySegment valuesSegment;
         private int floatCapacity;
@@ -36,6 +37,10 @@ public final class WorldgenScratchPool {
             Arena auto = Arena.ofAuto();
             this.paramsSegment = auto.allocate(
                 WorldgenLayouts.PERLIN_VOLUME_PARAMS_LAYOUT.byteSize(),
+                WorldgenLayouts.SIMD_BYTE_ALIGNMENT
+            );
+            this.smearedParamsSegment = auto.allocate(
+                WorldgenLayouts.SMEARED_PERLIN_VOLUME_PARAMS_LAYOUT.byteSize(),
                 WorldgenLayouts.SIMD_BYTE_ALIGNMENT
             );
             this.statsSegment = auto.allocate(
@@ -51,6 +56,10 @@ public final class WorldgenScratchPool {
 
         public MemorySegment paramsSegment() {
             return paramsSegment;
+        }
+
+        public MemorySegment smearedParamsSegment() {
+            return smearedParamsSegment;
         }
 
         public MemorySegment statsSegment() {

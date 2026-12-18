@@ -38,6 +38,14 @@ pub const LightBatchConfig = extern struct {
     flags: u64,
 };
 
+pub const SkyCheckNode = extern struct {
+    block_pos: i64,
+    lowest_source_y: i32,
+    max_neighbor_lowest_y: i32,
+    top_section_y: i32,
+    bottom_section_y: i32,
+};
+
 pub const LightStats = extern struct {
     batches_executed: u64,
     nodes_checked: u64,
@@ -65,6 +73,15 @@ comptime {
     std.debug.assert(@offsetOf(LightBatchConfig, "reserved") == 12);
     std.debug.assert(@offsetOf(LightBatchConfig, "work_queue_cap") == 16);
     std.debug.assert(@offsetOf(LightBatchConfig, "flags") == 24);
+
+
+    std.debug.assert(@sizeOf(SkyCheckNode) == 24);
+    std.debug.assert(@alignOf(SkyCheckNode) == 8);
+    std.debug.assert(@offsetOf(SkyCheckNode, "block_pos") == 0);
+    std.debug.assert(@offsetOf(SkyCheckNode, "lowest_source_y") == 8);
+    std.debug.assert(@offsetOf(SkyCheckNode, "max_neighbor_lowest_y") == 12);
+    std.debug.assert(@offsetOf(SkyCheckNode, "top_section_y") == 16);
+    std.debug.assert(@offsetOf(SkyCheckNode, "bottom_section_y") == 20);
 
     std.debug.assert(@sizeOf(LightStats) == 40);
     std.debug.assert(@alignOf(LightStats) == 8);
@@ -543,6 +560,360 @@ pub const LightContext = struct {
                                         packQueueItem(n_sec, n_local, increaseLightFromEmission(neighbor_emission, true)),
                                     );
                                 }
+                            } else if (fault_mode != .skip_decrease_requeue) {
+                                try self.increase_queue.push(
+                                    gpa,
+                                    cfg.work_queue_cap,
+                                    packQueueItem(n_sec, n_local, increaseOnlyOneDirection(neighbor_level, false, opp_dir)),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        while (self.increase_queue.pop()) |item| {
+            work_count +%= 1;
+            local_stats.increase_steps += 1;
+
+            const low: u32 = @truncate(item);
+            const entry: u32 = @truncate(item >> 32);
+            const sec_idx: u32 = low >> 12;
+            const local_idx: u12 = @truncate(low);
+            const from_level: u8 = @intCast(entry & 0xF);
+
+            const sec = &sections[sec_idx];
+            const data_ptr = sec.light_nibbles_2048.?;
+            var stored_level = getNibble(data_ptr, local_idx);
+
+            if ((entry & FLAG_INCREASE_FROM_EMISSION) != 0 and stored_level < from_level) {
+                setNibbleAndMarkDirty(sec, data_ptr, local_idx, from_level, &local_stats);
+                stored_level = from_level;
+            }
+
+            if (stored_level == from_level) {
+                inline for (0..6) |dir_usize| {
+                    const dir: u3 = @intCast(dir_usize);
+                    if ((entry & dirBit(dir)) != 0) {
+                        var n_sec: u32 = undefined;
+                        var n_local: u12 = undefined;
+                        if ((local_idx & AXIS_MASK[dir_usize]) == BOUNDARY_VAL[dir_usize]) {
+                            n_sec = self.neighbors[sec_idx][dir_usize];
+                            n_local = local_idx ^ AXIS_MASK[dir_usize];
+                        } else {
+                            n_sec = sec_idx;
+                            n_local = @intCast(@as(i32, local_idx) + INTERIOR_STEP[dir_usize]);
+                        }
+
+                        if (n_sec == NEIGHBOR_FALLBACK_REQUIRED) {
+                            return error.FallbackRequired;
+                        }
+                        if (n_sec != NEIGHBOR_NOT_STORING) {
+                            const neighbor_sec = &sections[n_sec];
+                            const neighbor_data = neighbor_sec.light_nibbles_2048.?;
+                            const neighbor_stored = getNibble(neighbor_data, n_local);
+
+                            if (@as(i32, from_level) - 1 > @as(i32, neighbor_stored)) {
+                                const opacity = getOpacity(neighbor_sec, n_local);
+                                const attenuation: i32 = if (fault_mode == .wrong_attenuation) 2 else @intCast(opacity);
+                                const new_level_i32: i32 = @as(i32, from_level) - attenuation;
+                                if (new_level_i32 > @as(i32, neighbor_stored)) {
+                                    const new_level: u8 = @intCast(new_level_i32);
+                                    setNibbleAndMarkDirty(neighbor_sec, neighbor_data, n_local, new_level, &local_stats);
+                                    if (new_level > 1) {
+                                        const opp_dir: u3 = dir ^ 1;
+                                        try self.increase_queue.push(
+                                            gpa,
+                                            cfg.work_queue_cap,
+                                            packQueueItem(n_sec, n_local, increaseSkipOneDirection(new_level, true, opp_dir)),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (out_stats) |st| st.* = local_stats;
+        return work_count;
+    }
+
+    pub fn propagateSkyBatch(
+        self: *LightContext,
+        cfg: LightBatchConfig,
+        sections: []LightSectionView,
+        check_nodes: []const SkyCheckNode,
+        out_stats: ?*LightStats,
+    ) LightError!u32 {
+        const fault_mode = LightFaultMode.fromRaw(cfg.fault_mode) orelse return error.InvalidArg;
+        if (cfg.reserved != 0 or cfg.flags != 0) return error.InvalidArg;
+        if (sections.len > MAX_SECTIONS_PER_BATCH) return error.InvalidArg;
+
+        for (sections) |*sec| {
+            if (sec.light_nibbles_2048 == null) return error.InvalidArg;
+            sec.dirty_out = 0;
+        }
+
+        var local_stats: LightStats = .{
+            .batches_executed = 1,
+            .nodes_checked = 0,
+            .decrease_steps = 0,
+            .increase_steps = 0,
+            .nibbles_written = 0,
+        };
+
+        if (check_nodes.len == 0) {
+            if (out_stats) |st| st.* = local_stats;
+            return 0;
+        }
+
+        if (sections.len == 0) {
+            return error.FallbackRequired;
+        }
+
+        const gpa = self.engine.allocator();
+        try self.ensureSectionTables(gpa, sections.len);
+
+        const hash_cap = try nextPow2AtLeast(sections.len * 2, 64);
+        const hash_mask = hash_cap - 1;
+        @memset(self.hash_vals[0..hash_cap], HASH_EMPTY);
+
+        for (sections, 0..) |sec, idx| {
+            var slot: usize = hashSectionPos(sec.section_pos) & hash_mask;
+            while (true) {
+                const existing = self.hash_vals[slot];
+                if (existing == HASH_EMPTY) {
+                    self.hash_keys[slot] = sec.section_pos;
+                    self.hash_vals[slot] = @intCast(idx);
+                    break;
+                }
+                if (self.hash_keys[slot] == sec.section_pos) {
+                    return error.InvalidArg;
+                }
+                slot = (slot + 1) & hash_mask;
+            }
+        }
+
+        for (sections, 0..) |sec, idx| {
+            const sx = bp.unpackSectionX(sec.section_pos);
+            const sy = bp.unpackSectionY(sec.section_pos);
+            const sz = bp.unpackSectionZ(sec.section_pos);
+            const unstaged_mask: u32 = sec.light_on_in_section >> 1;
+
+            inline for (0..6) |dir| {
+                const nx_i64 = @as(i64, sx) + DIR_DX[dir];
+                const ny_i64 = @as(i64, sy) + DIR_DY[dir];
+                const nz_i64 = @as(i64, sz) + DIR_DZ[dir];
+                const missing_code: u32 = if ((unstaged_mask & (@as(u32, 1) << dir)) != 0)
+                    NEIGHBOR_FALLBACK_REQUIRED
+                else
+                    NEIGHBOR_NOT_STORING;
+
+                if (nx_i64 < MIN_SEC_COORD_XZ or nx_i64 > MAX_SEC_COORD_XZ or
+                    nz_i64 < MIN_SEC_COORD_XZ or nz_i64 > MAX_SEC_COORD_XZ or
+                    ny_i64 < MIN_SEC_COORD_Y or ny_i64 > MAX_SEC_COORD_Y)
+                {
+                    self.neighbors[idx][dir] = missing_code;
+                } else {
+                    const adj_key = bp.packSectionPos(@intCast(nx_i64), @intCast(ny_i64), @intCast(nz_i64));
+                    self.neighbors[idx][dir] = self.findSectionIndex(hash_mask, adj_key) orelse missing_code;
+                }
+            }
+        }
+
+        self.decrease_queue.reset();
+        self.increase_queue.reset();
+
+        errdefer {
+            for (sections) |*sec| {
+                sec.dirty_out = 0;
+            }
+        }
+
+        const dir_up: u3 = 1;
+        const remove_top_sky_source_entry: u32 = decreaseAllDirections(15);
+        const remove_sky_source_entry: u32 = decreaseSkipOneDirection(15, dir_up);
+        const add_sky_source_entry: u32 = increaseSkipOneDirection(15, false, dir_up);
+
+        for (check_nodes) |node| {
+            const bx = unpackBlockX(node.block_pos);
+            const by = unpackBlockY(node.block_pos);
+            const bz = unpackBlockZ(node.block_pos);
+            const cx = bx >> 4;
+            const sy_seed = by >> 4;
+            const cz = bz >> 4;
+            if (cx < MIN_SEC_COORD_XZ or cx > MAX_SEC_COORD_XZ or
+                cz < MIN_SEC_COORD_XZ or cz > MAX_SEC_COORD_XZ or
+                sy_seed < MIN_SEC_COORD_Y or sy_seed > MAX_SEC_COORD_Y)
+            {
+                return error.FallbackRequired;
+            }
+            if (node.bottom_section_y < MIN_SEC_COORD_Y or node.top_section_y > MAX_SEC_COORD_Y + 1) {
+                return error.FallbackRequired;
+            }
+
+            const seed_sec_key = bp.packSectionPos(cx, sy_seed, cz);
+            const seed_sec_idx = self.findSectionIndex(hash_mask, seed_sec_key) orelse return error.FallbackRequired;
+
+            const lx: u12 = @intCast(bx & 0xF);
+            const ly: u12 = @intCast(by & 0xF);
+            const lz: u12 = @intCast(bz & 0xF);
+            const local_idx: u12 = (ly << 8) | (lz << 4) | lx;
+
+            local_stats.nodes_checked += 1;
+
+            const seed_sec = &sections[seed_sec_idx];
+            const lowest_source_y: i32 = if ((seed_sec.light_on_in_section & 1) != 0)
+                node.lowest_source_y
+            else
+                std.math.maxInt(i32);
+
+            if (lowest_source_y != std.math.maxInt(i32)) {
+                const bottom_block_y: i64 = @as(i64, node.bottom_section_y) * 16;
+
+                if (@as(i64, lowest_source_y) > bottom_block_y) {
+                    const top_remove_y: i32 = lowest_source_y - 1;
+                    var sy: i32 = top_remove_y >> 4;
+                    if (sy > MAX_SEC_COORD_Y) {
+                        return error.FallbackRequired;
+                    }
+                    remove_loop: while (sy >= node.bottom_section_y) : (sy -= 1) {
+                        const col_sec_key = bp.packSectionPos(cx, sy, cz);
+                        const col_sec_idx = self.findSectionIndex(hash_mask, col_sec_key) orelse return error.FallbackRequired;
+                        const col_sec = &sections[col_sec_idx];
+                        const col_data = col_sec.light_nibbles_2048.?;
+                        const sec_base_y: i32 = sy * 16;
+                        var cy: i32 = @min(sec_base_y + 15, top_remove_y);
+                        while (cy >= sec_base_y) : (cy -= 1) {
+                            const c_ly: u12 = @intCast(cy & 0xF);
+                            const c_local: u12 = (c_ly << 8) | (lz << 4) | lx;
+                            if (getNibble(col_data, c_local) != 15) {
+                                break :remove_loop;
+                            }
+                            setNibbleAndMarkDirty(col_sec, col_data, c_local, 0, &local_stats);
+                            const entry: u32 = if (cy == top_remove_y)
+                                remove_top_sky_source_entry
+                            else
+                                remove_sky_source_entry;
+                            try self.decrease_queue.push(
+                                gpa,
+                                cfg.work_queue_cap,
+                                packQueueItem(col_sec_idx, c_local, entry),
+                            );
+                        }
+                    }
+                }
+
+                const start_y_i64: i64 = @max(@as(i64, lowest_source_y), bottom_block_y);
+                if (start_y_i64 > std.math.maxInt(i32) or start_y_i64 < std.math.minInt(i32)) {
+                    return error.FallbackRequired;
+                }
+                const start_y: i32 = @intCast(start_y_i64);
+                var add_sy: i32 = start_y >> 4;
+                if (add_sy < MIN_SEC_COORD_Y) {
+                    return error.FallbackRequired;
+                }
+                add_loop: while (add_sy < node.top_section_y) : (add_sy += 1) {
+                    const col_sec_key = bp.packSectionPos(cx, add_sy, cz);
+                    const col_sec_idx = self.findSectionIndex(hash_mask, col_sec_key) orelse return error.FallbackRequired;
+                    const col_sec = &sections[col_sec_idx];
+                    const col_data = col_sec.light_nibbles_2048.?;
+                    const sec_base_y: i32 = add_sy * 16;
+                    const sec_max_y: i32 = sec_base_y + 15;
+                    var cy: i32 = @max(sec_base_y, start_y);
+                    while (cy <= sec_max_y) : (cy += 1) {
+                        const c_ly: u12 = @intCast(cy & 0xF);
+                        const c_local: u12 = (c_ly << 8) | (lz << 4) | lx;
+                        if (getNibble(col_data, c_local) == 15) {
+                            break :add_loop;
+                        }
+                        setNibbleAndMarkDirty(col_sec, col_data, c_local, 15, &local_stats);
+                        if (cy < node.max_neighbor_lowest_y or cy == lowest_source_y) {
+                            try self.increase_queue.push(
+                                gpa,
+                                cfg.work_queue_cap,
+                                packQueueItem(col_sec_idx, c_local, add_sky_source_entry),
+                            );
+                        }
+                    }
+                }
+            }
+
+            if (by >= lowest_source_y) {
+                try self.decrease_queue.push(
+                    gpa,
+                    cfg.work_queue_cap,
+                    packQueueItem(seed_sec_idx, local_idx, remove_sky_source_entry),
+                );
+                try self.increase_queue.push(
+                    gpa,
+                    cfg.work_queue_cap,
+                    packQueueItem(seed_sec_idx, local_idx, add_sky_source_entry),
+                );
+            } else {
+                const seed_data = seed_sec.light_nibbles_2048.?;
+                const stored_level = getNibble(seed_data, local_idx);
+                if (stored_level > 0) {
+                    setNibbleAndMarkDirty(seed_sec, seed_data, local_idx, 0, &local_stats);
+                    try self.decrease_queue.push(
+                        gpa,
+                        cfg.work_queue_cap,
+                        packQueueItem(seed_sec_idx, local_idx, decreaseAllDirections(stored_level)),
+                    );
+                } else {
+                    try self.decrease_queue.push(
+                        gpa,
+                        cfg.work_queue_cap,
+                        packQueueItem(seed_sec_idx, local_idx, PULL_LIGHT_IN_ENTRY),
+                    );
+                }
+            }
+        }
+
+        var work_count: u32 = 0;
+
+        while (self.decrease_queue.pop()) |item| {
+            work_count +%= 1;
+            local_stats.decrease_steps += 1;
+
+            const low: u32 = @truncate(item);
+            const entry: u32 = @truncate(item >> 32);
+            const sec_idx: u32 = low >> 12;
+            const local_idx: u12 = @truncate(low);
+            const from_level: u8 = @intCast(entry & 0xF);
+
+            inline for (0..6) |dir_usize| {
+                const dir: u3 = @intCast(dir_usize);
+                if ((entry & dirBit(dir)) != 0) {
+                    var n_sec: u32 = undefined;
+                    var n_local: u12 = undefined;
+                    if ((local_idx & AXIS_MASK[dir_usize]) == BOUNDARY_VAL[dir_usize]) {
+                        n_sec = self.neighbors[sec_idx][dir_usize];
+                        n_local = local_idx ^ AXIS_MASK[dir_usize];
+                    } else {
+                        n_sec = sec_idx;
+                        n_local = @intCast(@as(i32, local_idx) + INTERIOR_STEP[dir_usize]);
+                    }
+
+                    if (n_sec == NEIGHBOR_FALLBACK_REQUIRED) {
+                        return error.FallbackRequired;
+                    }
+                    if (n_sec != NEIGHBOR_NOT_STORING) {
+                        const neighbor_sec = &sections[n_sec];
+                        const neighbor_data = neighbor_sec.light_nibbles_2048.?;
+                        const neighbor_level = getNibble(neighbor_data, n_local);
+                        if (neighbor_level != 0) {
+                            const opp_dir: u3 = dir ^ 1;
+                            if (neighbor_level < from_level) {
+                                setNibbleAndMarkDirty(neighbor_sec, neighbor_data, n_local, 0, &local_stats);
+                                try self.decrease_queue.push(
+                                    gpa,
+                                    cfg.work_queue_cap,
+                                    packQueueItem(n_sec, n_local, decreaseSkipOneDirection(neighbor_level, opp_dir)),
+                                );
                             } else if (fault_mode != .skip_decrease_requeue) {
                                 try self.increase_queue.push(
                                     gpa,

@@ -181,7 +181,35 @@ public final class VoxelShapeBoxCache {
         viewSeg.set(ValueLayout.JAVA_INT, 48L, boxCount);
         viewSeg.set(ValueLayout.JAVA_INT, 52L, paddedCap);
 
-        return VoxelShapeCacheEntry.multiSoa(viewSeg, seamFlags);
+        double outerMinX = Double.POSITIVE_INFINITY;
+        double outerMinY = Double.POSITIVE_INFINITY;
+        double outerMinZ = Double.POSITIVE_INFINITY;
+        double outerMaxX = Double.NEGATIVE_INFINITY;
+        double outerMaxY = Double.NEGATIVE_INFINITY;
+        double outerMaxZ = Double.NEGATIVE_INFINITY;
+        double[] exactBoxes = new double[boxCount * 6];
+        System.arraycopy(packedBoxes, 0, exactBoxes, 0, boxCount * 6);
+        for (int i = 0; i < boxCount; i++) {
+            int off = i * 6;
+            if (exactBoxes[off] < outerMinX) outerMinX = exactBoxes[off];
+            if (exactBoxes[off + 1] < outerMinY) outerMinY = exactBoxes[off + 1];
+            if (exactBoxes[off + 2] < outerMinZ) outerMinZ = exactBoxes[off + 2];
+            if (exactBoxes[off + 3] > outerMaxX) outerMaxX = exactBoxes[off + 3];
+            if (exactBoxes[off + 4] > outerMaxY) outerMaxY = exactBoxes[off + 4];
+            if (exactBoxes[off + 5] > outerMaxZ) outerMaxZ = exactBoxes[off + 5];
+        }
+
+        return VoxelShapeCacheEntry.multiSoa(
+            viewSeg,
+            seamFlags,
+            outerMinX,
+            outerMinY,
+            outerMinZ,
+            outerMaxX,
+            outerMaxY,
+            outerMaxZ,
+            exactBoxes
+        );
     }
 
     private static MemorySegment allocateAlignedSlice(long bytes) {
