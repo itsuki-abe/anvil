@@ -1016,14 +1016,22 @@ private structure WireSpec (n : Nat) where
 
 private def evalLightFixpointFast {n : Nat} (g : LightGraph n) (steps : Nat) : LightState n :=
   let nodes := allNodes n
-  let initArr : Array Nat := (nodes.map g.emit).toArray
+  let emitArr : Array Nat := (nodes.map g.emit).toArray
+  let attArr : Array Nat := (nodes.map g.att).toArray
+  let inNbrs : Array (List Nat) := (nodes.map fun u =>
+    (nodes.filter fun v => g.adj v u).map Fin.val).toArray
+  let indices := List.range n
   let rec loop : Nat → Array Nat → Array Nat
     | 0, cur => cur
     | k + 1, cur =>
-      let curFn : LightState n := fun u => cur.getD u.val 0
-      let nextArr := (nodes.map (fun u => lightOp g curFn u)).toArray
-      loop k nextArr
-  let finalArr := loop steps initArr
+      let nextList := indices.map fun ui =>
+        let em := emitArr.getD ui 0
+        let attU := attArr.getD ui 1
+        let bestNbr := (inNbrs.getD ui []).foldl (fun acc vi => max acc (cur.getD vi 0 - attU)) 0
+        max em bestNbr
+      let nextArr := nextList.toArray
+      if nextArr == cur then cur else loop k nextArr
+  let finalArr := loop steps emitArr
   fun u => finalArr.getD u.val 0
 
 private def solveWireSpec {n : Nat} (spec : WireSpec n) : LightState n :=
