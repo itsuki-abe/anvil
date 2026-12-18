@@ -35,7 +35,7 @@ public abstract class StateDefinitionMixin {
         Map<String, Property<?>> propertiesByName,
         CallbackInfoReturnable<ImmutableList<S>> cir
     ) {
-        if (!ModuleRegistry.isModuleActive(AnvilModuleId.OFFHEAP_CORE) || Boolean.getBoolean("anvil.forceJavaFallback")) {
+        if (!ModuleRegistry.isModuleActive(AnvilModuleId.OFFHEAP_CORE)) {
             return;
         }
         Property<?>[] keys = propertiesByName.values().toArray(EMPTY_KEYS);

@@ -644,48 +644,7 @@ public final class AnvilTerrainMesher {
                         ? secAcc.anvil$section()
                         : null;
 
-                    if (secCopy == null || (container == null && secCopy == null)) {
-                        for (int lz = lzMin; lz <= lzMax; lz++) {
-                            int zOff = (lz + 2) * 400;
-                            for (int ly = lyMin; ly <= lyMax; ly++) {
-                                int zyOff = zOff + (ly + 2) * 20;
-                                int from = zyOff + (lxMin + 2);
-                                int to = zyOff + (lxMax + 2) + 1;
-                                java.util.Arrays.fill(dstStates, from, to, air);
-                                java.util.Arrays.fill(dstFlags, from, to, airFlags);
-                            }
-                        }
-                    } else if (container == null && !(secCopy instanceof SectionCopyAccessor)) {
-                        BlockState lastState = air;
-                        short lastFlags = airFlags;
-                        BlockPos.MutableBlockPos mpos = scratch.lightPos;
-                        for (int lz = lzMin; lz <= lzMax; lz++) {
-                            int wz = originZ + lz;
-                            int zOff = (lz + 2) * 400;
-                            for (int ly = lyMin; ly <= lyMax; ly++) {
-                                int wy = originY + ly;
-                                int zyOff = zOff + (ly + 2) * 20;
-                                for (int lx = lxMin; lx <= lxMax; lx++) {
-                                    int wx = originX + lx;
-                                    int gIdx = zyOff + (lx + 2);
-                                    BlockState st = secCopy.getBlockState(mpos.set(wx, wy, wz));
-                                    dstStates[gIdx] = st;
-                                    if (st == lastState) {
-                                        dstFlags[gIdx] = lastFlags;
-                                    } else {
-                                        short resolved = st == air
-                                            ? airFlags
-                                            : scratch.resolveVoxelFlags(st, region, wx, wy, wz);
-                                        dstFlags[gIdx] = resolved;
-                                        if (!st.hasLargeCollisionShape()) {
-                                            lastState = st;
-                                            lastFlags = resolved;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else if (container == null) {
+                    if (container == null) {
                         for (int lz = lzMin; lz <= lzMax; lz++) {
                             int zOff = (lz + 2) * 400;
                             for (int ly = lyMin; ly <= lyMax; ly++) {

@@ -134,7 +134,7 @@ public final class AnvilBlockCollisionSweeper {
     }
 
     private static boolean isEligibleSweep(Vec3 movement, AABB entityBox) {
-        if (!SpatialV2Dispatcher.isValidEntityBoxForSweep(entityBox)) {
+        if (!SpatialV2Dispatcher.isValidEntityBox(entityBox)) {
             return false;
         }
         double mx = movement.x;
@@ -200,7 +200,7 @@ public final class AnvilBlockCollisionSweeper {
 
             int entityColCount = entityCollisions.size();
             if (entityColCount > 0) {
-                if (!SpatialV2Dispatcher.stageShapeListIntoScratch(scratch, entityCollisions, entityColCount)) {
+                if (!SpatialV2Dispatcher.stageList(scratch, entityCollisions, entityColCount)) {
                     return null;
                 }
                 stagedCount += entityColCount;
@@ -321,7 +321,7 @@ public final class AnvilBlockCollisionSweeper {
                                 lazyEntityShape = Shapes.create(sweptBox);
                             }
                             if (Shapes.joinIsNotEmpty(moved, lazyEntityShape, BooleanOp.AND)) {
-                                if (!SpatialV2Dispatcher.stageSingleShapeIntoScratch(scratch, moved)) {
+                                if (!SpatialV2Dispatcher.stageSingleShape(scratch, moved)) {
                                     return null;
                                 }
                                 stagedCount++;

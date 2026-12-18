@@ -20,7 +20,7 @@ public abstract class GuiRenderStateMixin {
         List<? extends ScreenArea> list,
         CallbackInfoReturnable<Boolean> cir
     ) {
-        if (!ModuleRegistry.isModuleActive(AnvilModuleId.BATCH_IMMEDIATE) || Boolean.getBoolean("anvil.forceJavaFallback")) {
+        if (!ModuleRegistry.isModuleActive(AnvilModuleId.BATCH_IMMEDIATE)) {
             return;
         }
         if (list instanceof AnvilTrackedBoundsList<?> tracked) {

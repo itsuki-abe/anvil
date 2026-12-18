@@ -250,7 +250,6 @@ public final class AnvilBatchPacker {
 
     private static void stageTemplateBuf(
         ByteBuffer buf,
-        long baseAddr,
         int index,
         long[] tmpl,
         int tmplOffset,
@@ -286,7 +285,6 @@ public final class AnvilBatchPacker {
 
     private static void stageQuadBuf(
         ByteBuffer buf,
-        long baseAddr,
         int index,
         BakedQuad quad,
         int light0,
@@ -304,7 +302,6 @@ public final class AnvilBatchPacker {
             long[] tmpl = tmplAcc.anvil$getOrBuildQuadTemplate();
             stageTemplateBuf(
                 buf,
-                baseAddr,
                 index,
                 tmpl,
                 0,
@@ -390,7 +387,6 @@ public final class AnvilBatchPacker {
                 QuadInstance qi = quadInstances.get(i);
                 stageQuadBuf(
                     stagedBuf,
-                    scratch.quadsAddr,
                     i,
                     quads.get(i),
                     qi.getLightCoords(0),
@@ -440,7 +436,6 @@ public final class AnvilBatchPacker {
             writePoseHeaderBuf(scratch.poseHdrBuf, pose, formatKind, defaultFlags(pose), faultMode);
             stageQuadBuf(
                 scratch.quadsBuf,
-                scratch.quadsAddr,
                 0,
                 quad,
                 quadInstance.getLightCoords(0),
@@ -541,7 +536,7 @@ public final class AnvilBatchPacker {
                     }
                     lastColor = color;
                 }
-                stageQuadBuf(stagedBuf, scratch.quadsAddr, i, quad, l0, l1, l2, l3, b0, b1, b2, b3, color, overlay);
+                stageQuadBuf(stagedBuf, i, quad, l0, l1, l2, l3, b0, b1, b2, b3, color, overlay);
             }
 
             long dstAddr = bb.anvil$reserveBatchQuads(runCount);
@@ -636,14 +631,14 @@ public final class AnvilBatchPacker {
                     for (int q = 0, qLen = dirQuads.size(); q < qLen; q++) {
                         BakedQuad quad = dirQuads.get(q);
                         lastColor = resolveBlockQuadColor(quad, tintColor, tintLayers);
-                        stageQuadBuf(stagedBuf, scratch.quadsAddr, cursor++, quad, l0, l1, l2, l3, b0, b1, b2, b3, lastColor, overlay);
+                        stageQuadBuf(stagedBuf, cursor++, quad, l0, l1, l2, l3, b0, b1, b2, b3, lastColor, overlay);
                     }
                 }
                 List<BakedQuad> unculled = part.getQuads(null);
                 for (int q = 0, qLen = unculled.size(); q < qLen; q++) {
                     BakedQuad quad = unculled.get(q);
                     lastColor = resolveBlockQuadColor(quad, tintColor, tintLayers);
-                    stageQuadBuf(stagedBuf, scratch.quadsAddr, cursor++, quad, l0, l1, l2, l3, b0, b1, b2, b3, lastColor, overlay);
+                    stageQuadBuf(stagedBuf, cursor++, quad, l0, l1, l2, l3, b0, b1, b2, b3, lastColor, overlay);
                 }
             }
 
@@ -688,12 +683,10 @@ public final class AnvilBatchPacker {
         try {
             writePoseHeaderBuf(scratch.poseHdrBuf, pose, formatKind, flags, fault);
             ByteBuffer stagedBuf = scratch.ensureQuadCapacity(Math.max(1, count));
-            long baseAddr = scratch.quadsAddr;
             for (int i = 0; i < count; i++) {
                 QuadInstance qi = quadInstances.get(i);
                 stageTemplateBuf(
                     stagedBuf,
-                    baseAddr,
                     i,
                     templates.get(i),
                     0,
@@ -743,12 +736,10 @@ public final class AnvilBatchPacker {
         try {
             writePoseHeaderBuf(scratch.poseHdrBuf, pose, formatKind, flags, fault);
             ByteBuffer stagedBuf = scratch.ensureQuadCapacity(Math.max(1, polyCount));
-            long baseAddr = scratch.quadsAddr;
             short fullBright = (short) 255;
             for (int i = 0; i < polyCount; i++) {
                 stageTemplateBuf(
                     stagedBuf,
-                    baseAddr,
                     i,
                     cubeTemplate,
                     i * 11,
@@ -810,31 +801,24 @@ public final class AnvilBatchPacker {
         try {
             writePoseHeaderBuf(scratch.poseHdrBuf, pose, formatKind, defaultFlags(pose), faultMode);
             ByteBuffer stagedBuf = scratch.ensureQuadCapacity(polyCount);
-            long baseAddr = scratch.quadsAddr;
-            long lightPair = packIntPairLE(light, light);
-            long brightPair = packIntPairLE(255, 255);
-            long colorOverlayPair = packIntPairLE(colorArgb, overlay);
-
-            int bOff = 0;
+            short fullBright = (short) 255;
             for (int i = 0; i < polyCount; i++) {
-                int tOff = i * 11;
-                stagedBuf.putLong(bOff, cubeTemplate[tOff]);
-                stagedBuf.putLong(bOff + 8, cubeTemplate[tOff + 1]);
-                stagedBuf.putLong(bOff + 16, cubeTemplate[tOff + 2]);
-                stagedBuf.putLong(bOff + 24, cubeTemplate[tOff + 3]);
-                stagedBuf.putLong(bOff + 32, cubeTemplate[tOff + 4]);
-                stagedBuf.putLong(bOff + 40, cubeTemplate[tOff + 5]);
-                stagedBuf.putLong(bOff + 48, cubeTemplate[tOff + 6]);
-                stagedBuf.putLong(bOff + 56, cubeTemplate[tOff + 7]);
-                stagedBuf.putLong(bOff + 64, cubeTemplate[tOff + 8]);
-                stagedBuf.putLong(bOff + 72, cubeTemplate[tOff + 9]);
-                stagedBuf.putLong(bOff + 80, lightPair);
-                stagedBuf.putLong(bOff + 88, lightPair);
-                stagedBuf.putLong(bOff + 96, brightPair);
-                stagedBuf.putLong(bOff + 104, brightPair);
-                stagedBuf.putLong(bOff + 112, colorOverlayPair);
-                stagedBuf.putLong(bOff + 120, cubeTemplate[tOff + 10]);
-                bOff += 128;
+                stageTemplateBuf(
+                    stagedBuf,
+                    i,
+                    cubeTemplate,
+                    i * 11,
+                    light,
+                    light,
+                    light,
+                    light,
+                    fullBright,
+                    fullBright,
+                    fullBright,
+                    fullBright,
+                    colorArgb,
+                    overlay
+                );
             }
 
             long dstAddr = bb.anvil$reserveBatchQuads(polyCount);
@@ -843,7 +827,7 @@ public final class AnvilBatchPacker {
             }
             int rc = BatchNative.runtimePackBakedQuadsAddr(
                 scratch.poseHdrAddr,
-                baseAddr,
+                scratch.quadsAddr,
                 polyCount,
                 dstAddr,
                 totalBytes,

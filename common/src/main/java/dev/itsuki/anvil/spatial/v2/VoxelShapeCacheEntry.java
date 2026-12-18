@@ -18,7 +18,6 @@ public final class VoxelShapeCacheEntry {
         0.0,
         0.0,
         MemorySegment.NULL,
-        0L,
         0,
         null
     );
@@ -32,7 +31,6 @@ public final class VoxelShapeCacheEntry {
         0.0,
         0.0,
         MemorySegment.NULL,
-        0L,
         0,
         null
     );
@@ -58,7 +56,6 @@ public final class VoxelShapeCacheEntry {
         double maxY,
         double maxZ,
         MemorySegment soaViewSegment,
-        long soaViewAddress,
         int seamFlags,
         double[] subBoxes
     ) {
@@ -92,7 +89,6 @@ public final class VoxelShapeCacheEntry {
             maxY,
             maxZ,
             MemorySegment.NULL,
-            0L,
             0,
             null
         );
@@ -118,7 +114,6 @@ public final class VoxelShapeCacheEntry {
             maxY,
             maxZ,
             soaViewSegment,
-            soaViewSegment.address(),
             seamFlags,
             subBoxes
         );

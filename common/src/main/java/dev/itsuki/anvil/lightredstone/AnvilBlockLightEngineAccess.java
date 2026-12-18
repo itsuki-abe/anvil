@@ -8,6 +8,8 @@ import net.minecraft.world.level.lighting.LayerLightSectionStorage;
 public interface AnvilBlockLightEngineAccess {
     AnvilBlockLightBridge anvilEnsureLightBridge();
 
+    AnvilSkyLightBridge anvilEnsureSkyLightBridge();
+
     void anvilCloseLightBridge();
 
     LightChunk anvilGetChunkForLight(int chunkX, int chunkZ);

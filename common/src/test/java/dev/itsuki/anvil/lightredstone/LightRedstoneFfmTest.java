@@ -47,7 +47,7 @@ class LightRedstoneFfmTest {
         assertTrue(discovered.contains("lightredstone.AnvilLightLevelThreadAccessor"));
         assertTrue(discovered.contains("lightredstone.RedstoneWireBlockAccessor"));
         assertTrue(discovered.contains("lightredstone.RedstoneWireEvaluatorAccessor"));
-        assertTrue(discovered.contains("lightredstone.RedstoneWireBlockMixin"));
+        assertFalse(discovered.contains("lightredstone.RedstoneWireBlockMixin"));
         assertTrue(discovered.contains("lightredstone.DefaultRedstoneWireEvaluatorMixin"));
 
         ModuleRegistry lithiumReg = new ModuleRegistry();
@@ -401,8 +401,7 @@ class LightRedstoneFfmTest {
 
         try (AnvilBlockLightBridge bridge = new AnvilBlockLightBridge(
             lightNative,
-            engine,
-            Thread.currentThread()
+            engine
         )) {
             byte[] propsA = new byte[4096];
             java.util.Arrays.fill(propsA, (byte) 0x0F);

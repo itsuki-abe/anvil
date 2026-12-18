@@ -5,6 +5,5 @@ lightredstone.LayerLightSectionStorageMixin
 lightredstone.LevelChunkSectionMixin
 lightredstone.LightEngineMixin
 lightredstone.RedstoneWireBlockAccessor
-lightredstone.RedstoneWireBlockMixin
 lightredstone.RedstoneWireEvaluatorAccessor
 lightredstone.SkyLightSectionStorageMixin

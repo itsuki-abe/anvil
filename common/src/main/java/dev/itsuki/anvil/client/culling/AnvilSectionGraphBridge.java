@@ -41,7 +41,7 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
     });
 
     private final Object ownerGraph;
-    private volatile Runnable frustumUpdateNotifier;
+    private final Runnable frustumUpdateNotifier;
     private final Object bgBufferLock = new Object();
     private final AtomicLong asyncRebuildsCompleted = new AtomicLong();
     private volatile boolean simulateLiveGameplayForTest;
@@ -60,10 +60,6 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
         this.frustumUpdateNotifier = frustumUpdateNotifier;
     }
 
-    public void setFrustumUpdateNotifier(Runnable frustumUpdateNotifier) {
-        this.frustumUpdateNotifier = frustumUpdateNotifier;
-    }
-
     void setSimulateLiveGameplayForTest(boolean simulate) {
         this.simulateLiveGameplayForTest = simulate;
     }
@@ -77,7 +73,7 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
             return this.buffer.isClosed() && this.bgBuffer.isClosed();
         }
     }
-    private int viewAreaGen;
+    private volatile int viewAreaGen;
     private boolean forceSyncNextRebuild;
     private long loadingStamp;
     private long lastClonedLoadingStamp = -1L;
@@ -88,7 +84,7 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
     private final AtomicBoolean propagationDirty = new AtomicBoolean(false);
     private LongOpenHashSet expectedChunks = new LongOpenHashSet();
 
-    private ViewArea boundViewArea;
+    private volatile ViewArea boundViewArea;
     private SectionRenderDispatcher.RenderSection[] sectionsByIndex;
 
     private boolean hasCameraSnapshot;
@@ -114,8 +110,8 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
     private volatile boolean managingNativeGraph;
     private volatile boolean vanillaGraphNeedsSync;
     private boolean hasLastVanillaSync;
-    private boolean frustumCaptured;
-    private boolean deferredDirtyWhileCaptured;
+    private volatile boolean frustumCaptured;
+    private volatile boolean deferredDirtyWhileCaptured;
     private int lastVanillaSyncedCamBlockX;
     private int lastVanillaSyncedCamBlockY;
     private int lastVanillaSyncedCamBlockZ;
@@ -884,9 +880,13 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
                         if (snap != null && gen == this.viewAreaGen) {
                             this.pendingSnapshot = snap;
                             this.asyncRebuildsCompleted.incrementAndGet();
-                            Runnable notifier = this.frustumUpdateNotifier;
-                            if (notifier != null) {
-                                notifier.run();
+                            if (!this.frustumCaptured) {
+                                Runnable notifier = this.frustumUpdateNotifier;
+                                if (notifier != null) {
+                                    notifier.run();
+                                }
+                            } else {
+                                this.deferredDirtyWhileCaptured = true;
                             }
                         }
                     } catch (Throwable ignored) {

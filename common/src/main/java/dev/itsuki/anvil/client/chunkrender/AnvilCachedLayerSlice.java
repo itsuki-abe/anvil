@@ -88,9 +88,6 @@ public final class AnvilCachedLayerSlice {
                 slices = acc.anvil$cachedLayerSlices();
                 if (mask == 0 && compiled.hasRenderableLayers()) {
                     mask = computeVanillaLayerMask(compiled);
-                    if (mask != 0 && slices == null) {
-                        slices = new AnvilCachedLayerSlice[3];
-                    }
                 }
             } else {
                 mask = computeVanillaLayerMask(compiled);

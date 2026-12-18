@@ -361,8 +361,8 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
         this.addSectionsInFrustum(frustum, visibleSections, nearbySections);
     }
 
-    @Override
-    public void anvil$markFrustumUpdateNeeded() {
+    @Unique
+    private void anvil$markFrustumUpdateNeeded() {
         AtomicBoolean flag = this.needsFrustumUpdate;
         if (flag != null) {
             flag.set(true);

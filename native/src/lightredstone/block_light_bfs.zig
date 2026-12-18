@@ -386,40 +386,15 @@ pub const LightContext = struct {
         }
     }
 
-    pub fn propagateBlockBatch(
+    fn prepareSectionGraph(
         self: *LightContext,
-        cfg: LightBatchConfig,
+        gpa: Allocator,
         sections: []LightSectionView,
-        check_positions: []const i64,
-        out_stats: ?*LightStats,
-    ) LightError!u32 {
-        const fault_mode = LightFaultMode.fromRaw(cfg.fault_mode) orelse return error.InvalidArg;
-        if (cfg.reserved != 0 or cfg.flags != 0) return error.InvalidArg;
-        if (sections.len > MAX_SECTIONS_PER_BATCH) return error.InvalidArg;
-
-        for (sections) |*sec| {
-            if (sec.light_nibbles_2048 == null) return error.InvalidArg;
-            sec.dirty_out = 0;
-        }
-
-        var local_stats: LightStats = .{
-            .batches_executed = 1,
-            .nodes_checked = 0,
-            .decrease_steps = 0,
-            .increase_steps = 0,
-            .nibbles_written = 0,
-        };
-
-        if (check_positions.len == 0) {
-            if (out_stats) |st| st.* = local_stats;
-            return 0;
-        }
-
+    ) LightError!usize {
         if (sections.len == 0) {
             return error.FallbackRequired;
         }
 
-        const gpa = self.engine.allocator();
         try self.ensureSectionTables(gpa, sections.len);
 
         const hash_cap = try nextPow2AtLeast(sections.len * 2, 64);
@@ -471,6 +446,189 @@ pub const LightContext = struct {
 
         self.decrease_queue.reset();
         self.increase_queue.reset();
+        return hash_mask;
+    }
+
+    fn drainLightQueues(
+        self: *LightContext,
+        comptime has_emission: bool,
+        gpa: Allocator,
+        cfg: LightBatchConfig,
+        fault_mode: LightFaultMode,
+        sections: []LightSectionView,
+        local_stats: *LightStats,
+    ) LightError!u32 {
+        var work_count: u32 = 0;
+
+        while (self.decrease_queue.pop()) |item| {
+            work_count +%= 1;
+            local_stats.decrease_steps += 1;
+
+            const low: u32 = @truncate(item);
+            const entry: u32 = @truncate(item >> 32);
+            const sec_idx: u32 = low >> 12;
+            const local_idx: u12 = @truncate(low);
+            const from_level: u8 = @intCast(entry & 0xF);
+
+            inline for (0..6) |dir_usize| {
+                const dir: u3 = @intCast(dir_usize);
+                if ((entry & dirBit(dir)) != 0) {
+                    var n_sec: u32 = undefined;
+                    var n_local: u12 = undefined;
+                    if ((local_idx & AXIS_MASK[dir_usize]) == BOUNDARY_VAL[dir_usize]) {
+                        n_sec = self.neighbors[sec_idx][dir_usize];
+                        n_local = local_idx ^ AXIS_MASK[dir_usize];
+                    } else {
+                        n_sec = sec_idx;
+                        n_local = @intCast(@as(i32, local_idx) + INTERIOR_STEP[dir_usize]);
+                    }
+
+                    if (n_sec == NEIGHBOR_FALLBACK_REQUIRED) {
+                        return error.FallbackRequired;
+                    }
+                    if (n_sec != NEIGHBOR_NOT_STORING) {
+                        const neighbor_sec = &sections[n_sec];
+                        const neighbor_data = neighbor_sec.light_nibbles_2048.?;
+                        const neighbor_level = getNibble(neighbor_data, n_local);
+                        if (neighbor_level != 0) {
+                            const opp_dir: u3 = dir ^ 1;
+                            if (neighbor_level < from_level) {
+                                if (has_emission) {
+                                    const neighbor_emission = getEffectiveEmission(neighbor_sec, n_local);
+                                    setNibbleAndMarkDirty(neighbor_sec, neighbor_data, n_local, 0, local_stats);
+                                    if (neighbor_emission < neighbor_level) {
+                                        try self.decrease_queue.push(
+                                            gpa,
+                                            cfg.work_queue_cap,
+                                            packQueueItem(n_sec, n_local, decreaseSkipOneDirection(neighbor_level, opp_dir)),
+                                        );
+                                    }
+                                    if (neighbor_emission > 0) {
+                                        try self.increase_queue.push(
+                                            gpa,
+                                            cfg.work_queue_cap,
+                                            packQueueItem(n_sec, n_local, increaseLightFromEmission(neighbor_emission, true)),
+                                        );
+                                    }
+                                } else {
+                                    setNibbleAndMarkDirty(neighbor_sec, neighbor_data, n_local, 0, local_stats);
+                                    try self.decrease_queue.push(
+                                        gpa,
+                                        cfg.work_queue_cap,
+                                        packQueueItem(n_sec, n_local, decreaseSkipOneDirection(neighbor_level, opp_dir)),
+                                    );
+                                }
+                            } else if (fault_mode != .skip_decrease_requeue) {
+                                try self.increase_queue.push(
+                                    gpa,
+                                    cfg.work_queue_cap,
+                                    packQueueItem(n_sec, n_local, increaseOnlyOneDirection(neighbor_level, false, opp_dir)),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        while (self.increase_queue.pop()) |item| {
+            work_count +%= 1;
+            local_stats.increase_steps += 1;
+
+            const low: u32 = @truncate(item);
+            const entry: u32 = @truncate(item >> 32);
+            const sec_idx: u32 = low >> 12;
+            const local_idx: u12 = @truncate(low);
+            const from_level: u8 = @intCast(entry & 0xF);
+
+            const sec = &sections[sec_idx];
+            const data_ptr = sec.light_nibbles_2048.?;
+            var stored_level = getNibble(data_ptr, local_idx);
+
+            if (has_emission and (entry & FLAG_INCREASE_FROM_EMISSION) != 0 and stored_level < from_level) {
+                setNibbleAndMarkDirty(sec, data_ptr, local_idx, from_level, local_stats);
+                stored_level = from_level;
+            }
+
+            if (stored_level == from_level) {
+                inline for (0..6) |dir_usize| {
+                    const dir: u3 = @intCast(dir_usize);
+                    if ((entry & dirBit(dir)) != 0) {
+                        var n_sec: u32 = undefined;
+                        var n_local: u12 = undefined;
+                        if ((local_idx & AXIS_MASK[dir_usize]) == BOUNDARY_VAL[dir_usize]) {
+                            n_sec = self.neighbors[sec_idx][dir_usize];
+                            n_local = local_idx ^ AXIS_MASK[dir_usize];
+                        } else {
+                            n_sec = sec_idx;
+                            n_local = @intCast(@as(i32, local_idx) + INTERIOR_STEP[dir_usize]);
+                        }
+
+                        if (n_sec == NEIGHBOR_FALLBACK_REQUIRED) {
+                            return error.FallbackRequired;
+                        }
+                        if (n_sec != NEIGHBOR_NOT_STORING) {
+                            const neighbor_sec = &sections[n_sec];
+                            const neighbor_data = neighbor_sec.light_nibbles_2048.?;
+                            const neighbor_stored = getNibble(neighbor_data, n_local);
+
+                            if (@as(i32, from_level) - 1 > @as(i32, neighbor_stored)) {
+                                const opacity = getOpacity(neighbor_sec, n_local);
+                                const attenuation: i32 = if (fault_mode == .wrong_attenuation) 2 else @intCast(opacity);
+                                const new_level_i32: i32 = @as(i32, from_level) - attenuation;
+                                if (new_level_i32 > @as(i32, neighbor_stored)) {
+                                    const new_level: u8 = @intCast(new_level_i32);
+                                    setNibbleAndMarkDirty(neighbor_sec, neighbor_data, n_local, new_level, local_stats);
+                                    if (new_level > 1) {
+                                        const opp_dir: u3 = dir ^ 1;
+                                        try self.increase_queue.push(
+                                            gpa,
+                                            cfg.work_queue_cap,
+                                            packQueueItem(n_sec, n_local, increaseSkipOneDirection(new_level, true, opp_dir)),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return work_count;
+    }
+
+    pub fn propagateBlockBatch(
+        self: *LightContext,
+        cfg: LightBatchConfig,
+        sections: []LightSectionView,
+        check_positions: []const i64,
+        out_stats: ?*LightStats,
+    ) LightError!u32 {
+        const fault_mode = LightFaultMode.fromRaw(cfg.fault_mode) orelse return error.InvalidArg;
+        if (cfg.reserved != 0 or cfg.flags != 0) return error.InvalidArg;
+        if (sections.len > MAX_SECTIONS_PER_BATCH) return error.InvalidArg;
+
+        for (sections) |*sec| {
+            if (sec.light_nibbles_2048 == null) return error.InvalidArg;
+            sec.dirty_out = 0;
+        }
+
+        var local_stats: LightStats = .{
+            .batches_executed = 1,
+            .nodes_checked = 0,
+            .decrease_steps = 0,
+            .increase_steps = 0,
+            .nibbles_written = 0,
+        };
+
+        if (check_positions.len == 0) {
+            if (out_stats) |st| st.* = local_stats;
+            return 0;
+        }
+
+        const gpa = self.engine.allocator();
+        const hash_mask = try self.prepareSectionGraph(gpa, sections);
 
         errdefer {
             for (sections) |*sec| {
@@ -509,134 +667,7 @@ pub const LightContext = struct {
             }
         }
 
-        var work_count: u32 = 0;
-
-        while (self.decrease_queue.pop()) |item| {
-            work_count +%= 1;
-            local_stats.decrease_steps += 1;
-
-            const low: u32 = @truncate(item);
-            const entry: u32 = @truncate(item >> 32);
-            const sec_idx: u32 = low >> 12;
-            const local_idx: u12 = @truncate(low);
-            const from_level: u8 = @intCast(entry & 0xF);
-
-            inline for (0..6) |dir_usize| {
-                const dir: u3 = @intCast(dir_usize);
-                if ((entry & dirBit(dir)) != 0) {
-                    var n_sec: u32 = undefined;
-                    var n_local: u12 = undefined;
-                    if ((local_idx & AXIS_MASK[dir_usize]) == BOUNDARY_VAL[dir_usize]) {
-                        n_sec = self.neighbors[sec_idx][dir_usize];
-                        n_local = local_idx ^ AXIS_MASK[dir_usize];
-                    } else {
-                        n_sec = sec_idx;
-                        n_local = @intCast(@as(i32, local_idx) + INTERIOR_STEP[dir_usize]);
-                    }
-
-                    if (n_sec == NEIGHBOR_FALLBACK_REQUIRED) {
-                        return error.FallbackRequired;
-                    }
-                    if (n_sec != NEIGHBOR_NOT_STORING) {
-                        const neighbor_sec = &sections[n_sec];
-                        const neighbor_data = neighbor_sec.light_nibbles_2048.?;
-                        const neighbor_level = getNibble(neighbor_data, n_local);
-                        if (neighbor_level != 0) {
-                            const opp_dir: u3 = dir ^ 1;
-                            if (neighbor_level < from_level) {
-                                const neighbor_emission = getEffectiveEmission(neighbor_sec, n_local);
-                                setNibbleAndMarkDirty(neighbor_sec, neighbor_data, n_local, 0, &local_stats);
-                                if (neighbor_emission < neighbor_level) {
-                                    try self.decrease_queue.push(
-                                        gpa,
-                                        cfg.work_queue_cap,
-                                        packQueueItem(n_sec, n_local, decreaseSkipOneDirection(neighbor_level, opp_dir)),
-                                    );
-                                }
-                                if (neighbor_emission > 0) {
-                                    try self.increase_queue.push(
-                                        gpa,
-                                        cfg.work_queue_cap,
-                                        packQueueItem(n_sec, n_local, increaseLightFromEmission(neighbor_emission, true)),
-                                    );
-                                }
-                            } else if (fault_mode != .skip_decrease_requeue) {
-                                try self.increase_queue.push(
-                                    gpa,
-                                    cfg.work_queue_cap,
-                                    packQueueItem(n_sec, n_local, increaseOnlyOneDirection(neighbor_level, false, opp_dir)),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        while (self.increase_queue.pop()) |item| {
-            work_count +%= 1;
-            local_stats.increase_steps += 1;
-
-            const low: u32 = @truncate(item);
-            const entry: u32 = @truncate(item >> 32);
-            const sec_idx: u32 = low >> 12;
-            const local_idx: u12 = @truncate(low);
-            const from_level: u8 = @intCast(entry & 0xF);
-
-            const sec = &sections[sec_idx];
-            const data_ptr = sec.light_nibbles_2048.?;
-            var stored_level = getNibble(data_ptr, local_idx);
-
-            if ((entry & FLAG_INCREASE_FROM_EMISSION) != 0 and stored_level < from_level) {
-                setNibbleAndMarkDirty(sec, data_ptr, local_idx, from_level, &local_stats);
-                stored_level = from_level;
-            }
-
-            if (stored_level == from_level) {
-                inline for (0..6) |dir_usize| {
-                    const dir: u3 = @intCast(dir_usize);
-                    if ((entry & dirBit(dir)) != 0) {
-                        var n_sec: u32 = undefined;
-                        var n_local: u12 = undefined;
-                        if ((local_idx & AXIS_MASK[dir_usize]) == BOUNDARY_VAL[dir_usize]) {
-                            n_sec = self.neighbors[sec_idx][dir_usize];
-                            n_local = local_idx ^ AXIS_MASK[dir_usize];
-                        } else {
-                            n_sec = sec_idx;
-                            n_local = @intCast(@as(i32, local_idx) + INTERIOR_STEP[dir_usize]);
-                        }
-
-                        if (n_sec == NEIGHBOR_FALLBACK_REQUIRED) {
-                            return error.FallbackRequired;
-                        }
-                        if (n_sec != NEIGHBOR_NOT_STORING) {
-                            const neighbor_sec = &sections[n_sec];
-                            const neighbor_data = neighbor_sec.light_nibbles_2048.?;
-                            const neighbor_stored = getNibble(neighbor_data, n_local);
-
-                            if (@as(i32, from_level) - 1 > @as(i32, neighbor_stored)) {
-                                const opacity = getOpacity(neighbor_sec, n_local);
-                                const attenuation: i32 = if (fault_mode == .wrong_attenuation) 2 else @intCast(opacity);
-                                const new_level_i32: i32 = @as(i32, from_level) - attenuation;
-                                if (new_level_i32 > @as(i32, neighbor_stored)) {
-                                    const new_level: u8 = @intCast(new_level_i32);
-                                    setNibbleAndMarkDirty(neighbor_sec, neighbor_data, n_local, new_level, &local_stats);
-                                    if (new_level > 1) {
-                                        const opp_dir: u3 = dir ^ 1;
-                                        try self.increase_queue.push(
-                                            gpa,
-                                            cfg.work_queue_cap,
-                                            packQueueItem(n_sec, n_local, increaseSkipOneDirection(new_level, true, opp_dir)),
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
+        const work_count = try self.drainLightQueues(true, gpa, cfg, fault_mode, sections, &local_stats);
         if (out_stats) |st| st.* = local_stats;
         return work_count;
     }
@@ -670,62 +701,8 @@ pub const LightContext = struct {
             return 0;
         }
 
-        if (sections.len == 0) {
-            return error.FallbackRequired;
-        }
-
         const gpa = self.engine.allocator();
-        try self.ensureSectionTables(gpa, sections.len);
-
-        const hash_cap = try nextPow2AtLeast(sections.len * 2, 64);
-        const hash_mask = hash_cap - 1;
-        @memset(self.hash_vals[0..hash_cap], HASH_EMPTY);
-
-        for (sections, 0..) |sec, idx| {
-            var slot: usize = hashSectionPos(sec.section_pos) & hash_mask;
-            while (true) {
-                const existing = self.hash_vals[slot];
-                if (existing == HASH_EMPTY) {
-                    self.hash_keys[slot] = sec.section_pos;
-                    self.hash_vals[slot] = @intCast(idx);
-                    break;
-                }
-                if (self.hash_keys[slot] == sec.section_pos) {
-                    return error.InvalidArg;
-                }
-                slot = (slot + 1) & hash_mask;
-            }
-        }
-
-        for (sections, 0..) |sec, idx| {
-            const sx = bp.unpackSectionX(sec.section_pos);
-            const sy = bp.unpackSectionY(sec.section_pos);
-            const sz = bp.unpackSectionZ(sec.section_pos);
-            const unstaged_mask: u32 = sec.light_on_in_section >> 1;
-
-            inline for (0..6) |dir| {
-                const nx_i64 = @as(i64, sx) + DIR_DX[dir];
-                const ny_i64 = @as(i64, sy) + DIR_DY[dir];
-                const nz_i64 = @as(i64, sz) + DIR_DZ[dir];
-                const missing_code: u32 = if ((unstaged_mask & (@as(u32, 1) << dir)) != 0)
-                    NEIGHBOR_FALLBACK_REQUIRED
-                else
-                    NEIGHBOR_NOT_STORING;
-
-                if (nx_i64 < MIN_SEC_COORD_XZ or nx_i64 > MAX_SEC_COORD_XZ or
-                    nz_i64 < MIN_SEC_COORD_XZ or nz_i64 > MAX_SEC_COORD_XZ or
-                    ny_i64 < MIN_SEC_COORD_Y or ny_i64 > MAX_SEC_COORD_Y)
-                {
-                    self.neighbors[idx][dir] = missing_code;
-                } else {
-                    const adj_key = bp.packSectionPos(@intCast(nx_i64), @intCast(ny_i64), @intCast(nz_i64));
-                    self.neighbors[idx][dir] = self.findSectionIndex(hash_mask, adj_key) orelse missing_code;
-                }
-            }
-        }
-
-        self.decrease_queue.reset();
-        self.increase_queue.reset();
+        const hash_mask = try self.prepareSectionGraph(gpa, sections);
 
         errdefer {
             for (sections) |*sec| {
@@ -873,124 +850,7 @@ pub const LightContext = struct {
             }
         }
 
-        var work_count: u32 = 0;
-
-        while (self.decrease_queue.pop()) |item| {
-            work_count +%= 1;
-            local_stats.decrease_steps += 1;
-
-            const low: u32 = @truncate(item);
-            const entry: u32 = @truncate(item >> 32);
-            const sec_idx: u32 = low >> 12;
-            const local_idx: u12 = @truncate(low);
-            const from_level: u8 = @intCast(entry & 0xF);
-
-            inline for (0..6) |dir_usize| {
-                const dir: u3 = @intCast(dir_usize);
-                if ((entry & dirBit(dir)) != 0) {
-                    var n_sec: u32 = undefined;
-                    var n_local: u12 = undefined;
-                    if ((local_idx & AXIS_MASK[dir_usize]) == BOUNDARY_VAL[dir_usize]) {
-                        n_sec = self.neighbors[sec_idx][dir_usize];
-                        n_local = local_idx ^ AXIS_MASK[dir_usize];
-                    } else {
-                        n_sec = sec_idx;
-                        n_local = @intCast(@as(i32, local_idx) + INTERIOR_STEP[dir_usize]);
-                    }
-
-                    if (n_sec == NEIGHBOR_FALLBACK_REQUIRED) {
-                        return error.FallbackRequired;
-                    }
-                    if (n_sec != NEIGHBOR_NOT_STORING) {
-                        const neighbor_sec = &sections[n_sec];
-                        const neighbor_data = neighbor_sec.light_nibbles_2048.?;
-                        const neighbor_level = getNibble(neighbor_data, n_local);
-                        if (neighbor_level != 0) {
-                            const opp_dir: u3 = dir ^ 1;
-                            if (neighbor_level < from_level) {
-                                setNibbleAndMarkDirty(neighbor_sec, neighbor_data, n_local, 0, &local_stats);
-                                try self.decrease_queue.push(
-                                    gpa,
-                                    cfg.work_queue_cap,
-                                    packQueueItem(n_sec, n_local, decreaseSkipOneDirection(neighbor_level, opp_dir)),
-                                );
-                            } else if (fault_mode != .skip_decrease_requeue) {
-                                try self.increase_queue.push(
-                                    gpa,
-                                    cfg.work_queue_cap,
-                                    packQueueItem(n_sec, n_local, increaseOnlyOneDirection(neighbor_level, false, opp_dir)),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        while (self.increase_queue.pop()) |item| {
-            work_count +%= 1;
-            local_stats.increase_steps += 1;
-
-            const low: u32 = @truncate(item);
-            const entry: u32 = @truncate(item >> 32);
-            const sec_idx: u32 = low >> 12;
-            const local_idx: u12 = @truncate(low);
-            const from_level: u8 = @intCast(entry & 0xF);
-
-            const sec = &sections[sec_idx];
-            const data_ptr = sec.light_nibbles_2048.?;
-            var stored_level = getNibble(data_ptr, local_idx);
-
-            if ((entry & FLAG_INCREASE_FROM_EMISSION) != 0 and stored_level < from_level) {
-                setNibbleAndMarkDirty(sec, data_ptr, local_idx, from_level, &local_stats);
-                stored_level = from_level;
-            }
-
-            if (stored_level == from_level) {
-                inline for (0..6) |dir_usize| {
-                    const dir: u3 = @intCast(dir_usize);
-                    if ((entry & dirBit(dir)) != 0) {
-                        var n_sec: u32 = undefined;
-                        var n_local: u12 = undefined;
-                        if ((local_idx & AXIS_MASK[dir_usize]) == BOUNDARY_VAL[dir_usize]) {
-                            n_sec = self.neighbors[sec_idx][dir_usize];
-                            n_local = local_idx ^ AXIS_MASK[dir_usize];
-                        } else {
-                            n_sec = sec_idx;
-                            n_local = @intCast(@as(i32, local_idx) + INTERIOR_STEP[dir_usize]);
-                        }
-
-                        if (n_sec == NEIGHBOR_FALLBACK_REQUIRED) {
-                            return error.FallbackRequired;
-                        }
-                        if (n_sec != NEIGHBOR_NOT_STORING) {
-                            const neighbor_sec = &sections[n_sec];
-                            const neighbor_data = neighbor_sec.light_nibbles_2048.?;
-                            const neighbor_stored = getNibble(neighbor_data, n_local);
-
-                            if (@as(i32, from_level) - 1 > @as(i32, neighbor_stored)) {
-                                const opacity = getOpacity(neighbor_sec, n_local);
-                                const attenuation: i32 = if (fault_mode == .wrong_attenuation) 2 else @intCast(opacity);
-                                const new_level_i32: i32 = @as(i32, from_level) - attenuation;
-                                if (new_level_i32 > @as(i32, neighbor_stored)) {
-                                    const new_level: u8 = @intCast(new_level_i32);
-                                    setNibbleAndMarkDirty(neighbor_sec, neighbor_data, n_local, new_level, &local_stats);
-                                    if (new_level > 1) {
-                                        const opp_dir: u3 = dir ^ 1;
-                                        try self.increase_queue.push(
-                                            gpa,
-                                            cfg.work_queue_cap,
-                                            packQueueItem(n_sec, n_local, increaseSkipOneDirection(new_level, true, opp_dir)),
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
+        const work_count = try self.drainLightQueues(false, gpa, cfg, fault_mode, sections, &local_stats);
         if (out_stats) |st| st.* = local_stats;
         return work_count;
     }

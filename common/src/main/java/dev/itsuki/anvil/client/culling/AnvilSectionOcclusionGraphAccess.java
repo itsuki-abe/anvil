@@ -17,5 +17,4 @@ public interface AnvilSectionOcclusionGraphAccess {
 
     void anvil$onFrustumCaptureCleared();
 
-    default void anvil$markFrustumUpdateNeeded() {}
 }

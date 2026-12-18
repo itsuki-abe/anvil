@@ -360,38 +360,7 @@ public final class SpatialV2Dispatcher {
             if (!stageList(scratch, shapes, n)) {
                 return null;
             }
-            scratch.finishBatch(faultMode);
-            writeAabb(scratch.aabbSeg, entityBox);
-            scratch.movementInSeg.set(ValueLayout.JAVA_DOUBLE, 0L, movement.x);
-            scratch.movementInSeg.set(ValueLayout.JAVA_DOUBLE, 8L, movement.y);
-            scratch.movementInSeg.set(ValueLayout.JAVA_DOUBLE, 16L, movement.z);
-
-            MemorySegment statsOut = collectStats ? scratch.statsSeg : MemorySegment.NULL;
-            int rc = nativeApi.collideMovementRaw(
-                scratch.movementInSeg,
-                scratch.aabbSeg,
-                scratch.batchSeg,
-                scratch.movementOutSeg,
-                statsOut
-            );
-            if (rc != AnvilLayouts.ANVIL_OK) {
-                return null;
-            }
-
-            if (collectStats) {
-                recordStats(scratch.statsSeg);
-            }
-
-            double rx = scratch.movementOutSeg.get(ValueLayout.JAVA_DOUBLE, 0L);
-            double ry = scratch.movementOutSeg.get(ValueLayout.JAVA_DOUBLE, 8L);
-            double rz = scratch.movementOutSeg.get(ValueLayout.JAVA_DOUBLE, 16L);
-            if (rx == 0.0 && ry == 0.0 && rz == 0.0
-                && Double.doubleToRawLongBits(rx) == 0L
-                && Double.doubleToRawLongBits(ry) == 0L
-                && Double.doubleToRawLongBits(rz) == 0L) {
-                return Vec3.ZERO;
-            }
-            return new Vec3(rx, ry, rz);
+            return executePreStagedMovement(nativeApi, scratch, movement, entityBox);
         } finally {
             Reference.reachabilityFence(scratch);
             Reference.reachabilityFence(shapes);
@@ -484,18 +453,6 @@ public final class SpatialV2Dispatcher {
         }
     }
 
-    static boolean isValidEntityBoxForSweep(AABB box) {
-        return isValidEntityBox(box);
-    }
-
-    static boolean stageShapeListIntoScratch(Scratch scratch, List<VoxelShape> shapes, int n) {
-        return stageList(scratch, shapes, n);
-    }
-
-    static boolean stageSingleShapeIntoScratch(Scratch scratch, VoxelShape shape) {
-        return stageSingleShape(scratch, shape);
-    }
-
     static Vec3 executePreStagedMovement(
         SpatialV2Native nativeApi,
         Scratch scratch,
@@ -538,7 +495,7 @@ public final class SpatialV2Dispatcher {
         return new Vec3(rx, ry, rz);
     }
 
-    private static boolean stageList(Scratch scratch, List<VoxelShape> shapes, int n) {
+    static boolean stageList(Scratch scratch, List<VoxelShape> shapes, int n) {
         if (shapes instanceof RandomAccess) {
             for (int i = 0; i < n; i++) {
                 if (!stageSingleShape(scratch, shapes.get(i))) {
@@ -555,7 +512,7 @@ public final class SpatialV2Dispatcher {
         return true;
     }
 
-    private static boolean stageSingleShape(Scratch scratch, VoxelShape shape) {
+    static boolean stageSingleShape(Scratch scratch, VoxelShape shape) {
         if (shape == null) {
             return false;
         }
@@ -591,7 +548,7 @@ public final class SpatialV2Dispatcher {
         };
     }
 
-    private static boolean isValidEntityBox(AABB box) {
+    static boolean isValidEntityBox(AABB box) {
         double minX = box.minX;
         double minY = box.minY;
         double minZ = box.minZ;

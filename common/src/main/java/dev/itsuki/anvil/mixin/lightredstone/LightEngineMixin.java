@@ -4,7 +4,6 @@ import dev.itsuki.anvil.AnvilBootstrap;
 import dev.itsuki.anvil.lightredstone.AnvilBlockLightBridge;
 import dev.itsuki.anvil.lightredstone.AnvilBlockLightEngineAccess;
 import dev.itsuki.anvil.lightredstone.AnvilSkyLightBridge;
-import dev.itsuki.anvil.lightredstone.AnvilSkyLightEngineAccess;
 import dev.itsuki.anvil.lightredstone.LightRedstoneNative;
 import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.module.ModuleRegistry;
@@ -12,6 +11,7 @@ import it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
+import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.world.level.chunk.LightChunk;
 import net.minecraft.world.level.chunk.LightChunkGetter;
 import net.minecraft.world.level.lighting.BlockLightEngine;
@@ -30,7 +30,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(LightEngine.class)
 public abstract class LightEngineMixin<M extends DataLayerStorageMap<M>, S extends LayerLightSectionStorage<M>>
-    implements AnvilBlockLightEngineAccess, AnvilSkyLightEngineAccess {
+    implements AnvilBlockLightEngineAccess {
 
     @Shadow
     @Final
@@ -63,132 +63,159 @@ public abstract class LightEngineMixin<M extends DataLayerStorageMap<M>, S exten
     private boolean anvil$isSkyLightEngine;
 
     @Unique
-    private Thread anvil$ownerThread;
+    private final Object anvil$bridgeLock = new Object();
 
     @Unique
-    private volatile AnvilBlockLightBridge anvil$lightBridge;
+    private final AtomicBoolean anvil$inFlight = new AtomicBoolean(false);
 
     @Unique
-    private volatile AnvilSkyLightBridge anvil$skyLightBridge;
+    private volatile boolean anvil$closed;
+
+    @Unique
+    private AnvilBlockLightBridge anvil$lightBridge;
+
+    @Unique
+    private AnvilSkyLightBridge anvil$skyLightBridge;
 
     @Inject(method = "<init>", at = @At("RETURN"))
     private void anvil$onInit(LightChunkGetter chunkSource, S storage, CallbackInfo ci) {
         if ((Object) this instanceof BlockLightEngine) {
             this.anvil$isBlockLightEngine = true;
-            this.anvil$ownerThread = Thread.currentThread();
         } else if ((Object) this instanceof SkyLightEngine) {
             this.anvil$isSkyLightEngine = true;
-            this.anvil$ownerThread = Thread.currentThread();
         }
     }
 
     @Override
-    public synchronized AnvilBlockLightBridge anvilEnsureLightBridge() {
-        if (!this.anvil$isBlockLightEngine || Thread.currentThread() != this.anvil$ownerThread) {
+    public AnvilBlockLightBridge anvilEnsureLightBridge() {
+        if (!this.anvil$isBlockLightEngine) {
             return null;
         }
-        AnvilBootstrap.initializeRuntime();
-        if (!ModuleRegistry.global().isModuleNativeActive(AnvilModuleId.LIGHTING_REDSTONE)) {
-            return null;
+        synchronized (this.anvil$bridgeLock) {
+            if (this.anvil$closed) {
+                return null;
+            }
+            AnvilBootstrap.initializeRuntime();
+            if (!ModuleRegistry.global().isModuleNativeActive(AnvilModuleId.LIGHTING_REDSTONE)) {
+                return null;
+            }
+            AnvilBlockLightBridge existing = this.anvil$lightBridge;
+            if (existing != null && !existing.isClosed()) {
+                return existing;
+            }
+            SymbolLookup lookup = AnvilBootstrap.symbolLookup();
+            long engineAddr = AnvilBootstrap.engineHandle();
+            if (lookup == null || engineAddr == 0L) {
+                return null;
+            }
+            LightRedstoneNative bindings = LightRedstoneNative.bind(lookup);
+            AnvilBlockLightBridge created = new AnvilBlockLightBridge(
+                bindings,
+                MemorySegment.ofAddress(engineAddr)
+            );
+            this.anvil$lightBridge = created;
+            return created;
         }
-        AnvilBlockLightBridge existing = this.anvil$lightBridge;
-        if (existing != null && !existing.isClosed()) {
-            return existing;
-        }
-        SymbolLookup lookup = AnvilBootstrap.symbolLookup();
-        long engineAddr = AnvilBootstrap.engineHandle();
-        if (lookup == null || engineAddr == 0L) {
-            return null;
-        }
-        LightRedstoneNative bindings = LightRedstoneNative.bind(lookup);
-        AnvilBlockLightBridge created = new AnvilBlockLightBridge(
-            bindings,
-            MemorySegment.ofAddress(engineAddr),
-            this.anvil$ownerThread
-        );
-        this.anvil$lightBridge = created;
-        return created;
     }
 
     @Override
-    public synchronized void anvilCloseLightBridge() {
-        AnvilBlockLightBridge existing = this.anvil$lightBridge;
-        if (existing != null) {
+    public AnvilSkyLightBridge anvilEnsureSkyLightBridge() {
+        if (!this.anvil$isSkyLightEngine) {
+            return null;
+        }
+        synchronized (this.anvil$bridgeLock) {
+            if (this.anvil$closed) {
+                return null;
+            }
+            AnvilBootstrap.initializeRuntime();
+            if (!ModuleRegistry.global().isModuleNativeActive(AnvilModuleId.LIGHTING_REDSTONE)) {
+                return null;
+            }
+            AnvilSkyLightBridge existing = this.anvil$skyLightBridge;
+            if (existing != null && !existing.isClosed()) {
+                return existing;
+            }
+            SymbolLookup lookup = AnvilBootstrap.symbolLookup();
+            long engineAddr = AnvilBootstrap.engineHandle();
+            if (lookup == null || engineAddr == 0L) {
+                return null;
+            }
+            LightRedstoneNative bindings = LightRedstoneNative.bind(lookup);
+            AnvilSkyLightBridge created = new AnvilSkyLightBridge(
+                bindings,
+                MemorySegment.ofAddress(engineAddr)
+            );
+            this.anvil$skyLightBridge = created;
+            return created;
+        }
+    }
+
+    @Override
+    public void anvilCloseLightBridge() {
+        synchronized (this.anvil$bridgeLock) {
+            this.anvil$closed = true;
+            AnvilBlockLightBridge blockBridge = this.anvil$lightBridge;
             this.anvil$lightBridge = null;
-            existing.close();
-        }
-    }
-
-    @Override
-    public synchronized AnvilSkyLightBridge anvilEnsureSkyLightBridge() {
-        if (!this.anvil$isSkyLightEngine || Thread.currentThread() != this.anvil$ownerThread) {
-            return null;
-        }
-        AnvilBootstrap.initializeRuntime();
-        if (!ModuleRegistry.global().isModuleNativeActive(AnvilModuleId.LIGHTING_REDSTONE)) {
-            return null;
-        }
-        AnvilSkyLightBridge existing = this.anvil$skyLightBridge;
-        if (existing != null && !existing.isClosed()) {
-            return existing;
-        }
-        SymbolLookup lookup = AnvilBootstrap.symbolLookup();
-        long engineAddr = AnvilBootstrap.engineHandle();
-        if (lookup == null || engineAddr == 0L) {
-            return null;
-        }
-        LightRedstoneNative bindings = LightRedstoneNative.bind(lookup);
-        AnvilSkyLightBridge created = new AnvilSkyLightBridge(
-            bindings,
-            MemorySegment.ofAddress(engineAddr),
-            this.anvil$ownerThread
-        );
-        this.anvil$skyLightBridge = created;
-        return created;
-    }
-
-    @Override
-    public synchronized void anvilCloseSkyLightBridge() {
-        AnvilSkyLightBridge existing = this.anvil$skyLightBridge;
-        if (existing != null) {
+            AnvilSkyLightBridge skyBridge = this.anvil$skyLightBridge;
             this.anvil$skyLightBridge = null;
-            existing.close();
+            try {
+                if (blockBridge != null) {
+                    blockBridge.close();
+                }
+            } finally {
+                if (skyBridge != null) {
+                    skyBridge.close();
+                }
+            }
         }
     }
 
     @Inject(method = "runLightUpdates()I", at = @At("HEAD"), cancellable = true)
     private void anvil$onRunLightUpdates(CallbackInfoReturnable<Integer> cir) {
-        if (Thread.currentThread() != this.anvil$ownerThread
+        if (this.anvil$closed
+            || (!this.anvil$isBlockLightEngine && !this.anvil$isSkyLightEngine)
             || !ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.LIGHTING_REDSTONE)) {
             return;
         }
         if (this.blockNodesToCheck.isEmpty() || !this.decreaseQueue.isEmpty() || !this.increaseQueue.isEmpty()) {
             return;
         }
-        if (this.anvil$isBlockLightEngine) {
-            AnvilBlockLightBridge bridge = this.anvil$lightBridge;
-            if (bridge == null || bridge.isClosed()) {
-                bridge = anvilEnsureLightBridge();
-                if (bridge == null) {
+        if (!this.anvil$inFlight.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            synchronized (this.anvil$bridgeLock) {
+                if (this.anvil$closed) {
                     return;
                 }
-            }
-            int workDone = bridge.tryRunLightUpdates((BlockLightEngine) (Object) this);
-            if (workDone >= 0) {
-                cir.setReturnValue(workDone);
-            }
-        } else if (this.anvil$isSkyLightEngine) {
-            AnvilSkyLightBridge skyBridge = this.anvil$skyLightBridge;
-            if (skyBridge == null || skyBridge.isClosed()) {
-                skyBridge = anvilEnsureSkyLightBridge();
-                if (skyBridge == null) {
-                    return;
+                if (this.anvil$isBlockLightEngine) {
+                    AnvilBlockLightBridge bridge = this.anvil$lightBridge;
+                    if (bridge == null || bridge.isClosed()) {
+                        bridge = anvilEnsureLightBridge();
+                        if (bridge == null) {
+                            return;
+                        }
+                    }
+                    int workDone = bridge.tryRunLightUpdates((BlockLightEngine) (Object) this);
+                    if (workDone >= 0) {
+                        cir.setReturnValue(workDone);
+                    }
+                } else if (this.anvil$isSkyLightEngine) {
+                    AnvilSkyLightBridge skyBridge = this.anvil$skyLightBridge;
+                    if (skyBridge == null || skyBridge.isClosed()) {
+                        skyBridge = anvilEnsureSkyLightBridge();
+                        if (skyBridge == null) {
+                            return;
+                        }
+                    }
+                    int workDone = skyBridge.tryRunLightUpdates((SkyLightEngine) (Object) this);
+                    if (workDone >= 0) {
+                        cir.setReturnValue(workDone);
+                    }
                 }
             }
-            int workDone = skyBridge.tryRunLightUpdates((SkyLightEngine) (Object) this);
-            if (workDone >= 0) {
-                cir.setReturnValue(workDone);
-            }
+        } finally {
+            this.anvil$inFlight.set(false);
         }
     }
 

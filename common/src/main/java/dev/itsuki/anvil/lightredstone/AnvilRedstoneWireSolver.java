@@ -50,14 +50,13 @@ public final class AnvilRedstoneWireSolver {
         final int[] outDeg = new int[MAX_WIRES];
         final short[] adjMatrix = new short[MAX_WIRES * MAX_NEIGHBORS];
         final long[] sourceQueue = new long[MAX_WIRES * 7];
-        final long[] targetQueue = new long[MAX_WIRES * 16];
+        final long[] targetQueue = new long[MAX_WIRES * 26];
         final BlockPos.MutableBlockPos queryPos = new BlockPos.MutableBlockPos();
         final BlockPos.MutableBlockPos condPos = new BlockPos.MutableBlockPos();
 
         long cachedChunkKey = ChunkPos.INVALID_CHUNK_POS;
         ChunkAccess cachedChunk;
         boolean busy;
-        Level activeNotifyLevel;
 
         SolverScratch() {
             this.arena = Arena.ofAuto();
@@ -138,11 +137,6 @@ public final class AnvilRedstoneWireSolver {
 
     public static RedstoneStatsSnapshot accumulatedStats() {
         return accumulatedStats;
-    }
-
-    public static boolean shouldSkipSolvedWireSelfUpdate(Level level, BlockPos pos) {
-        SolverScratch scratch = SCRATCH.get();
-        return scratch.activeNotifyLevel == level && scratch.activeComponentSet.contains(pos.asLong());
     }
 
     private static int computeLocalTargetStrengthIfLoaded(
@@ -524,14 +518,9 @@ public final class AnvilRedstoneWireSolver {
                 }
             }
 
-            scratch.activeNotifyLevel = level;
-            try {
-                for (int i = 0; i < targetCount; i++) {
-                    level.neighborChanged(BlockPos.of(scratch.targetQueue[i]), wireBlock, null);
-                }
-            } finally {
-                scratch.activeNotifyLevel = null;
-                scratch.activeComponentSet.clear();
+            scratch.activeComponentSet.clear();
+            for (int i = 0; i < targetCount; i++) {
+                level.neighborChanged(BlockPos.of(scratch.targetQueue[i]), wireBlock, null);
             }
 
             return true;

@@ -922,6 +922,213 @@ private def encodeStd140Program (decls : List UniformDecl) : String :=
       ]))
   ]
 
+/-! ## 5. Phase 5 Redstone 16-Bucket Wire Network & Sky-Light Column Lattice -/
+
+def redstoneWireGraph {n : Nat} (ext : Fin n → Nat) (outEdge : Fin n → Fin n → Bool) : LightGraph n where
+  emit := ext
+  att := fun _ => 1
+  adj := outEdge
+
+theorem redstone_wire_unique_fixpoint
+    {n : Nat} (ext : Fin n → Nat) (outEdge : Fin n → Fin n → Bool)
+    (P1 P2 : LightState n)
+    (hBnd1 : ∀ u, P1 u ≤ 15)
+    (hBnd2 : ∀ u, P2 u ≤ 15)
+    (hFix1 : ∀ u, P1 u = lightOp (redstoneWireGraph ext outEdge) P1 u)
+    (hFix2 : ∀ u, P2 u = lightOp (redstoneWireGraph ext outEdge) P2 u) :
+    ∀ u, P1 u = P2 u :=
+  light_lattice_unique_fixpoint (redstoneWireGraph ext outEdge) P1 P2
+    (fun _ => Nat.le_refl 1) hBnd1 hBnd2 hFix1 hFix2
+
+def iterLightOp {n : Nat} (g : LightGraph n) : Nat → LightState n → LightState n
+  | 0, L => L
+  | k + 1, L => iterLightOp g k (lightOp g L)
+
+private theorem maxOverList_le_15 {n : Nat} (g : LightGraph n) (L : LightState n)
+    (hBnd : ∀ u, L u ≤ 15) (u : Fin n) (vs : List (Fin n)) :
+    maxOverList g L u vs ≤ 15 := by
+  induction vs with
+  | nil => simp [maxOverList]
+  | cons v rest ih =>
+    unfold maxOverList
+    cases g.adj v u
+    · simp only [Bool.false_eq_true, ↓reduceIte]; exact ih
+    · simp only [↓reduceIte]
+      have hv := hBnd v
+      omega
+
+theorem iterLightOp_bounded_15 {n : Nat} (g : LightGraph n)
+    (hEmit : ∀ u, g.emit u ≤ 15) (steps : Nat) :
+    ∀ u, iterLightOp g steps g.emit u ≤ 15 := by
+  have hStep : ∀ L : LightState n, (∀ u, L u ≤ 15) → ∀ u, lightOp g L u ≤ 15 := by
+    intro L hL u
+    unfold lightOp
+    have hE := hEmit u
+    have hM := maxOverList_le_15 g L hL u (allNodes n)
+    omega
+  have hGen : ∀ k : Nat, ∀ L : LightState n, (∀ u, L u ≤ 15) → ∀ u, iterLightOp g k L u ≤ 15 := by
+    intro k
+    induction k with
+    | zero => intro L hL u; exact hL u
+    | succ k ih => intro L hL u; exact ih (lightOp g L) (hStep L hL) u
+  exact hGen steps g.emit hEmit
+
+def skyColumnEmit (lowestSourceY y : Int) : Nat :=
+  if lowestSourceY ≤ y then 15 else 0
+
+theorem sky_column_occlusion_monotone
+    {n : Nat} (gOpen gClosed : LightGraph n) (LOpen LClosed : LightState n)
+    (hAtt : ∀ u, 1 ≤ gClosed.att u)
+    (hEmitLe : ∀ u, gClosed.emit u ≤ gOpen.emit u)
+    (hAttGe : ∀ u, gOpen.att u ≤ gClosed.att u)
+    (hAdjEq : ∀ v u, gClosed.adj v u = gOpen.adj v u)
+    (hBndClosed : ∀ u, LClosed u ≤ 15)
+    (hFixOpen : ∀ u, LOpen u = lightOp gOpen LOpen u)
+    (hFixClosed : ∀ u, LClosed u = lightOp gClosed LClosed u) :
+    LeState LClosed LOpen := by
+  have hOpenSuperOnClosed : ∀ u, lightOp gClosed LOpen u ≤ LOpen u := by
+    intro u
+    have hOpenEq := hFixOpen u
+    unfold lightOp at hOpenEq ⊢
+    have hEm := hEmitLe u
+    have hMaxLe : ∀ vs : List (Fin n), maxOverList gClosed LOpen u vs ≤ maxOverList gOpen LOpen u vs := by
+      intro vs
+      induction vs with
+      | nil => simp [maxOverList]
+      | cons v rest ih =>
+        unfold maxOverList
+        rw [hAdjEq v u]
+        cases gOpen.adj v u
+        · simp only [Bool.false_eq_true, ↓reduceIte]; exact ih
+        · simp only [↓reduceIte]
+          have hA := hAttGe u
+          omega
+    have hAll := hMaxLe (allNodes n)
+    omega
+  exact sub_fixpoint_le_super_fixpoint gClosed LClosed LOpen hAtt hBndClosed
+    (fun u => by have := hFixClosed u; omega) hOpenSuperOnClosed
+
+private structure WireSpec (n : Nat) where
+  label : String
+  currentPower : Fin n → Nat
+  extPower : Fin n → Nat
+  neighbors : Fin n → List (Fin n)
+
+private def evalLightFixpointFast {n : Nat} (g : LightGraph n) (steps : Nat) : LightState n :=
+  let nodes := allNodes n
+  let initArr : Array Nat := (nodes.map g.emit).toArray
+  let rec loop : Nat → Array Nat → Array Nat
+    | 0, cur => cur
+    | k + 1, cur =>
+      let curFn : LightState n := fun u => cur.getD u.val 0
+      let nextArr := (nodes.map (fun u => lightOp g curFn u)).toArray
+      loop k nextArr
+  let finalArr := loop steps initArr
+  fun u => finalArr.getD u.val 0
+
+private def solveWireSpec {n : Nat} (spec : WireSpec n) : LightState n :=
+  let outEdge : Fin n → Fin n → Bool := fun u v => spec.neighbors u |>.any (fun w => w == v)
+  let g := redstoneWireGraph spec.extPower outEdge
+  evalLightFixpointFast g 16
+
+private def encodeWireSpec {n : Nat} (spec : WireSpec n) : String :=
+  let solved := solveWireSpec spec
+  let nodes := allNodes n
+  let changed := nodes.filter fun u => solved u != spec.currentPower u
+  jsonObj [
+    ("label", jsonStr spec.label),
+    ("nodeCount", jsonNat n),
+    ("nodes", jsonArr (nodes.map fun u =>
+      jsonObj [
+        ("currentPower", jsonNat (spec.currentPower u)),
+        ("extPower", jsonNat (spec.extPower u)),
+        ("neighbors", jsonArr ((spec.neighbors u).map fun v => jsonNat v.val))
+      ])),
+    ("expectedPowers", jsonArr (nodes.map fun u => jsonNat (solved u))),
+    ("expectedChangedIndices", jsonArr (changed.map fun u => jsonNat u.val))
+  ]
+
+private def chain18Spec : WireSpec 18 where
+  label := "chain_18"
+  currentPower := fun i => if i.val == 0 then 15 else 0
+  extPower := fun i => if i.val == 0 then 15 else 0
+  neighbors := fun i =>
+    let prev := if h : 0 < i.val then [⟨i.val - 1, by omega⟩] else []
+    let next := if h : i.val + 1 < 18 then [⟨i.val + 1, h⟩] else []
+    prev ++ next
+
+private def diodeDiamond6Spec : WireSpec 6 where
+  label := "diode_diamond_6"
+  currentPower := fun i =>
+    match i.val with
+    | 0 => 0 | 1 => 13 | 2 => 5 | 3 => 11 | 4 => 10 | _ => 8
+  extPower := fun i =>
+    match i.val with
+    | 0 => 14 | 3 => 11 | _ => 0
+  neighbors := fun i =>
+    match i.val with
+    | 0 => [⟨1, by decide⟩]
+    | 1 => [⟨2, by decide⟩, ⟨4, by decide⟩]
+    | 2 => [⟨1, by decide⟩, ⟨3, by decide⟩]
+    | 3 => [⟨2, by decide⟩, ⟨5, by decide⟩]
+    | 4 => [⟨1, by decide⟩, ⟨5, by decide⟩]
+    | _ => [⟨4, by decide⟩]
+
+private def skyChamberCoord (u : Fin 25) : Nat × Nat :=
+  (6 + u.val % 5, 14 + u.val / 5)
+
+private def skyChamberAdj (a b : Fin 25) : Bool :=
+  let (ax, ay) := skyChamberCoord a
+  let (bx, by_) := skyChamberCoord b
+  let dx := if ax ≥ bx then ax - bx else bx - ax
+  let dy := if ay ≥ by_ then ay - by_ else by_ - ay
+  dx + dy == 1
+
+private def skyChamberBaseOpacity (u : Fin 25) : Nat :=
+  let (x, y) := skyChamberCoord u
+  if x == 7 && y == 16 then 15
+  else if x == 9 && y == 15 then 3
+  else 1
+
+private def skyChamberOpenGraph : LightGraph 25 where
+  emit := fun u =>
+    let (x, y) := skyChamberCoord u
+    if x == 8 && y ≥ 14 then 15 else 0
+  att := skyChamberBaseOpacity
+  adj := skyChamberAdj
+
+private def skyChamberClosedGraph : LightGraph 25 where
+  emit := fun u =>
+    let (x, y) := skyChamberCoord u
+    if x == 8 && y ≥ 18 then 15 else 0
+  att := fun u =>
+    let (x, y) := skyChamberCoord u
+    if x == 8 && y == 17 then 15 else skyChamberBaseOpacity u
+  adj := skyChamberAdj
+
+private def encodeSkyChamberSuite : String :=
+  let openSolved := evalLightFixpointFast skyChamberOpenGraph 25
+  let closedSolved := evalLightFixpointFast skyChamberClosedGraph 25
+  let nodes := allNodes 25
+  jsonObj [
+    ("z", jsonNat 8),
+    ("shaftX", jsonNat 8),
+    ("openLowestSourceY", jsonNat 14),
+    ("closedRoofY", jsonNat 17),
+    ("closedLowestSourceY", jsonNat 18),
+    ("maxNeighborLowestY", jsonNat 19),
+    ("cells", jsonArr (nodes.map fun u =>
+      let (x, y) := skyChamberCoord u
+      jsonObj [
+        ("x", jsonNat x),
+        ("y", jsonNat y),
+        ("openOpacity", jsonNat (skyChamberOpenGraph.att u)),
+        ("closedOpacity", jsonNat (skyChamberClosedGraph.att u)),
+        ("expectedOpenLevel", jsonNat (openSolved u)),
+        ("expectedClosedLevel", jsonNat (closedSolved u))
+      ]))
+  ]
+
 end DiscreteKernels
 
 def main : IO Unit := do
@@ -931,6 +1138,11 @@ def main : IO Unit := do
     ("varint21RoundtripCases", DiscreteKernels.jsonArr
       (DiscreteKernels.varintRoundtripValues.map DiscreteKernels.encodeVarintRoundtripCase)),
     ("varint21ErrorCases", DiscreteKernels.jsonArr DiscreteKernels.varintErrorCases),
-    ("std140Program", DiscreteKernels.encodeStd140Program DiscreteKernels.std140TestDecls)
+    ("std140Program", DiscreteKernels.encodeStd140Program DiscreteKernels.std140TestDecls),
+    ("redstoneWireCases", DiscreteKernels.jsonArr [
+      DiscreteKernels.encodeWireSpec DiscreteKernels.chain18Spec,
+      DiscreteKernels.encodeWireSpec DiscreteKernels.diodeDiamond6Spec
+    ]),
+    ("skyLightChamber", DiscreteKernels.encodeSkyChamberSuite)
   ]
   IO.println payload

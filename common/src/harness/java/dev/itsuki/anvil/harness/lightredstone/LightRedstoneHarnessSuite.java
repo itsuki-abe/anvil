@@ -1,12 +1,25 @@
 package dev.itsuki.anvil.harness.lightredstone;
 
+import dev.itsuki.anvil.AnvilBootstrap;
 import dev.itsuki.anvil.harness.ParityOracle;
 import dev.itsuki.anvil.lightredstone.AnvilBlockLightBridge;
+import dev.itsuki.anvil.nativebridge.AnvilNative;
+import java.lang.foreign.MemorySegment;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.BooleanSupplier;
+import net.minecraft.server.level.ThreadedLevelLightEngine;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.entity.LevelEntityGetter;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.ChunkSource;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.lighting.LayerLightEventListener;
+import net.minecraft.world.level.lighting.LevelLightEngine;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import dev.itsuki.anvil.lightredstone.AnvilBlockLightEngineAccess;
 import dev.itsuki.anvil.lightredstone.AnvilRedstoneWireSolver;
 import dev.itsuki.anvil.lightredstone.AnvilSkyLightBridge;
-import dev.itsuki.anvil.lightredstone.AnvilSkyLightEngineAccess;
 import dev.itsuki.anvil.lightredstone.LightRedstoneLayouts;
 import dev.itsuki.anvil.lightredstone.LightRedstoneStatsSnapshot;
 import dev.itsuki.anvil.lightredstone.RedstoneStatsSnapshot;
@@ -45,6 +58,7 @@ import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.AttachFace;
 import net.minecraft.world.level.block.state.properties.Half;
+import net.minecraft.world.level.block.state.properties.RedstoneSide;
 import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -540,10 +554,10 @@ public final class LightRedstoneHarnessSuite {
                 if (offThreadErr.get() != null) {
                     throw new AssertionError("Off-thread runLightUpdates threw exception", offThreadErr.get());
                 }
-                if (offThreadStats.batchesExecuted() != 0L || offThreadWork.get() <= 0) {
-                    throw new AssertionError("Off-thread call did not fall back to Vanilla cleanly: stats=" + offThreadStats);
+                if (offThreadStats.batchesExecuted() != 1L || offThreadWork.get() <= 0) {
+                    throw new AssertionError("Background worker thread call did not execute natively: stats=" + offThreadStats);
                 }
-                secChecked = assertZeroDataLayerDiff("phase5-offthread-fallback", engineJava, engineNative);
+                secChecked = assertZeroDataLayerDiff("phase5-worker-thread-native", engineJava, engineNative);
                 totalSectionsCompared += secChecked;
                 totalNibblesCompared += secChecked * 4096L;
 
@@ -603,6 +617,7 @@ public final class LightRedstoneHarnessSuite {
             ModuleRegistry.global().setModuleDispatchFallbackOverride(AnvilModuleId.LIGHTING_REDSTONE, false);
         }
 
+        runServerLevelThreadedLightAndCloseRegression(level);
         runRedstoneWireParityAndFaultSuite(level);
 
         LOGGER.info(
@@ -634,7 +649,7 @@ public final class LightRedstoneHarnessSuite {
 
         try {
             AnvilSkyLightBridge skyBridge =
-                ((AnvilSkyLightEngineAccess) (Object) skyNative).anvilEnsureSkyLightBridge();
+                ((AnvilBlockLightEngineAccess) (Object) skyNative).anvilEnsureSkyLightBridge();
             if (skyBridge == null) {
                 throw new AssertionError("AnvilSkyLightBridge unavailable on SkyLightEngine");
             }
@@ -742,8 +757,8 @@ public final class LightRedstoneHarnessSuite {
             }
             totalSections += assertZeroDataLayerDiff("sky-phase4-empty-below-fallback", skyJava, skyNative);
         } finally {
-            ((AnvilSkyLightEngineAccess) (Object) skyJava).anvilCloseSkyLightBridge();
-            ((AnvilSkyLightEngineAccess) (Object) skyNative).anvilCloseSkyLightBridge();
+            ((AnvilBlockLightEngineAccess) (Object) skyJava).anvilCloseLightBridge();
+            ((AnvilBlockLightEngineAccess) (Object) skyNative).anvilCloseLightBridge();
         }
 
         arena.clearVolumeToAir();
@@ -759,7 +774,7 @@ public final class LightRedstoneHarnessSuite {
         SkyLightEngine skyFault = arena.createInitializedSkyEngine(null);
         try {
             AnvilSkyLightBridge faultBridge =
-                ((AnvilSkyLightEngineAccess) (Object) skyFault).anvilEnsureSkyLightBridge();
+                ((AnvilBlockLightEngineAccess) (Object) skyFault).anvilEnsureSkyLightBridge();
             Objects.requireNonNull(faultBridge, "faultBridge");
             BlockPos shaft = new BlockPos(0, 12, baseZ);
             arena.setSkyVoxel(0, 12, baseZ, air);
@@ -777,11 +792,272 @@ public final class LightRedstoneHarnessSuite {
             }
             LOGGER.info("SkyLight negative control WRONG_ATTENUATION detected {} nibble diffs as predicted", diffs);
         } finally {
-            ((AnvilSkyLightEngineAccess) (Object) skyRef).anvilCloseSkyLightBridge();
-            ((AnvilSkyLightEngineAccess) (Object) skyFault).anvilCloseSkyLightBridge();
+            ((AnvilBlockLightEngineAccess) (Object) skyRef).anvilCloseLightBridge();
+            ((AnvilBlockLightEngineAccess) (Object) skyFault).anvilCloseLightBridge();
         }
 
         return totalSections;
+    }
+
+    private static final class DisposableCloseProbeChunkSource extends ChunkSource {
+        private final Level level;
+        private final LevelLightEngine lightEngine;
+
+        DisposableCloseProbeChunkSource(Level level, LevelLightEngine lightEngine) {
+            this.level = level;
+            this.lightEngine = lightEngine;
+        }
+
+        @Override
+        public ChunkAccess getChunk(int x, int z, ChunkStatus targetStatus, boolean loadOrGenerate) {
+            return null;
+        }
+
+        @Override
+        public void tick(BooleanSupplier haveTime, boolean tickChunks) {}
+
+        @Override
+        public String gatherStats() {
+            return "DisposableCloseProbeChunkSource";
+        }
+
+        @Override
+        public int getLoadedChunksCount() {
+            return 0;
+        }
+
+        @Override
+        public LevelLightEngine getLightEngine() {
+            return this.lightEngine;
+        }
+
+        @Override
+        public BlockGetter getLevel() {
+            return this.level;
+        }
+    }
+
+    private static abstract class DisposableCloseProbeLevel extends Level {
+        ChunkSource probeChunkSource;
+        LevelLightEngine probeLightEngine;
+
+        private DisposableCloseProbeLevel() {
+            super(null, null, null, null, false, 0);
+        }
+
+        @Override
+        public ChunkSource getChunkSource() {
+            return this.probeChunkSource;
+        }
+
+        @Override
+        public LevelLightEngine getLightEngine() {
+            return this.probeLightEngine;
+        }
+
+        @Override
+        protected LevelEntityGetter<Entity> getEntities() {
+            return null;
+        }
+    }
+
+    private static volatile Class<?> cachedConcreteCloseProbeClass;
+
+    private static DisposableCloseProbeLevel allocateCloseProbeLevel(LevelLightEngine lightEngine) {
+        try {
+            Class<?> concrete = cachedConcreteCloseProbeClass;
+            if (concrete == null) {
+                String superInternal = DisposableCloseProbeLevel.class.getName().replace('.', '/');
+                String subName = DisposableCloseProbeLevel.class.getName() + "Concrete";
+                java.lang.constant.ClassDesc selfDesc = java.lang.constant.ClassDesc.of(subName);
+                java.lang.constant.ClassDesc superDesc = java.lang.constant.ClassDesc.ofInternalName(superInternal);
+                byte[] bytes = java.lang.classfile.ClassFile.of().build(selfDesc, cb -> {
+                    cb.withFlags(java.lang.classfile.ClassFile.ACC_FINAL);
+                    cb.withSuperclass(superDesc);
+                });
+                concrete = java.lang.invoke.MethodHandles.lookup().defineClass(bytes);
+                cachedConcreteCloseProbeClass = concrete;
+            }
+            Class<?> rfClass = Class.forName("sun.reflect.ReflectionFactory");
+            Object rf = rfClass.getMethod("getReflectionFactory").invoke(null);
+            java.lang.reflect.Method newCtor = rfClass.getMethod(
+                "newConstructorForSerialization",
+                Class.class,
+                java.lang.reflect.Constructor.class
+            );
+            java.lang.reflect.Constructor<?> objCtor = Object.class.getDeclaredConstructor();
+            java.lang.reflect.Constructor<?> serCtor =
+                (java.lang.reflect.Constructor<?>) newCtor.invoke(rf, concrete, objCtor);
+            serCtor.setAccessible(true);
+            DisposableCloseProbeLevel inst = (DisposableCloseProbeLevel) serCtor.newInstance();
+            inst.probeLightEngine = lightEngine;
+            inst.probeChunkSource = new DisposableCloseProbeChunkSource(inst, lightEngine);
+            return inst;
+        } catch (Exception e) {
+            throw new AssertionError("Failed allocating DisposableCloseProbeLevel", e);
+        }
+    }
+
+    private static void flushServerThreadedLight(
+        ServerLevel level,
+        ThreadedLevelLightEngine threadedEngine,
+        int cx,
+        int cz
+    ) {
+        threadedEngine.tryScheduleUpdate();
+        CompletableFuture<?> pending = threadedEngine.waitForPendingTasks(cx, cz);
+        threadedEngine.tryScheduleUpdate();
+        long deadlineNs = System.nanoTime() + 10_000_000_000L;
+        while (!pending.isDone()) {
+            if (System.nanoTime() > deadlineNs) {
+                throw new AssertionError("Timed out flushing ThreadedLevelLightEngine tasks for chunk " + cx + "," + cz);
+            }
+            level.getChunkSource().pollTask();
+            threadedEngine.tryScheduleUpdate();
+            Thread.onSpinWait();
+        }
+        pending.join();
+    }
+
+    private static void runServerLevelThreadedLightAndCloseRegression(ServerLevel level) {
+        List<String> errs = new ArrayList<>();
+        BlockPos anchor = resolveLoadedAnchor(level, 4);
+        LongSet forced = ParityOracle.acquireForcedChunks(level, anchor, 2);
+        int ox = anchor.getX() + 48;
+        int oy = anchor.getY();
+        int oz = anchor.getZ() + 48;
+        int cx = SectionPos.blockToSectionCoord(ox + 4);
+        int cz = SectionPos.blockToSectionCoord(oz + 4);
+
+        try {
+            if (!(level.getChunkSource().getLightEngine() instanceof ThreadedLevelLightEngine threadedEngine)) {
+                throw new AssertionError("Expected ThreadedLevelLightEngine on ServerLevel");
+            }
+            LayerLightEventListener blockListener = threadedEngine.getLayerListener(LightLayer.BLOCK);
+            LayerLightEventListener skyListener = threadedEngine.getLayerListener(LightLayer.SKY);
+            if (!(blockListener instanceof AnvilBlockLightEngineAccess blockAccess)) {
+                throw new AssertionError("ServerLevel BlockLightEngine missing AnvilBlockLightEngineAccess");
+            }
+            if (!(skyListener instanceof AnvilBlockLightEngineAccess skyAccess)) {
+                throw new AssertionError("ServerLevel SkyLightEngine missing AnvilBlockLightEngineAccess");
+            }
+
+            clearWorldRegion(level, ox - 2, oy, oz - 2, ox + 10, oy + 8, oz + 10);
+            BlockState stone = Blocks.STONE.defaultBlockState();
+            BlockState air = Blocks.AIR.defaultBlockState();
+            for (int dx = 0; dx <= 8; dx++) {
+                for (int dz = 0; dz <= 8; dz++) {
+                    for (int dy = 0; dy <= 6; dy++) {
+                        boolean shell = (dx == 0 || dx == 8 || dz == 0 || dz == 8 || dy == 0 || dy == 6);
+                        level.setBlock(new BlockPos(ox + dx, oy + dy, oz + dz), shell ? stone : air, 3);
+                    }
+                }
+            }
+            flushServerThreadedLight(level, threadedEngine, cx, cz);
+
+            AnvilBlockLightBridge blockBridge = blockAccess.anvilEnsureLightBridge();
+            AnvilSkyLightBridge skyBridge = skyAccess.anvilEnsureSkyLightBridge();
+            if (blockBridge != null) {
+                blockBridge.setAccumulateStatsEnabled(true);
+            }
+            if (skyBridge != null) {
+                skyBridge.setAccumulateStatsEnabled(true);
+            }
+
+            BlockPos lampPos = new BlockPos(ox + 2, oy + 2, oz + 2);
+            BlockPos roofHole = new BlockPos(ox + 6, oy + 6, oz + 6);
+            level.setBlock(lampPos, Blocks.GLOWSTONE.defaultBlockState(), 3);
+            level.setBlock(roofHole, air, 3);
+            flushServerThreadedLight(level, threadedEngine, cx, cz);
+
+            long blockBatches = (blockBridge != null) ? blockBridge.accumulatedStats().batchesExecuted() : 0L;
+            long skyBatches = (skyBridge != null) ? skyBridge.accumulatedStats().batchesExecuted() : 0L;
+            if (blockBridge != null) {
+                blockBridge.setAccumulateStatsEnabled(false);
+            }
+            if (skyBridge != null) {
+                skyBridge.setAccumulateStatsEnabled(false);
+            }
+
+            clearWorldRegion(level, ox - 2, oy, oz - 2, ox + 10, oy + 8, oz + 10);
+            flushServerThreadedLight(level, threadedEngine, cx, cz);
+
+            if (blockBatches <= 0L || skyBatches <= 0L) {
+                errs.add(
+                    "ServerLevel ThreadedLevelLightEngine native batches did not run (blockBatches="
+                        + blockBatches
+                        + ", skyBatches="
+                        + skyBatches
+                        + ")"
+                );
+            }
+        } finally {
+            ParityOracle.releaseForcedChunks(level, forced);
+        }
+
+        AnvilBootstrap.initializeRuntime();
+        AnvilNative coreNative = AnvilNative.bind(AnvilBootstrap.symbolLookup());
+        MemorySegment engineSeg = MemorySegment.ofAddress(AnvilBootstrap.engineHandle());
+        try (IsolatedLightArena closeArena = new IsolatedLightArena(level)) {
+            LightChunkGetter getter = new LightChunkGetter() {
+                @Override
+                public LightChunk getChunkForLighting(int qx, int qz) {
+                    return closeArena.chunksByPos.get(ChunkPos.pack(qx, qz));
+                }
+
+                @Override
+                public BlockGetter getLevel() {
+                    return level;
+                }
+            };
+            long baselineBytes = coreNative.allocatedBytes(engineSeg);
+            LevelLightEngine probeLightEngine = new LevelLightEngine(getter, true, true);
+            AnvilBlockLightBridge probeBlockBridge =
+                ((AnvilBlockLightEngineAccess) probeLightEngine.getLayerListener(LightLayer.BLOCK))
+                    .anvilEnsureLightBridge();
+            AnvilSkyLightBridge probeSkyBridge =
+                ((AnvilBlockLightEngineAccess) probeLightEngine.getLayerListener(LightLayer.SKY))
+                    .anvilEnsureSkyLightBridge();
+            if (probeBlockBridge == null || probeSkyBridge == null) {
+                throw new AssertionError("Probe light bridges failed to initialize");
+            }
+            long activeBytes = coreNative.allocatedBytes(engineSeg);
+            if (activeBytes <= baselineBytes) {
+                throw new AssertionError("Expected native memory increase for block+sky bridges");
+            }
+            DisposableCloseProbeLevel probeLevel = allocateCloseProbeLevel(probeLightEngine);
+            try {
+                probeLevel.close();
+            } catch (IOException e) {
+                throw new AssertionError(e);
+            }
+            long afterCloseBytes = coreNative.allocatedBytes(engineSeg);
+            boolean blockClosed = probeBlockBridge.isClosed();
+            boolean skyClosed = probeSkyBridge.isClosed();
+            if (!blockClosed) {
+                probeBlockBridge.close();
+            }
+            if (!skyClosed) {
+                probeSkyBridge.close();
+            }
+            if (!blockClosed || !skyClosed || afterCloseBytes != baselineBytes) {
+                errs.add(
+                    "Level.close() leaked light bridge memory (blockClosed="
+                        + blockClosed
+                        + ", skyClosed="
+                        + skyClosed
+                        + ", baselineBytes="
+                        + baselineBytes
+                        + ", afterCloseBytes="
+                        + afterCloseBytes
+                        + ")"
+                );
+            }
+        }
+
+        if (!errs.isEmpty()) {
+            throw new AssertionError(String.join("; ", errs));
+        }
     }
 
     private static BlockPos resolveLoadedAnchor(ServerLevel level, int y) {
@@ -936,6 +1212,45 @@ public final class LightRedstoneHarnessSuite {
         level.setBlock(new BlockPos(ox + 14, oy + 1, oz + 14), Blocks.REDSTONE_BLOCK.defaultBlockState(), 3);
         level.setBlock(new BlockPos(ox + 14, oy + 1, oz + 14), air, 3);
         level.setBlock(new BlockPos(ox + 14, oy + 2, oz + 14), Blocks.REDSTONE_BLOCK.defaultBlockState(), 3);
+
+        BlockPos trapLeverPos = new BlockPos(ox + 1, oy + 1, oz + 17);
+        BlockPos trapW0 = new BlockPos(ox + 2, oy + 1, oz + 17);
+        BlockPos trapSupport = new BlockPos(ox + 3, oy, oz + 17);
+        BlockPos trapW1 = new BlockPos(ox + 3, oy + 1, oz + 17);
+        BlockPos trapW2 = new BlockPos(ox + 4, oy + 1, oz + 17);
+        BlockPos trapW3 = new BlockPos(ox + 5, oy + 1, oz + 17);
+        BlockState closedTopTrapdoor = Blocks.OAK_TRAPDOOR.defaultBlockState()
+            .setValue(TrapDoorBlock.FACING, Direction.NORTH)
+            .setValue(TrapDoorBlock.HALF, Half.TOP)
+            .setValue(TrapDoorBlock.OPEN, false)
+            .setValue(TrapDoorBlock.POWERED, false);
+        BlockState trapLeverOn = Blocks.LEVER.defaultBlockState()
+            .setValue(LeverBlock.FACE, AttachFace.FLOOR)
+            .setValue(LeverBlock.FACING, Direction.EAST)
+            .setValue(LeverBlock.POWERED, true);
+        BlockState ewWire = wire
+            .setValue(RedstoneWireBlock.EAST, RedstoneSide.SIDE)
+            .setValue(RedstoneWireBlock.WEST, RedstoneSide.SIDE);
+        level.setBlock(trapSupport, closedTopTrapdoor, 3);
+        level.setBlock(trapW1, ewWire, 3);
+        level.setBlock(trapW2, ewWire, 3);
+        level.setBlock(trapW3, ewWire, 3);
+        level.setBlock(trapLeverPos, trapLeverOn, 3);
+        level.setBlock(trapW0, ewWire, 3);
+
+        if (!level.getBlockState(trapSupport).getValue(TrapDoorBlock.OPEN)) {
+            throw new AssertionError("Cascading trapdoor failed to open at ox=" + ox);
+        }
+        if (!level.getBlockState(trapW1).isAir()) {
+            throw new AssertionError("Wire W1 atop opened trapdoor failed to pop at ox=" + ox);
+        }
+        int w2Power = level.getBlockState(trapW2).getValue(RedstoneWireBlock.POWER);
+        int w3Power = level.getBlockState(trapW3).getValue(RedstoneWireBlock.POWER);
+        if (w2Power != 0 || w3Power != 0) {
+            throw new AssertionError(
+                "Ghost power retained after cascading wire break at ox=" + ox + ": W2=" + w2Power + " W3=" + w3Power
+            );
+        }
     }
 
     private static void assertIdenticalRegionStates(

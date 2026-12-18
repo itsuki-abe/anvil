@@ -5,16 +5,15 @@ set -euo pipefail
 run_self_test() {
   local guard_script
   guard_script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
-  local tmp
+  local tmp rc=0
   tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
   (
     set -euo pipefail
     cd "$tmp"
     git init -q
     git config user.name "Anvil Formal Guard Test"
     git config user.email "formal@anvil.invalid"
-    mkdir -p formal/lean formal/tla scripts .github/workflows
+    mkdir -p formal/lean formal/tla scripts .github/workflows common/src/test/java/dev/itsuki/anvil
 
     cat > formal/tla/Example.cfg << 'CFG'
 SPECIFICATION Spec
@@ -24,28 +23,63 @@ INVARIANTS
 PROPERTY
   LivenessProp
 CFG
-    echo 'TypeOK == TRUE' > formal/tla/Example.tla
+    cat > formal/tla/Example.tla << 'TLA'
+------------------------ MODULE Example ------------------------
+Init == x = 0
+Next == x' = x
+Spec == Init /\ [][Next]_x
+TypeOK == x \in {0}
+NoFreedSliceRendered == x = 0
+================================================================
+TLA
     cat > formal/lean/Example.lean << 'LEAN'
 theorem bucket_sound : 1 = 1 := rfl
 lemma helper_bound : 2 = 2 := rfl
 LEAN
+    cat > formal/lean/Second.lean << 'LEAN2'
+theorem second_sound : 2 = 2 := rfl
+LEAN2
+    cat > common/src/test/java/dev/itsuki/anvil/FormalSpecsParityTest.java << 'JAVA'
+package dev.itsuki.anvil;
+final class FormalSpecsParityTest {
+    @Test
+    void leanGeneratedVectorsMatchJavaAndNativeFfm() {
+        verifyBucketCulling();
+        lookup.find("anvil_mesh_compile_section_quads");
+    }
+    private static void verifyBucketCulling() {}
+}
+JAVA
     cat > scripts/verify-formal.sh << 'VERIFY'
 #!/usr/bin/env bash
 set -euo pipefail
-lean -DwarningAsError=true --run formal/lean/Example.lean
+run_lean() {
+  "${LEAN_BIN}" -DwarningAsError=true --run "$1"
+}
+run_lean formal/lean/Example.lean &
+run_lean formal/lean/Second.lean &
 java -cp "$TLA_JAR" tlc2.TLC -deadlock -config formal/tla/Example.cfg formal/tla/Example.tla
-mutate free_alloc_no_epoch_bump formal/tla/Example.tla
+run_tlc Example
+mutate free_alloc_no_epoch_bump formal/tla/Example.tla NoFreedSliceRendered
 ./gradlew :common:test --tests dev.itsuki.anvil.FormalSpecsParityTest
 VERIFY
+    cat > scripts/verify-all.sh << 'VERIFYALL'
+#!/usr/bin/env bash
+set -euo pipefail
+./scripts/verify-formal.sh --skip-gradle --cases-out "${TMP_FORMAL_CASES}"
+VERIFYALL
     cat > .github/workflows/ci.yml << 'YAML'
 name: ci
 on: [pull_request]
 jobs:
-  formal:
+  verify:
     runs-on: ubuntu-latest
     steps:
-      - name: Verify formal specs
-        run: ./scripts/verify-formal.sh
+      - name: Check guard
+        if: github.event_name == 'pull_request'
+        run: ./formal/guard.sh "${{ github.event.pull_request.base.sha }}" HEAD
+      - name: Run full verification suite
+        run: nix develop -c ./scripts/verify-all.sh
 YAML
     git add .
     git commit -qm baseline
@@ -83,6 +117,12 @@ YAML
     sed -i '/LivenessProp/d' formal/tla/Example.cfg
     expect_guard 1 'property LivenessProp'
 
+    sed -i 's/NoFreedSliceRendered == x = 0/NoFreedSliceRendered == TRUE/' formal/tla/Example.tla
+    expect_guard 1 'tla_nontrivial_def NoFreedSliceRendered'
+
+    sed -i '/NoFreedSliceRendered ==/d' formal/tla/Example.tla
+    expect_guard 1 'tla_def NoFreedSliceRendered'
+
     printf '/- /- nested -/\ntheorem bucket_sound : 1 = 1 := rfl\n-/\nlemma helper_bound : 2 = 2 := rfl\n' > formal/lean/Example.lean
     expect_guard 1 'theorem bucket_sound'
 
@@ -91,6 +131,9 @@ YAML
 
     rm formal/lean/Example.lean
     expect_guard 1 'theorem bucket_sound'
+
+    sed -i '/run_lean formal\/lean\/Second\.lean/d' scripts/verify-formal.sh
+    expect_guard 1 'run_lean formal/lean/Second.lean'
 
     sed -i '2a exit 0' scripts/verify-formal.sh
     expect_guard 1 'script active'
@@ -104,9 +147,29 @@ YAML
     sed -i '/FormalSpecsParityTest/d' scripts/verify-formal.sh
     expect_guard 1 'gradle_test dev.itsuki.anvil.FormalSpecsParityTest'
 
-    sed -i 's|run: ./scripts/verify-formal.sh|run: ./scripts/verify-formal.sh \|\| true|' .github/workflows/ci.yml
-    expect_guard 1 'check scripts/verify-formal.sh'
-  )
+    sed -i '/verify-formal\.sh/d' scripts/verify-all.sh
+    expect_guard 1 'call_script scripts/verify-formal.sh'
+
+    sed -i 's|./scripts/verify-formal.sh|./scripts/verify-formal.sh \|\| true|' scripts/verify-all.sh
+    expect_guard 1 'call_script scripts/verify-formal.sh'
+
+    sed -i '2a exit 0' scripts/verify-all.sh
+    expect_guard 1 'call_script scripts/verify-formal.sh'
+
+    sed -i '/verify-all\.sh/d' .github/workflows/ci.yml
+    expect_guard 1 'check scripts/verify-all.sh'
+
+    sed -i 's|nix develop -c ./scripts/verify-all.sh|nix develop -c ./scripts/verify-all.sh \|\| true|' .github/workflows/ci.yml
+    expect_guard 1 'check scripts/verify-all.sh'
+
+    sed -i '/verifyBucketCulling() {}/d' common/src/test/java/dev/itsuki/anvil/FormalSpecsParityTest.java
+    expect_guard 1 'java_verifier verifyBucketCulling'
+
+    sed -i '/anvil_mesh_compile_section_quads/d' common/src/test/java/dev/itsuki/anvil/FormalSpecsParityTest.java
+    expect_guard 1 'ffm_symbol anvil_mesh_compile_section_quads'
+  ) || rc=$?
+  rm -rf "$tmp"
+  return "$rc"
 }
 
 if [[ "${1:-}" == "--self-test" ]]; then
@@ -120,8 +183,13 @@ git rev-parse --verify "$base^{commit}" >/dev/null
 git rev-parse --verify "$head^{commit}" >/dev/null
 
 modified=$(git diff --no-renames --diff-filter=MDT --name-only "$base" "$head" -- \
-  'formal/*.lean' 'formal/lean/*.lean' 'formal/*.cfg' 'formal/tla/*.cfg' 'formal/*.sh' \
-  'scripts/verify-formal.sh' 'scripts/verify-all.sh' '.github/workflows/*.yml')
+  'formal/*.lean' 'formal/lean/*.lean' \
+  'formal/*.cfg' 'formal/tla/*.cfg' \
+  'formal/*.tla' 'formal/tla/*.tla' \
+  'formal/*.sh' \
+  'scripts/verify-formal.sh' 'scripts/verify-all.sh' \
+  '.github/workflows/*.yml' \
+  'common/src/test/java/dev/itsuki/anvil/FormalSpecsParityTest.java')
 [[ -n "$modified" ]] || exit 0
 
 obligations() {
@@ -159,15 +227,98 @@ obligations() {
         }
       ' | LC_ALL=C sort -u
       ;;
+    *.tla)
+      git show "$1:$2" | awk '
+        function flush_def(   trimmed) {
+          if (cur_def == "") return
+          print "tla_def", cur_def
+          trimmed = cur_body
+          gsub(/[[:space:]]+/, "", trimmed)
+          if (trimmed != "" && trimmed != "TRUE") {
+            print "tla_nontrivial_def", cur_def
+          }
+          cur_def = ""
+          cur_body = ""
+        }
+        {
+          out = ""
+          for (i=1; i<=length($0); i++) {
+            two = substr($0,i,2)
+            if (!depth && two == "\\*") break
+            if (two == "(*") { depth++; out = out " "; i++ }
+            else if (depth && two == "*)") { depth--; i++ }
+            else if (!depth) out = out substr($0,i,1)
+          }
+          $0 = out
+        }
+        /^-+[[:space:]]*MODULE[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*-+/ {
+          flush_def()
+          for (i=1; i<=NF; i++) {
+            if ($i == "MODULE" && i < NF) {
+              mod = $(i+1)
+              sub(/-+$/, "", mod)
+              print "tla_module", mod
+            }
+          }
+          next
+        }
+        /^====+/ { flush_def(); next }
+        /^(EXTENDS|CONSTANTS?|VARIABLES?|ASSUME|THEOREM|LOCAL|INSTANCE)([[:space:]]|$)/ {
+          flush_def()
+          next
+        }
+        /^[A-Za-z_][A-Za-z0-9_]*(\([^)]*\))?[[:space:]]*==/ {
+          flush_def()
+          line = $0
+          def_name = line
+          sub(/[([:space:]].*$/, "", def_name)
+          sub(/^[A-Za-z_][A-Za-z0-9_]*(\([^)]*\))?[[:space:]]*==[[:space:]]*/, "", line)
+          cur_def = def_name
+          cur_body = line
+          next
+        }
+        cur_def != "" {
+          cur_body = cur_body " " $0
+        }
+        END { flush_def() }
+      ' | LC_ALL=C sort -u
+      ;;
+    *.java)
+      git show "$1:$2" | awk '
+        /@Test([[:space:]]|$)/ { print "java_test_annotation @Test" }
+        /(private|public|protected)?[[:space:]]*static[[:space:]]+[A-Za-z0-9_<>,.?\[\]]+[[:space:]]+verify[A-Za-z0-9_]*[[:space:]]*\(/ {
+          line = $0
+          if (match(line, /verify[A-Za-z0-9_]*[[:space:]]*\(/)) {
+            fn = substr(line, RSTART, RLENGTH)
+            sub(/[[:space:]]*\($/, "", fn)
+            print "java_verifier", fn
+          }
+        }
+        {
+          rest = $0
+          while (match(rest, /"anvil_[A-Za-z0-9_]+"/)) {
+            sym = substr(rest, RSTART + 1, RLENGTH - 2)
+            print "ffm_symbol", sym
+            rest = substr(rest, RSTART + RLENGTH)
+          }
+        }
+      ' | LC_ALL=C sort -u
+      ;;
     *.sh)
       git show "$1:$2" | awk '
         /^[[:space:]]*(#|$)/ {next}
         /^[[:space:]]*(set|export|cd|echo|printf|true|:)([[:space:]]|$)/ {next}
-        /^exit([[:space:]]+0)?([;[:space:]]|$)/ {disabled=1}
-        !active && $1 == "exit" {disabled=1}
-        $1 == "mutate" {print "mutation", $2}
-        $1 == "run_tlc" {print "run_tlc", $2}
-        $1 == "run_lean" {print "run_lean", $2}
+        /^exit([[:space:]]+0)?([;[:space:]]|$)/ {disabled=1; next}
+        !active && $1 == "exit" {disabled=1; next}
+        disabled {next}
+        /\|\|[[:space:]]*(true|:)([[:space:];&|#]|$)/ {active=1; next}
+        $1 == "mutate" && $2 !~ /\$/ {print "mutation", $2}
+        $1 == "run_tlc" && $2 !~ /\$/ {print "run_tlc", $2}
+        $1 == "run_lean" && $2 !~ /\$/ {
+          spec = $2
+          gsub(/["\047&]/, "", spec)
+          if (spec != "") print "run_lean", spec
+        }
         /(^|[[:space:]])tlc2\.TLC([[:space:]]|$)/ {print "invoke tlc2.TLC"}
         /--run[[:space:]]+formal\/lean\/[A-Za-z0-9_.-]+\.lean/ {
           for (i=1; i<=NF; i++) {
@@ -179,7 +330,18 @@ obligations() {
             if ($i == "--tests") print "gradle_test", $(i+1)
           }
         }
-        {active=1}
+        {
+          line = $0
+          gsub(/[\047";&]/, " ", line)
+          nf = split(line, f, /[[:space:]]+/)
+          for (i=1; i<=nf; i++) {
+            if (f[i] ~ /^(\.\/)?(formal\/[A-Za-z0-9_.-]+\.sh|scripts\/verify-(formal|all)\.sh)$/) {
+              sub(/^\.\//, "", f[i])
+              print "call_script", f[i]
+            }
+          }
+          active=1
+        }
         END {if (active && !disabled) print "script active"}
       ' | LC_ALL=C sort -u
       ;;
@@ -200,12 +362,12 @@ obligations() {
             run_exited = 1
             return
           }
-          if (line ~ /\|\|[[:space:]]*(true|:)([[:space:]]*([;&|#]|$))/) return
-          if (line ~ /formal\/|scripts\/verify-formal\.sh/) {
+          if (line ~ /\|\|[[:space:]]*(true|:)([[:space:];&|#]|$)/) return
+          if (line ~ /formal\/|scripts\/verify-(formal|all)\.sh/) {
             gsub(/[\047";]/, " ", line)
             nf = split(line, f, /[[:space:]]+/)
             for (i=1; i<=nf; i++) {
-              if (f[i] ~ /^(\.\/)?(formal\/.*\.sh|scripts\/verify-formal\.sh)$/) {
+              if (f[i] ~ /^(\.\/)?(formal\/[A-Za-z0-9_.-]+\.sh|scripts\/verify-(formal|all)\.sh)$/) {
                 sub(/^\.\//, "", f[i])
                 checks[++n]="check " f[i]
               }
@@ -267,7 +429,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 while IFS= read -r path; do
   case "$path" in
-    *.cfg|*.lean|*.yml|*.sh)
+    *.cfg|*.lean|*.tla|*.java|*.yml|*.sh)
       obligations "$base" "$path" > "$tmp/base"
       : > "$tmp/head"
       if git cat-file -e "$head:$path" 2>/dev/null; then

@@ -1,7 +1,6 @@
 package dev.itsuki.anvil;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -13,11 +12,15 @@ import com.google.gson.JsonParser;
 import dev.itsuki.anvil.client.batch.AnvilTrackedBoundsList;
 import dev.itsuki.anvil.client.batch.BatchLayouts;
 import dev.itsuki.anvil.client.batch.BatchNative;
+import dev.itsuki.anvil.client.chunkrender.AnvilBucketDrawEmitter;
+import dev.itsuki.anvil.client.chunkrender.AnvilBucketDrawEmitter.DirectDrawGroup;
 import dev.itsuki.anvil.client.chunkrender.ChunkRenderLayouts;
 import dev.itsuki.anvil.client.shader.AnvilShaderpackSource;
 import dev.itsuki.anvil.client.shader.AnvilShaderpackSource.FileEntrySlice;
 import dev.itsuki.anvil.client.shader.ShaderLayouts;
+import dev.itsuki.anvil.lightredstone.LightRedstoneLayouts;
 import dev.itsuki.anvil.nativebridge.AnvilLayouts;
+import dev.itsuki.anvil.nativebridge.AnvilNative;
 import dev.itsuki.anvil.nativebridge.NativeLoadResult;
 import dev.itsuki.anvil.nativebridge.NativeLoader;
 import dev.itsuki.anvil.network.NetworkLayouts;
@@ -32,9 +35,6 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -44,7 +44,9 @@ import java.util.List;
 import java.util.Map;
 import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.renderer.state.gui.ScreenArea;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
+import net.minecraft.world.level.chunk.DataLayer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -83,29 +85,6 @@ final class FormalSpecsParityTest {
         }
     }
 
-    private static int computeProductionVisMask(int camSecX, int camSecY, int camSecZ, int sx, int sy, int sz) {
-        int visMask = 129;
-        if (camSecY <= sy) {
-            visMask |= 2;
-        }
-        if (camSecY >= sy) {
-            visMask |= 4;
-        }
-        if (camSecZ <= sz) {
-            visMask |= 8;
-        }
-        if (camSecZ >= sz) {
-            visMask |= 16;
-        }
-        if (camSecX <= sx) {
-            visMask |= 32;
-        }
-        if (camSecX >= sx) {
-            visMask |= 64;
-        }
-        return visMask;
-    }
-
     private static void verifyBucketCulling(JsonObject root, SymbolLookup lookup) throws Throwable {
         JsonArray visCases = root.getAsJsonArray("visMaskCases");
         assertNotNull(visCases);
@@ -121,7 +100,7 @@ final class FormalSpecsParityTest {
             int secZ = c.get("secZ").getAsInt();
             int expectedMask = c.get("visMask").getAsInt();
 
-            int actualMask = computeProductionVisMask(camSecX, camSecY, camSecZ, secX, secY, secZ);
+            int actualMask = AnvilBucketDrawEmitter.computeVisMask(camSecX, camSecY, camSecZ, secX, secY, secZ);
             assertEquals(expectedMask, actualMask);
             assertEquals(1, actualMask & 1);
             assertEquals(128, actualMask & 128);
@@ -155,24 +134,6 @@ final class FormalSpecsParityTest {
         assertNotNull(gapCases);
         assertTrue(gapCases.size() > 0);
 
-        ClassLoader cl = FormalSpecsParityTest.class.getClassLoader();
-        Class<?> groupCls = Class.forName("dev.itsuki.anvil.mixin.client.chunkrender.LevelRendererDrawMixin$AnvilDirectDrawGroup", false, cl);
-        Constructor<?> groupCtor = groupCls.getDeclaredConstructor();
-        groupCtor.setAccessible(true);
-        Field drawDataField = groupCls.getDeclaredField("drawData");
-        drawDataField.setAccessible(true);
-        Field drawCountField = groupCls.getDeclaredField("drawCount");
-        drawCountField.setAccessible(true);
-        Method addDrawMethod = groupCls.getDeclaredMethod(
-            "addDraw",
-            int.class,
-            int.class,
-            int.class,
-            int.class,
-            int.class
-        );
-        addDrawMethod.setAccessible(true);
-
         for (JsonElement elem : gapCases) {
             JsonObject c = elem.getAsJsonObject();
             JsonArray countsJson = c.getAsJsonArray("bucketCounts");
@@ -185,77 +146,26 @@ final class FormalSpecsParityTest {
             int expectedMaxIndices = c.get("maxIndices").getAsInt();
             JsonArray expectedDraws = c.getAsJsonArray("draws");
 
-            Object group = groupCtor.newInstance();
-            int actualMaxIndices = emitBucketDrawsIntoGroup(addDrawMethod, group, counts, visMask, gapThreshold, 7, 0);
+            DirectDrawGroup group = new DirectDrawGroup();
+            int actualMaxIndices = AnvilBucketDrawEmitter.emitBucketDraws(group, counts, visMask, gapThreshold, 7, 0);
             assertEquals(expectedMaxIndices, actualMaxIndices);
+            assertEquals(expectedDraws.size(), group.drawCount);
+            if (counts.length >= 7) {
+                assertEquals(group.drawCount > 0, AnvilBucketDrawEmitter.hasAnyVisibleBucketFace(counts, visMask));
+            }
 
-            int actualDrawCount = drawCountField.getInt(group);
-            assertEquals(expectedDraws.size(), actualDrawCount);
-
-            int[] drawData = (int[]) drawDataField.get(group);
-            for (int i = 0; i < actualDrawCount; i++) {
+            for (int i = 0; i < group.drawCount; i++) {
                 JsonObject exp = expectedDraws.get(i).getAsJsonObject();
                 int off = i * 5;
-                assertEquals(exp.get("indexCount").getAsInt(), drawData[off]);
-                assertEquals(1, drawData[off + 1]);
-                assertEquals(0, drawData[off + 2]);
-                assertEquals(exp.get("baseVertex").getAsInt(), drawData[off + 3]);
-                assertEquals(7, drawData[off + 4]);
+                assertEquals(exp.get("indexCount").getAsInt(), group.drawData[off]);
+                assertEquals(1, group.drawData[off + 1]);
+                assertEquals(0, group.drawData[off + 2]);
+                assertEquals(exp.get("baseVertex").getAsInt(), group.drawData[off + 3]);
+                assertEquals(7, group.drawData[off + 4]);
             }
         }
 
         verifyNativeMesher7Buckets(lookup);
-    }
-
-    private static int emitBucketDrawsIntoGroup(
-        Method addDrawMethod,
-        Object drawGroup,
-        int[] bucketCounts,
-        int visMask,
-        int gapThreshold,
-        int sectionInfoIdx,
-        int maxIndices
-    ) throws Exception {
-        int faceCursor = 0;
-        int runStart = -1;
-        int runFaces = 0;
-        int gapFaces = 0;
-        for (int b = 0, bucketLen = bucketCounts.length; b < bucketLen; b++) {
-            int cnt = bucketCounts[b];
-            if (cnt == 0) {
-                continue;
-            }
-            if ((visMask & (1 << b)) != 0) {
-                if (runStart < 0) {
-                    runStart = faceCursor;
-                    runFaces = cnt;
-                    gapFaces = 0;
-                } else if (gapFaces <= gapThreshold) {
-                    runFaces += gapFaces + cnt;
-                    gapFaces = 0;
-                } else {
-                    int runIndices = runFaces * 6;
-                    if (runIndices > maxIndices) {
-                        maxIndices = runIndices;
-                    }
-                    addDrawMethod.invoke(drawGroup, runIndices, 1, 0, runStart << 2, sectionInfoIdx);
-                    runStart = faceCursor;
-                    runFaces = cnt;
-                    gapFaces = 0;
-                }
-            } else if (runStart >= 0) {
-                gapFaces += cnt;
-            }
-            faceCursor += cnt;
-        }
-        if (runFaces > 0) {
-            int runIndices = runFaces * 6;
-            if (runIndices > maxIndices) {
-                maxIndices = runIndices;
-            }
-            addDrawMethod.invoke(drawGroup, runIndices, 1, 0, runStart << 2, sectionInfoIdx);
-        }
-        return maxIndices;
     }
 
     private static void verifyNativeMesher7Buckets(SymbolLookup lookup) throws Throwable {
@@ -466,6 +376,8 @@ final class FormalSpecsParityTest {
             lookup
         );
         verifyStd140ViaShaderV4Native(root.getAsJsonObject("std140Program"), lookup);
+        verifyRedstoneWireViaLightRedstoneNative(root.getAsJsonArray("redstoneWireCases"), lookup);
+        verifySkyLightViaLightRedstoneNative(root.getAsJsonObject("skyLightChamber"), lookup);
     }
 
     private static void verifyDiv255ViaBatchNative(JsonArray cases, SymbolLookup lookup) {
@@ -767,6 +679,231 @@ final class FormalSpecsParityTest {
         }
     }
 
+    private static void verifyRedstoneWireViaLightRedstoneNative(JsonArray cases, SymbolLookup lookup) throws Throwable {
+        assertNotNull(cases);
+        assertTrue(cases.size() > 0);
+        MethodHandle mhSolveWire = Linker.nativeLinker().downcallHandle(
+            lookup.find("anvil_redstone_solve_wire_network").orElseThrow(),
+            LightRedstoneLayouts.FN_REDSTONE_SOLVE_WIRE_NETWORK
+        );
+
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment cfg = arena.allocate(LightRedstoneLayouts.REDSTONE_BATCH_CONFIG_LAYOUT);
+            MemorySegment outChangedCount = arena.allocate(ValueLayout.JAVA_INT);
+            MemorySegment outStats = arena.allocate(LightRedstoneLayouts.REDSTONE_STATS_LAYOUT);
+
+            for (JsonElement elem : cases) {
+                JsonObject c = elem.getAsJsonObject();
+                int n = c.get("nodeCount").getAsInt();
+                JsonArray nodesJson = c.getAsJsonArray("nodes");
+                JsonArray expPowers = c.getAsJsonArray("expectedPowers");
+                JsonArray expChanged = c.getAsJsonArray("expectedChangedIndices");
+                assertEquals(n, nodesJson.size());
+                assertEquals(n, expPowers.size());
+
+                MemorySegment nodesSeg = arena.allocate((long) Math.max(1, n) * LightRedstoneLayouts.REDSTONE_WIRE_NODE_BYTES, 8L);
+                nodesSeg.fill((byte) 0);
+                for (int i = 0; i < n; i++) {
+                    JsonObject nd = nodesJson.get(i).getAsJsonObject();
+                    int curP = nd.get("currentPower").getAsInt();
+                    int extP = nd.get("extPower").getAsInt();
+                    JsonArray nbrs = nd.getAsJsonArray("neighbors");
+                    long base = (long) i * LightRedstoneLayouts.REDSTONE_WIRE_NODE_BYTES;
+                    nodesSeg.set(ValueLayout.JAVA_BYTE, base, (byte) curP);
+                    nodesSeg.set(ValueLayout.JAVA_BYTE, base + 1L, (byte) extP);
+                    nodesSeg.set(ValueLayout.JAVA_BYTE, base + 2L, (byte) nbrs.size());
+                    for (int k = 0; k < nbrs.size(); k++) {
+                        nodesSeg.set(ValueLayout.JAVA_SHORT, base + 4L + (long) k * Short.BYTES, (short) nbrs.get(k).getAsInt());
+                    }
+                }
+
+                cfg.fill((byte) 0);
+                cfg.set(ValueLayout.JAVA_INT, 0L, n);
+                cfg.set(ValueLayout.JAVA_INT, 4L, LightRedstoneLayouts.ANVIL_REDSTONE_FAULT_NONE);
+
+                MemorySegment outPowers = arena.allocate(Math.max(4, n), 4L);
+                MemorySegment outChanged = arena.allocate((long) Math.max(4, n) * Short.BYTES, 4L);
+                outChangedCount.set(ValueLayout.JAVA_INT, 0L, 0);
+
+                int rc = (int) mhSolveWire.invokeExact(cfg, nodesSeg, outPowers, outChanged, outChangedCount, outStats);
+                assertEquals(LightRedstoneLayouts.ANVIL_OK, rc);
+
+                for (int i = 0; i < n; i++) {
+                    assertEquals(expPowers.get(i).getAsInt(), Byte.toUnsignedInt(outPowers.get(ValueLayout.JAVA_BYTE, i)));
+                }
+                int changedCount = outChangedCount.get(ValueLayout.JAVA_INT, 0L);
+                assertEquals(expChanged.size(), changedCount);
+                for (int k = 0; k < changedCount; k++) {
+                    assertEquals(
+                        expChanged.get(k).getAsInt(),
+                        Short.toUnsignedInt(outChanged.get(ValueLayout.JAVA_SHORT, (long) k * Short.BYTES))
+                    );
+                }
+            }
+        }
+    }
+
+    private static void verifySkyLightViaLightRedstoneNative(JsonObject chamber, SymbolLookup lookup) throws Throwable {
+        assertNotNull(chamber);
+        Linker linker = Linker.nativeLinker();
+        MethodHandle mhCreateCtx = linker.downcallHandle(
+            lookup.find("anvil_light_create_context").orElseThrow(),
+            LightRedstoneLayouts.FN_LIGHT_CREATE_CONTEXT
+        );
+        MethodHandle mhDestroyCtx = linker.downcallHandle(
+            lookup.find("anvil_light_destroy_context").orElseThrow(),
+            LightRedstoneLayouts.FN_LIGHT_DESTROY_CONTEXT
+        );
+        MethodHandle mhSkyBatch = linker.downcallHandle(
+            lookup.find("anvil_light_propagate_sky_batch").orElseThrow(),
+            LightRedstoneLayouts.FN_LIGHT_PROPAGATE_SKY_BATCH
+        );
+
+        AnvilNative coreNative = AnvilNative.bind(lookup);
+        MemorySegment engine = coreNative.createEngine(0L);
+        long baselineBytes = coreNative.allocatedBytes(engine);
+
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment outCtx = arena.allocate(ValueLayout.ADDRESS);
+            int createRc = (int) mhCreateCtx.invokeExact(engine, 256, outCtx);
+            assertEquals(LightRedstoneLayouts.ANVIL_OK, createRc);
+            MemorySegment ctx = outCtx.get(ValueLayout.ADDRESS, 0L);
+
+            try {
+                int z = chamber.get("z").getAsInt();
+                int shaftX = chamber.get("shaftX").getAsInt();
+                int openLowestSourceY = chamber.get("openLowestSourceY").getAsInt();
+                int closedRoofY = chamber.get("closedRoofY").getAsInt();
+                int closedLowestSourceY = chamber.get("closedLowestSourceY").getAsInt();
+                int maxNeighborLowestY = chamber.get("maxNeighborLowestY").getAsInt();
+                JsonArray cells = chamber.getAsJsonArray("cells");
+
+                MemorySegment nibblesLow = arena.allocate(LightRedstoneLayouts.DATA_LAYER_BYTES, 8L);
+                MemorySegment nibblesHigh = arena.allocate(LightRedstoneLayouts.DATA_LAYER_BYTES, 8L);
+                MemorySegment propsLow = arena.allocate(LightRedstoneLayouts.OPACITY_EMISSION_BYTES, 8L);
+                MemorySegment propsHigh = arena.allocate(LightRedstoneLayouts.OPACITY_EMISSION_BYTES, 8L);
+                nibblesLow.fill((byte) 0);
+                nibblesHigh.fill((byte) 0);
+                propsLow.fill((byte) 0x0F);
+                propsHigh.fill((byte) 0x0F);
+
+                for (int y = 19; y <= 31; y++) {
+                    setLightOpacity(propsHigh, shaftX, y & 15, z, 1);
+                }
+                for (JsonElement elem : cells) {
+                    JsonObject cell = elem.getAsJsonObject();
+                    int x = cell.get("x").getAsInt();
+                    int y = cell.get("y").getAsInt();
+                    int op = cell.get("openOpacity").getAsInt();
+                    setLightOpacity(y < 16 ? propsLow : propsHigh, x, y & 15, z, op);
+                }
+
+                MemorySegment views = arena.allocate(2L * LightRedstoneLayouts.SECTION_VIEW_BYTES, 8L);
+                writeLightSectionView(views, 0, SectionPos.asLong(0, 0, 0), nibblesLow, propsLow);
+                writeLightSectionView(views, 1, SectionPos.asLong(0, 1, 0), nibblesHigh, propsHigh);
+
+                MemorySegment skyNode = arena.allocate(LightRedstoneLayouts.SKY_CHECK_NODE_BYTES, 8L);
+                writeSkyCheckNode(skyNode, BlockPos.asLong(shaftX, 16, z), openLowestSourceY, maxNeighborLowestY, 2, 0);
+
+                MemorySegment cfg = arena.allocate(LightRedstoneLayouts.BATCH_CONFIG_LAYOUT);
+                cfg.fill((byte) 0);
+                cfg.set(ValueLayout.JAVA_INT, 0L, 2);
+                cfg.set(ValueLayout.JAVA_INT, 4L, 1);
+                cfg.set(ValueLayout.JAVA_INT, 8L, LightRedstoneLayouts.ANVIL_LIGHT_FAULT_NONE);
+
+                MemorySegment outWork = arena.allocate(ValueLayout.JAVA_INT);
+                MemorySegment outStats = arena.allocate(LightRedstoneLayouts.LIGHT_STATS_LAYOUT);
+
+                int openRc = (int) mhSkyBatch.invokeExact(ctx, cfg, views, skyNode, outWork, outStats);
+                assertEquals(LightRedstoneLayouts.ANVIL_OK, openRc);
+
+                DataLayer dlOpenLow = copyToDataLayer(nibblesLow);
+                DataLayer dlOpenHigh = copyToDataLayer(nibblesHigh);
+                for (JsonElement elem : cells) {
+                    JsonObject cell = elem.getAsJsonObject();
+                    int x = cell.get("x").getAsInt();
+                    int y = cell.get("y").getAsInt();
+                    int expOpen = cell.get("expectedOpenLevel").getAsInt();
+                    DataLayer dl = y < 16 ? dlOpenLow : dlOpenHigh;
+                    assertEquals(expOpen, dl.get(x, y & 15, z));
+                }
+
+                for (JsonElement elem : cells) {
+                    JsonObject cell = elem.getAsJsonObject();
+                    int x = cell.get("x").getAsInt();
+                    int y = cell.get("y").getAsInt();
+                    int op = cell.get("closedOpacity").getAsInt();
+                    setLightOpacity(y < 16 ? propsLow : propsHigh, x, y & 15, z, op);
+                }
+                views.set(ValueLayout.JAVA_INT, 28L, 0);
+                views.set(ValueLayout.JAVA_INT, LightRedstoneLayouts.SECTION_VIEW_BYTES + 28L, 0);
+                writeSkyCheckNode(skyNode, BlockPos.asLong(shaftX, closedRoofY, z), closedLowestSourceY, maxNeighborLowestY, 2, 0);
+
+                int closedRc = (int) mhSkyBatch.invokeExact(ctx, cfg, views, skyNode, outWork, outStats);
+                assertEquals(LightRedstoneLayouts.ANVIL_OK, closedRc);
+
+                DataLayer dlClosedLow = copyToDataLayer(nibblesLow);
+                DataLayer dlClosedHigh = copyToDataLayer(nibblesHigh);
+                for (JsonElement elem : cells) {
+                    JsonObject cell = elem.getAsJsonObject();
+                    int x = cell.get("x").getAsInt();
+                    int y = cell.get("y").getAsInt();
+                    int expOpen = cell.get("expectedOpenLevel").getAsInt();
+                    int expClosed = cell.get("expectedClosedLevel").getAsInt();
+                    assertTrue(expClosed <= expOpen);
+                    DataLayer dl = y < 16 ? dlClosedLow : dlClosedHigh;
+                    assertEquals(expClosed, dl.get(x, y & 15, z));
+                }
+            } finally {
+                mhDestroyCtx.invokeExact(ctx);
+            }
+            assertEquals(baselineBytes, coreNative.allocatedBytes(engine));
+        } finally {
+            coreNative.destroyEngine(engine);
+        }
+    }
+
+    private static void setLightOpacity(MemorySegment props, int lx, int ly, int lz, int opacity) {
+        int idx = (ly << 8) | (lz << 4) | lx;
+        props.set(ValueLayout.JAVA_BYTE, idx, (byte) (opacity & 0xF));
+    }
+
+    private static void writeLightSectionView(
+        MemorySegment views,
+        int slot,
+        long sectionPos,
+        MemorySegment nibbles,
+        MemorySegment props
+    ) {
+        long base = (long) slot * LightRedstoneLayouts.SECTION_VIEW_BYTES;
+        views.set(ValueLayout.JAVA_LONG, base, sectionPos);
+        views.set(ValueLayout.ADDRESS, base + 8L, nibbles);
+        views.set(ValueLayout.ADDRESS, base + 16L, props);
+        views.set(ValueLayout.JAVA_INT, base + 24L, 1);
+        views.set(ValueLayout.JAVA_INT, base + 28L, 0);
+    }
+
+    private static void writeSkyCheckNode(
+        MemorySegment node,
+        long blockPos,
+        int lowestSourceY,
+        int maxNeighborLowestY,
+        int topSectionY,
+        int bottomSectionY
+    ) {
+        node.set(ValueLayout.JAVA_LONG, 0L, blockPos);
+        node.set(ValueLayout.JAVA_INT, 8L, lowestSourceY);
+        node.set(ValueLayout.JAVA_INT, 12L, maxNeighborLowestY);
+        node.set(ValueLayout.JAVA_INT, 16L, topSectionY);
+        node.set(ValueLayout.JAVA_INT, 20L, bottomSectionY);
+    }
+
+    private static DataLayer copyToDataLayer(MemorySegment seg) {
+        byte[] bytes = new byte[2048];
+        MemorySegment.copy(seg, ValueLayout.JAVA_BYTE, 0L, bytes, 0, 2048);
+        return new DataLayer(bytes);
+    }
+
     private static JsonObject buildFallbackBucketJson() {
         return JsonParser.parseString(
             "{\"visMaskCases\":["
@@ -823,6 +960,19 @@ final class FormalSpecsParityTest {
                 + "\"std140Offset\":12,\"ringOffsetAfterBuiltins\":492,\"std140Size\":4},"
                 + "{\"name\":\"uMat4I\",\"glslType\":\"mat4\",\"glslTypeId\":19,\"isArray\":false,\"arrayCount\":1,"
                 + "\"std140Offset\":16,\"ringOffsetAfterBuiltins\":496,\"std140Size\":64}"
+                + "]},\"redstoneWireCases\":["
+                + "{\"label\":\"diode_3\",\"nodeCount\":3,\"nodes\":["
+                + "{\"currentPower\":0,\"extPower\":14,\"neighbors\":[1]},"
+                + "{\"currentPower\":13,\"extPower\":0,\"neighbors\":[2]},"
+                + "{\"currentPower\":0,\"extPower\":0,\"neighbors\":[1]}"
+                + "],\"expectedPowers\":[14,13,12],\"expectedChangedIndices\":[0,2]}"
+                + "],\"skyLightChamber\":{"
+                + "\"z\":8,\"shaftX\":8,\"openLowestSourceY\":16,\"closedRoofY\":17,"
+                + "\"closedLowestSourceY\":18,\"maxNeighborLowestY\":19,\"cells\":["
+                + "{\"x\":8,\"y\":16,\"openOpacity\":1,\"closedOpacity\":1,\"expectedOpenLevel\":15,\"expectedClosedLevel\":0},"
+                + "{\"x\":8,\"y\":17,\"openOpacity\":1,\"closedOpacity\":15,\"expectedOpenLevel\":15,\"expectedClosedLevel\":0},"
+                + "{\"x\":8,\"y\":18,\"openOpacity\":1,\"closedOpacity\":1,\"expectedOpenLevel\":15,\"expectedClosedLevel\":15},"
+                + "{\"x\":9,\"y\":18,\"openOpacity\":1,\"closedOpacity\":1,\"expectedOpenLevel\":14,\"expectedClosedLevel\":14}"
                 + "]}}"
         ).getAsJsonObject();
     }

@@ -38,31 +38,6 @@ public abstract class DynamicGpuDataMixin implements AnvilDynamicGpuDataAccess {
     }
 
     @Override
-    public GpuBufferSlice[] anvil$writeChunkSectionCommandsDirect(
-        int[][] groupDrawData,
-        int[] groupDrawCounts,
-        boolean[] groupReverse,
-        int groupCount,
-        int totalDraws
-    ) {
-        if (this.chunkSectionsCommandBuffer == null) {
-            this.chunkSectionsCommandBuffer = new DynamicGpuDataStorageMapped<>(
-                "Chunk Sections Command Buffer",
-                20,
-                512,
-                2
-            );
-        }
-        return ((AnvilDynamicStorageMappedAccess) (Object) this.chunkSectionsCommandBuffer).anvil$writeIndexedDrawGroups(
-            groupDrawData,
-            groupDrawCounts,
-            groupReverse,
-            groupCount,
-            totalDraws
-        );
-    }
-
-    @Override
     public GpuBufferSlice[] anvil$writeChunkSectionCommandsContiguous(
         ByteBuffer contiguousCommands,
         int[] groupDrawCounts,

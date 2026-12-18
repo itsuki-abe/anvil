@@ -54,6 +54,7 @@ public abstract class CompiledSectionMeshMixin implements AnvilCompiledSectionMe
         long compileTaskStartTimeNs,
         CallbackInfo ci
     ) {
+        this.anvil$layerSlices = new AnvilCachedLayerSlice[3];
         ModuleRegistry reg = ModuleRegistry.global();
         boolean forceFallback = Boolean.getBoolean("anvil.forceJavaFallback");
         boolean chunkRenderAllowed = !forceFallback
@@ -69,9 +70,6 @@ public abstract class CompiledSectionMeshMixin implements AnvilCompiledSectionMe
                 }
             }
             this.anvil$renderableLayerMask = layerMask;
-            if (layerMask != 0) {
-                this.anvil$layerSlices = new AnvilCachedLayerSlice[3];
-            }
             if (((Object) results) instanceof AnvilSectionResultsBucketAccess bucketResults) {
                 this.anvil$solidBucketCounts = bucketResults.anvil$solidBucketCounts();
                 this.anvil$cutoutBucketCounts = bucketResults.anvil$cutoutBucketCounts();

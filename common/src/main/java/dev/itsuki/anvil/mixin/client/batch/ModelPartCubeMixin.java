@@ -54,7 +54,7 @@ public abstract class ModelPartCubeMixin {
         int color,
         CallbackInfo ci
     ) {
-        if (!AnvilBatchPacker.isBatchImmediateActive() || Boolean.getBoolean("anvil.forceJavaFallback")) {
+        if (!AnvilBatchPacker.isBatchImmediateActive()) {
             return;
         }
         if (!(consumer instanceof AnvilBatchBufferBuilder bb)) {

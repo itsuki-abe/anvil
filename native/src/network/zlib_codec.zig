@@ -21,11 +21,6 @@ pub const CodecError = error{
     CorruptStream,
 };
 
-const HuffCode = struct {
-    code: u16,
-    bits: u5,
-};
-
 const fixed_lit_codes: [288]u16 = blk: {
     var tbl: [288]u16 = undefined;
     var sym: u16 = 0;
@@ -142,31 +137,12 @@ inline fn encodeDistSymbol(dist: u16) DistEncoding {
     };
 }
 
-fn adler32Scalar(data: []const u8) u32 {
-    const base_mod: u32 = 65521;
-    const nmax: usize = 5552;
-    var s1: u32 = 1;
-    var s2: u32 = 0;
-    var pos: usize = 0;
-    while (pos < data.len) {
-        const chunk_len = @min(data.len - pos, nmax);
-        for (data[pos .. pos + chunk_len]) |b| {
-            s1 += b;
-            s2 += s1;
-        }
-        s1 %= base_mod;
-        s2 %= base_mod;
-        pos += chunk_len;
-    }
-    return (s2 << 16) | s1;
-}
-
 pub fn computeAdler32(data: []const u8) u32 {
     if (data.len == 0) return 1;
     if (builtin.cpu.arch == .x86_64 and avx2_kernels.compiledWithAvx2Target() and cpu_features.activeSimdLevel() == .avx2) {
         return avx2_kernels.avx2_adler32(data.ptr, data.len);
     }
-    return adler32Scalar(data);
+    return std.hash.Adler32.hash(data);
 }
 
 const BitWriter = struct {

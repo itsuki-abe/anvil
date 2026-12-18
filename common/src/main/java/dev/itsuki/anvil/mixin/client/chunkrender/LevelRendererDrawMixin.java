@@ -1,13 +1,13 @@
 package dev.itsuki.anvil.mixin.client.chunkrender;
 
 import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.pipeline.IndexType;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
+import dev.itsuki.anvil.client.chunkrender.AnvilBucketDrawEmitter;
+import dev.itsuki.anvil.client.chunkrender.AnvilBucketDrawEmitter.DirectDrawGroup;
 import dev.itsuki.anvil.client.chunkrender.AnvilCachedLayerSlice;
-import dev.itsuki.anvil.client.chunkrender.AnvilChunkRenderBridge;
 import dev.itsuki.anvil.client.chunkrender.AnvilDynamicGpuDataAccess;
 import dev.itsuki.anvil.client.chunkrender.AnvilRenderSectionEpochs;
 import dev.itsuki.anvil.client.chunkrender.AnvilRenderSectionFastAccess;
@@ -98,17 +98,17 @@ public abstract class LevelRendererDrawMixin {
     private final ArrayList<ArrayList<DynamicGpuData.IndexedDraw>> anvil$drawListPool = new ArrayList<>(16);
 
     @Unique
-    private final ArrayList<AnvilDirectDrawGroup> anvil$directGroupPool = new ArrayList<>(16);
+    private final ArrayList<DirectDrawGroup> anvil$directGroupPool = new ArrayList<>(16);
 
     @Unique
     private final int[][] anvil$layerKeys = new int[][] { new int[8], new int[8], new int[8] };
 
     @Unique
     @SuppressWarnings("unchecked")
-    private final ArrayList<AnvilDirectDrawGroup>[] anvil$directLayerGroups = new ArrayList[] {
-        new ArrayList<AnvilDirectDrawGroup>(4),
-        new ArrayList<AnvilDirectDrawGroup>(4),
-        new ArrayList<AnvilDirectDrawGroup>(4)
+    private final ArrayList<DirectDrawGroup>[] anvil$directLayerGroups = new ArrayList[] {
+        new ArrayList<DirectDrawGroup>(4),
+        new ArrayList<DirectDrawGroup>(4),
+        new ArrayList<DirectDrawGroup>(4)
     };
 
     @Unique
@@ -131,13 +131,7 @@ public abstract class LevelRendererDrawMixin {
         };
 
     @Unique
-    private int[][] anvil$flatDrawData = new int[16][];
-
-    @Unique
     private int[] anvil$flatDrawCounts = new int[16];
-
-    @Unique
-    private boolean[] anvil$flatReverse = new boolean[16];
 
     @Unique
     private boolean anvil$indirectCacheValid;
@@ -190,46 +184,14 @@ public abstract class LevelRendererDrawMixin {
     @Unique
     private int anvil$cachedTotalDraws;
 
-
     @Unique
-    private static final class AnvilDirectDrawGroup {
-        GpuBufferSlice vertexBuffer;
-        GpuBufferSlice indexBuffer;
-        IndexType indexType;
-        int[] drawData = new int[512 * 5];
-        int drawCount;
-
-        void reset(GpuBufferSlice vb, GpuBufferSlice ib, IndexType it) {
-            this.vertexBuffer = vb;
-            this.indexBuffer = ib;
-            this.indexType = it;
-            this.drawCount = 0;
-        }
-
-        void addDraw(int indexCount, int instanceCount, int firstIndex, int baseVertex, int baseInstance) {
-            int offset = this.drawCount * 5;
-            int[] arr = this.drawData;
-            if (offset + 5 > arr.length) {
-                arr = Arrays.copyOf(arr, arr.length << 1);
-                this.drawData = arr;
-            }
-            arr[offset] = indexCount;
-            arr[offset + 1] = instanceCount;
-            arr[offset + 2] = firstIndex;
-            arr[offset + 3] = baseVertex;
-            arr[offset + 4] = baseInstance;
-            this.drawCount++;
-        }
-    }
-
-    @Unique
-    private AnvilDirectDrawGroup anvil$borrowDirectGroup(int index, GpuBufferSlice vb, GpuBufferSlice ib, IndexType it) {
-        ArrayList<AnvilDirectDrawGroup> pool = this.anvil$directGroupPool;
-        AnvilDirectDrawGroup group;
+    private DirectDrawGroup anvil$borrowDirectGroup(int index, GpuBufferSlice vb, GpuBufferSlice ib, IndexType it) {
+        ArrayList<DirectDrawGroup> pool = this.anvil$directGroupPool;
+        DirectDrawGroup group;
         if (index < pool.size()) {
             group = pool.get(index);
         } else {
-            group = new AnvilDirectDrawGroup();
+            group = new DirectDrawGroup();
             pool.add(group);
         }
         group.reset(vb, ib, it);
@@ -267,11 +229,9 @@ public abstract class LevelRendererDrawMixin {
 
     @Unique
     private void anvil$ensureFlatGroupCapacity(int count) {
-        if (this.anvil$flatDrawData.length < count) {
-            int newLen = Math.max(this.anvil$flatDrawData.length << 1, count);
-            this.anvil$flatDrawData = Arrays.copyOf(this.anvil$flatDrawData, newLen);
+        if (this.anvil$flatDrawCounts.length < count) {
+            int newLen = Math.max(this.anvil$flatDrawCounts.length << 1, count);
             this.anvil$flatDrawCounts = Arrays.copyOf(this.anvil$flatDrawCounts, newLen);
-            this.anvil$flatReverse = Arrays.copyOf(this.anvil$flatReverse, newLen);
         }
     }
 
@@ -316,14 +276,14 @@ public abstract class LevelRendererDrawMixin {
     }
 
     @Unique
-    private AnvilDirectDrawGroup anvil$findOrCreateLayerGroup(
+    private DirectDrawGroup anvil$findOrCreateLayerGroup(
         int li,
         int drawKey,
         boolean sortTranslucent,
         AnvilCachedLayerSlice cached,
         int poolIndex
     ) {
-        ArrayList<AnvilDirectDrawGroup> groups = this.anvil$directLayerGroups[li];
+        ArrayList<DirectDrawGroup> groups = this.anvil$directLayerGroups[li];
         int size = groups.size();
         int[] keys = this.anvil$layerKeys[li];
         if (li == 2 && sortTranslucent) {
@@ -342,7 +302,7 @@ public abstract class LevelRendererDrawMixin {
             this.anvil$layerKeys[li] = keys;
         }
         keys[size] = drawKey;
-        AnvilDirectDrawGroup created = this.anvil$borrowDirectGroup(
+        DirectDrawGroup created = this.anvil$borrowDirectGroup(
             poolIndex,
             cached.vertexBufferSlice,
             cached.indexBufferSlice,
@@ -350,57 +310,6 @@ public abstract class LevelRendererDrawMixin {
         );
         groups.add(created);
         return created;
-    }
-
-    @Unique
-    private static int anvil$emitBucketDraws(
-        AnvilDirectDrawGroup drawGroup,
-        int[] bucketCounts,
-        int visMask,
-        int gapThreshold,
-        int sectionInfoIdx,
-        int maxIndices
-    ) {
-        int faceCursor = 0;
-        int runStart = -1;
-        int runFaces = 0;
-        int gapFaces = 0;
-        for (int b = 0, bucketLen = bucketCounts.length; b < bucketLen; b++) {
-            int cnt = bucketCounts[b];
-            if (cnt == 0) {
-                continue;
-            }
-            if ((visMask & (1 << b)) != 0) {
-                if (runStart < 0) {
-                    runStart = faceCursor;
-                    runFaces = cnt;
-                    gapFaces = 0;
-                } else if (gapFaces <= gapThreshold) {
-                    runFaces += gapFaces + cnt;
-                    gapFaces = 0;
-                } else {
-                    int runIndices = runFaces * 6;
-                    if (runIndices > maxIndices) {
-                        maxIndices = runIndices;
-                    }
-                    drawGroup.addDraw(runIndices, 1, 0, runStart << 2, sectionInfoIdx);
-                    runStart = faceCursor;
-                    runFaces = cnt;
-                    gapFaces = 0;
-                }
-            } else if (runStart >= 0) {
-                gapFaces += cnt;
-            }
-            faceCursor += cnt;
-        }
-        if (runFaces > 0) {
-            int runIndices = runFaces * 6;
-            if (runIndices > maxIndices) {
-                maxIndices = runIndices;
-            }
-            drawGroup.addDraw(runIndices, 1, 0, runStart << 2, sectionInfoIdx);
-        }
-        return maxIndices;
     }
 
     @Inject(method = "prepareChunkRendersIndirect", at = @At("HEAD"), cancellable = true)
@@ -421,7 +330,7 @@ public abstract class LevelRendererDrawMixin {
         int atlasWidth = blocksView.getWidth(0);
         int atlasHeight = blocksView.getHeight(0);
 
-        ArrayList<AnvilDirectDrawGroup>[] layerGroups = this.anvil$directLayerGroups;
+        ArrayList<DirectDrawGroup>[] layerGroups = this.anvil$directLayerGroups;
         SectionRenderDispatcher dispatcher = this.sectionRenderDispatcher;
         ObjectArrayList<SectionRenderDispatcher.RenderSection> sections = this.visibleSections;
         int sectionCount = sections.size();
@@ -488,9 +397,9 @@ public abstract class LevelRendererDrawMixin {
 
                 int poolCursor = 0;
                 int lastKey0 = 0;
-                AnvilDirectDrawGroup lastGroup0 = null;
+                DirectDrawGroup lastGroup0 = null;
                 int lastKey1 = 0;
-                AnvilDirectDrawGroup lastGroup1 = null;
+                DirectDrawGroup lastGroup1 = null;
 
                 dispatcher.lock();
                 try {
@@ -520,31 +429,9 @@ public abstract class LevelRendererDrawMixin {
                         int oy = fastSec.anvil$originY();
                         int oz = fastSec.anvil$originZ();
 
-                        int visMask = 0xFF;
-                        if (useBucketCull) {
-                            int sx = ox >> 4;
-                            int sy = oy >> 4;
-                            int sz = oz >> 4;
-                            visMask = 129;
-                            if (camSecY <= sy) {
-                                visMask |= 2;
-                            }
-                            if (camSecY >= sy) {
-                                visMask |= 4;
-                            }
-                            if (camSecZ <= sz) {
-                                visMask |= 8;
-                            }
-                            if (camSecZ >= sz) {
-                                visMask |= 16;
-                            }
-                            if (camSecX <= sx) {
-                                visMask |= 32;
-                            }
-                            if (camSecX >= sx) {
-                                visMask |= 64;
-                            }
-                        }
+                        int visMask = useBucketCull
+                            ? AnvilBucketDrawEmitter.computeVisMask(camSecX, camSecY, camSecZ, ox >> 4, oy >> 4, oz >> 4)
+                            : 0xFF;
 
                         float visibility = fadeInMs == 0L ? 1.0F : -1.0F;
 
@@ -572,19 +459,8 @@ public abstract class LevelRendererDrawMixin {
                             }
 
                             int[] bucketCounts = (useBucketCull && (visMask & 0x7F) != 0x7F) ? cached.bucketCounts : null;
-                            if (bucketCounts != null) {
-                                int visibleFaceTotal = 0;
-                                if ((visMask & 1) != 0) visibleFaceTotal += bucketCounts[0];
-                                if ((visMask & 2) != 0) visibleFaceTotal += bucketCounts[1];
-                                if ((visMask & 4) != 0) visibleFaceTotal += bucketCounts[2];
-                                if ((visMask & 8) != 0) visibleFaceTotal += bucketCounts[3];
-                                if ((visMask & 16) != 0) visibleFaceTotal += bucketCounts[4];
-                                if ((visMask & 32) != 0) visibleFaceTotal += bucketCounts[5];
-                                if ((visMask & 64) != 0) visibleFaceTotal += bucketCounts[6];
-                                if (bucketCounts.length > 7) visibleFaceTotal += bucketCounts[7];
-                                if (visibleFaceTotal == 0) {
-                                    continue;
-                                }
+                            if (bucketCounts != null && !AnvilBucketDrawEmitter.hasAnyVisibleBucketFace(bucketCounts, visMask)) {
+                                continue;
                             }
 
                             if (sectionInfoCount >= infoCap) {
@@ -608,7 +484,7 @@ public abstract class LevelRendererDrawMixin {
                             int sectionInfoIdx = sectionInfoCount++;
 
                             int drawKey = cached.drawKey;
-                            AnvilDirectDrawGroup drawGroup;
+                            DirectDrawGroup drawGroup;
                             if (li == 0 && lastGroup0 != null && drawKey == lastKey0) {
                                 drawGroup = lastGroup0;
                             } else if (li == 1 && lastGroup1 != null && drawKey == lastKey1) {
@@ -635,7 +511,7 @@ public abstract class LevelRendererDrawMixin {
                             }
 
                             if (bucketCounts != null) {
-                                maxIndices = anvil$emitBucketDraws(
+                                maxIndices = AnvilBucketDrawEmitter.emitBucketDraws(
                                     drawGroup,
                                     bucketCounts,
                                     visMask,
@@ -659,68 +535,66 @@ public abstract class LevelRendererDrawMixin {
 
             int totalGroups = layerGroups[0].size() + layerGroups[1].size() + layerGroups[2].size();
             this.anvil$ensureFlatGroupCapacity(totalGroups);
-            int[][] flatData = this.anvil$flatDrawData;
             int[] flatCounts = this.anvil$flatDrawCounts;
-            boolean[] flatRev = this.anvil$flatReverse;
 
-            flatIdx = 0;
             totalDraws = 0;
             for (int li = 0; li < 3; li++) {
-                ArrayList<AnvilDirectDrawGroup> groups = layerGroups[li];
-                int gSize = groups.size();
-                boolean reverse = (li == 2 && sortTranslucent);
-                if (!reverse) {
-                    for (int gi = 0; gi < gSize; gi++) {
-                        AnvilDirectDrawGroup g = groups.get(gi);
-                        flatData[flatIdx] = g.drawData;
-                        flatCounts[flatIdx] = g.drawCount;
-                        flatRev[flatIdx] = false;
-                        totalDraws += g.drawCount;
-                        flatIdx++;
-                    }
-                } else {
-                    for (int gi = gSize - 1; gi >= 0; gi--) {
-                        AnvilDirectDrawGroup g = groups.get(gi);
-                        flatData[flatIdx] = g.drawData;
-                        flatCounts[flatIdx] = g.drawCount;
-                        flatRev[flatIdx] = true;
-                        totalDraws += g.drawCount;
-                        flatIdx++;
-                    }
+                ArrayList<DirectDrawGroup> groups = layerGroups[li];
+                for (int gi = 0, gSize = groups.size(); gi < gSize; gi++) {
+                    totalDraws += groups.get(gi).drawCount;
                 }
             }
 
+            flatIdx = 0;
             if (totalDraws > 0) {
                 ByteBuffer cmdBuf = this.anvil$ensureMdiCommandCapacity(totalDraws);
                 long cmdBaseAddr = MemoryUtil.memAddress(cmdBuf);
                 long cmdOff = 0L;
-                for (int gi = 0; gi < flatIdx; gi++) {
-                    int draws = flatCounts[gi];
-                    if (draws <= 0) {
-                        continue;
-                    }
-                    int[] gData = flatData[gi];
-                    long groupBytes = (long) draws * 20L;
-                    if (!flatRev[gi]) {
-                        MemorySegment.copy(
-                            gData,
-                            0,
-                            MemorySegment.ofAddress(cmdBaseAddr + cmdOff).reinterpret(groupBytes),
-                            ValueLayout.JAVA_INT,
-                            0L,
-                            draws * 5
-                        );
-                        cmdOff += groupBytes;
-                    } else {
-                        for (int d = draws - 1; d >= 0; d--) {
-                            int src = d * 5;
-                            MemoryUtil.memPutInt(cmdBaseAddr + cmdOff, gData[src]);
-                            MemoryUtil.memPutInt(cmdBaseAddr + cmdOff + 4L, gData[src + 1]);
-                            MemoryUtil.memPutInt(cmdBaseAddr + cmdOff + 8L, gData[src + 2]);
-                            MemoryUtil.memPutInt(cmdBaseAddr + cmdOff + 12L, gData[src + 3]);
-                            MemoryUtil.memPutInt(cmdBaseAddr + cmdOff + 16L, gData[src + 4]);
-                            cmdOff += 20L;
+                for (int li = 0; li < 3; li++) {
+                    ArrayList<DirectDrawGroup> groups = layerGroups[li];
+                    int gSize = groups.size();
+                    boolean reverse = (li == 2 && sortTranslucent);
+                    if (!reverse) {
+                        for (int gi = 0; gi < gSize; gi++) {
+                            DirectDrawGroup g = groups.get(gi);
+                            int draws = g.drawCount;
+                            flatCounts[flatIdx++] = draws;
+                            if (draws > 0) {
+                                long groupBytes = (long) draws * 20L;
+                                MemorySegment.copy(
+                                    g.drawData,
+                                    0,
+                                    MemorySegment.ofAddress(cmdBaseAddr + cmdOff).reinterpret(groupBytes),
+                                    ValueLayout.JAVA_INT,
+                                    0L,
+                                    draws * 5
+                                );
+                                cmdOff += groupBytes;
+                            }
                         }
+                    } else {
+                        for (int gi = gSize - 1; gi >= 0; gi--) {
+                            DirectDrawGroup g = groups.get(gi);
+                            int draws = g.drawCount;
+                            flatCounts[flatIdx++] = draws;
+                            int[] gData = g.drawData;
+                            for (int d = draws - 1; d >= 0; d--) {
+                                int src = d * 5;
+                                MemoryUtil.memPutInt(cmdBaseAddr + cmdOff, gData[src]);
+                                MemoryUtil.memPutInt(cmdBaseAddr + cmdOff + 4L, gData[src + 1]);
+                                MemoryUtil.memPutInt(cmdBaseAddr + cmdOff + 8L, gData[src + 2]);
+                                MemoryUtil.memPutInt(cmdBaseAddr + cmdOff + 12L, gData[src + 3]);
+                                MemoryUtil.memPutInt(cmdBaseAddr + cmdOff + 16L, gData[src + 4]);
+                                cmdOff += 20L;
+                            }
+                        }
+                    }
+                }
+            } else {
+                for (int li = 0; li < 3; li++) {
+                    ArrayList<DirectDrawGroup> groups = layerGroups[li];
+                    for (int gi = 0, gSize = groups.size(); gi < gSize; gi++) {
+                        flatCounts[flatIdx++] = 0;
                     }
                 }
             }
@@ -756,7 +630,7 @@ public abstract class LevelRendererDrawMixin {
         int sliceCursor = 0;
         ChunkSectionLayer[] layers = ANVIL_CHUNK_LAYERS;
         for (int li = 0; li < 3; li++) {
-            ArrayList<AnvilDirectDrawGroup> groups = layerGroups[li];
+            ArrayList<DirectDrawGroup> groups = layerGroups[li];
             int gSize = groups.size();
             ReferenceArrayList<ChunkSectionsToRender.GpuMultiDrawIndexedIndirect> outList =
                 this.anvil$reusableLayerDrawLists[li];
@@ -765,7 +639,7 @@ public abstract class LevelRendererDrawMixin {
                 boolean reverse = (li == 2 && sortTranslucent);
                 if (!reverse) {
                     for (int gi = 0; gi < gSize; gi++) {
-                        AnvilDirectDrawGroup g = groups.get(gi);
+                        DirectDrawGroup g = groups.get(gi);
                         outList.add(new ChunkSectionsToRender.GpuMultiDrawIndexedIndirect(
                             g.vertexBuffer,
                             g.indexBuffer,
@@ -776,7 +650,7 @@ public abstract class LevelRendererDrawMixin {
                     }
                 } else {
                     for (int gi = gSize - 1; gi >= 0; gi--) {
-                        AnvilDirectDrawGroup g = groups.get(gi);
+                        DirectDrawGroup g = groups.get(gi);
                         outList.add(new ChunkSectionsToRender.GpuMultiDrawIndexedIndirect(
                             g.vertexBuffer,
                             g.indexBuffer,
@@ -942,19 +816,8 @@ public abstract class LevelRendererDrawMixin {
                     }
 
                     int[] bucketCounts = (useBucketCull && (visMask & 0x7F) != 0x7F) ? cached.bucketCounts : null;
-                    if (bucketCounts != null) {
-                        int visibleFaceTotal = 0;
-                        if ((visMask & 1) != 0) visibleFaceTotal += bucketCounts[0];
-                        if ((visMask & 2) != 0) visibleFaceTotal += bucketCounts[1];
-                        if ((visMask & 4) != 0) visibleFaceTotal += bucketCounts[2];
-                        if ((visMask & 8) != 0) visibleFaceTotal += bucketCounts[3];
-                        if ((visMask & 16) != 0) visibleFaceTotal += bucketCounts[4];
-                        if ((visMask & 32) != 0) visibleFaceTotal += bucketCounts[5];
-                        if ((visMask & 64) != 0) visibleFaceTotal += bucketCounts[6];
-                        if (bucketCounts.length > 7) visibleFaceTotal += bucketCounts[7];
-                        if (visibleFaceTotal == 0) {
-                            continue;
-                        }
+                    if (bucketCounts != null && !AnvilBucketDrawEmitter.hasAnyVisibleBucketFace(bucketCounts, visMask)) {
+                        continue;
                     }
 
                     int sectionInfoIdx = sectionInfos.size();
@@ -1007,45 +870,14 @@ public abstract class LevelRendererDrawMixin {
                     }
 
                     if (bucketCounts != null) {
-                        int faceCursor = 0;
-                        int runStart = -1;
-                        int runFaces = 0;
-                        int gapFaces = 0;
-                        for (int b = 0, bucketLen = bucketCounts.length; b < bucketLen; b++) {
-                            int cnt = bucketCounts[b];
-                            if (cnt == 0) {
-                                continue;
-                            }
-                            if ((visMask & (1 << b)) != 0) {
-                                if (runStart < 0) {
-                                    runStart = faceCursor;
-                                    runFaces = cnt;
-                                    gapFaces = 0;
-                                } else if (gapFaces <= gapThreshold) {
-                                    runFaces += gapFaces + cnt;
-                                    gapFaces = 0;
-                                } else {
-                                    int runIndices = runFaces * 6;
-                                    if (runIndices > maxIndices) {
-                                        maxIndices = runIndices;
-                                    }
-                                    draws.add(new DynamicGpuData.IndexedDraw(runIndices, 1, 0, runStart << 2, sectionInfoIdx));
-                                    runStart = faceCursor;
-                                    runFaces = cnt;
-                                    gapFaces = 0;
-                                }
-                            } else if (runStart >= 0) {
-                                gapFaces += cnt;
-                            }
-                            faceCursor += cnt;
-                        }
-                        if (runFaces > 0) {
-                            int runIndices = runFaces * 6;
-                            if (runIndices > maxIndices) {
-                                maxIndices = runIndices;
-                            }
-                            draws.add(new DynamicGpuData.IndexedDraw(runIndices, 1, 0, runStart << 2, sectionInfoIdx));
-                        }
+                        maxIndices = AnvilBucketDrawEmitter.emitIndexedDraws(
+                            draws,
+                            bucketCounts,
+                            visMask,
+                            gapThreshold,
+                            sectionInfoIdx,
+                            maxIndices
+                        );
                     } else {
                         int totalIndexCount = cached.totalIndexCount;
                         if (!cached.hasCustomIndex && totalIndexCount > maxIndices) {

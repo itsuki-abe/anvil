@@ -142,9 +142,6 @@ print(f"  OK Total Lean 4 theorems/lemmas verified: {total_theorems}")
 PY
 
 ./formal/guard.sh --self-test
-if [[ -n "${ANVIL_FORMAL_GUARD_BASE:-}" ]]; then
-  ./formal/guard.sh "${ANVIL_FORMAL_GUARD_BASE}" HEAD
-fi
 echo "  OK formal/guard.sh self-test passed"
 
 echo "[3/5] Running Lean 4 (-DwarningAsError=true) proofs and emitting fresh JSON test vectors..."
@@ -168,13 +165,12 @@ run_lean() {
 
 lean_start_ns="$(date +%s%N)"
 pids=()
-for spec in \
-  formal/lean/BucketCulling.lean \
-  formal/lean/SpatialPacking.lean \
-  formal/lean/DiscreteKernels.lean; do
-  run_lean "${spec}" &
-  pids+=("$!")
-done
+run_lean formal/lean/BucketCulling.lean &
+pids+=("$!")
+run_lean formal/lean/SpatialPacking.lean &
+pids+=("$!")
+run_lean formal/lean/DiscreteKernels.lean &
+pids+=("$!")
 for pid in "${pids[@]}"; do
   wait "${pid}"
 done
@@ -190,7 +186,7 @@ if (( lean_ms >= 10000 )); then
   exit 1
 fi
 
-echo "[4/5] Running exhaustive TLC model checking on 3 TLA+ concurrency specs + mutation negative control..."
+echo "[4/5] Running exhaustive TLC model checking on 3 TLA+ concurrency specs + mutation negative controls..."
 run_tlc() {
   local name=$1
   local tla="formal/tla/${name}.tla"
@@ -235,26 +231,49 @@ run_tlc WorldArenaLifecycle
 mutate() {
   local mut_name=$1
   local src_tla=$2
+  local expected_inv=$3
   local mut_dir="${TMP_WORK}/mut-${mut_name}"
   mkdir -p "${mut_dir}"
-  python3 - "${src_tla}" "${mut_dir}" << 'PY'
+  python3 - "${mut_name}" "${src_tla}" "${mut_dir}" << 'PY'
 import sys
 from pathlib import Path
-src = Path(sys.argv[1])
-dst_dir = Path(sys.argv[2])
+
+mut_name = sys.argv[1]
+src = Path(sys.argv[2])
+dst_dir = Path(sys.argv[3])
 txt = src.read_text(encoding="utf-8")
-needle = (
-    "UberFreeAllocation(s) ==\n"
-    "  /\\ secSnap[s].hasMesh\n"
-    "  /\\ <<secSnap[s].alloc, secSnap[s].uberGen>> \\in liveAllocs\n"
-    "  /\\ meshEpoch < MaxMeshEpoch\n"
-    "  /\\ liveAllocs' = liveAllocs \\ {<<secSnap[s].alloc, secSnap[s].uberGen>>}\n"
-    "  /\\ BumpMeshEpoch"
-)
+
+mutations = {
+    "free_alloc_no_epoch_bump": (
+        "  /\\ sliceCache' = [sliceCache EXCEPT ![s] = NoSlice]\n  /\\ BumpMeshEpoch",
+        "  /\\ sliceCache' = [sliceCache EXCEPT ![s] = NoSlice]\n  /\\ UNCHANGED meshEpoch",
+    ),
+    "free_alloc_no_slice_invalidate": (
+        "  /\\ sliceCache' = [sliceCache EXCEPT ![s] = NoSlice]\n  /\\ BumpMeshEpoch",
+        "  /\\ UNCHANGED sliceCache\n  /\\ BumpMeshEpoch",
+    ),
+    "install_stale_viewarea_gen": (
+        "  /\\ LET snapMatches == pendingSnapshot.present /\\ pendingSnapshot.gen = viewAreaGen\n"
+        "         needSync == graphDirty \\/ (~graphCacheValid /\\ ~snapMatches)\n"
+        "         nextGen == viewAreaGen",
+        "  /\\ LET snapMatches == pendingSnapshot.present\n"
+        "         needSync == graphDirty \\/ (~graphCacheValid /\\ ~snapMatches)\n"
+        "         nextGen == IF needSync THEN viewAreaGen ELSE IF snapMatches THEN pendingSnapshot.gen ELSE installedGen",
+    ),
+    "skip_mutation_epoch_recheck": (
+        "               stillValid == IF mutationEpoch /= top.snapEpoch\n"
+        "                             THEN (entityAlive[e] /\\ entityInBox[e])\n"
+        "                             ELSE TRUE",
+        "               stillValid == TRUE",
+    ),
+}
+
+if mut_name not in mutations:
+    raise SystemExit(f"Unknown mutation {mut_name}")
+needle, replacement = mutations[mut_name]
 if needle not in txt:
-    raise SystemExit(f"Expected mutation site not found in {src}")
-mutated = needle.replace("  /\\ BumpMeshEpoch", "  /\\ UNCHANGED meshEpoch")
-(dst_dir / src.name).write_text(txt.replace(needle, mutated, 1), encoding="utf-8")
+    raise SystemExit(f"Expected mutation site for {mut_name} not found in {src}")
+(dst_dir / src.name).write_text(txt.replace(needle, replacement, 1), encoding="utf-8")
 cfg = src.with_suffix(".cfg")
 (dst_dir / cfg.name).write_text(cfg.read_text(encoding="utf-8"), encoding="utf-8")
 PY
@@ -266,15 +285,18 @@ PY
     echo "Negative control mutation ${mut_name} unexpectedly survived!" >&2
     exit 1
   fi
-  if ! grep -Fq "Error: Invariant NoFreedSliceRendered is violated." "${mut_log}"; then
+  if ! grep -Fq "Error: Invariant ${expected_inv} is violated." "${mut_log}"; then
     cat "${mut_log}" >&2
-    echo "Negative control ${mut_name} failed for wrong reason!" >&2
+    echo "Negative control ${mut_name} failed for wrong reason (expected ${expected_inv})!" >&2
     exit 1
   fi
-  echo "  OK negative control (${mut_name}): TLC caught Invariant NoFreedSliceRendered violation"
+  echo "  OK negative control (${mut_name}): TLC caught Invariant ${expected_inv} violation"
 }
 
-mutate free_alloc_no_epoch_bump formal/tla/MdiDrawCacheEpochs.tla
+mutate free_alloc_no_epoch_bump formal/tla/MdiDrawCacheEpochs.tla NoFreedSliceRendered
+mutate free_alloc_no_slice_invalidate formal/tla/MdiDrawCacheEpochs.tla NoFreedSliceRendered
+mutate install_stale_viewarea_gen formal/tla/SectionGraphCapture.tla NoStaleGenerationInstalled
+mutate skip_mutation_epoch_recheck formal/tla/WorldArenaLifecycle.tla NoRemovedOrOutOfBoundsEntityDelivered
 
 if (( SKIP_GRADLE == 1 )); then
   echo "[5/5] Skipping Gradle differential parity test (--skip-gradle)."

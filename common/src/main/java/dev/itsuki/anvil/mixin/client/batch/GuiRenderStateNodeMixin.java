@@ -31,7 +31,7 @@ public abstract class GuiRenderStateNodeMixin {
 
     @Unique
     private static boolean anvil$isGuiBoundsActive() {
-        return ModuleRegistry.isModuleActive(AnvilModuleId.BATCH_IMMEDIATE) && !Boolean.getBoolean("anvil.forceJavaFallback");
+        return ModuleRegistry.isModuleActive(AnvilModuleId.BATCH_IMMEDIATE);
     }
 
     @Inject(method = "addGuiElement", at = @At("HEAD"))
