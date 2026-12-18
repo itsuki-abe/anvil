@@ -36,6 +36,27 @@ pub const PerlinVolumeParams = extern struct {
     reserved: u32,
 };
 
+pub const SmearedPerlinVolumeParams = extern struct {
+    offset_x: f64,
+    offset_y: f64,
+    offset_z: f64,
+    xz_scale: f64,
+    y_scale: f64,
+    fudge_y_scale: f64,
+    size_x: i32,
+    size_y: i32,
+    size_z: i32,
+    min_block_x: i32,
+    min_block_y: i32,
+    min_block_z: i32,
+    step_block_x: i32,
+    step_block_y: i32,
+    step_block_z: i32,
+    amplitude_f32_bits: u32,
+    fault_mode: u32,
+    reserved: u32,
+};
+
 pub const WorldgenStats = extern struct {
     volumes_evaluated: u64,
     columns_evaluated: u64,
@@ -64,6 +85,27 @@ comptime {
     std.debug.assert(@offsetOf(PerlinVolumeParams, "fault_mode") == 80);
     std.debug.assert(@offsetOf(PerlinVolumeParams, "reserved") == 84);
 
+    std.debug.assert(@sizeOf(SmearedPerlinVolumeParams) == 96);
+    std.debug.assert(@alignOf(SmearedPerlinVolumeParams) == 8);
+    std.debug.assert(@offsetOf(SmearedPerlinVolumeParams, "offset_x") == 0);
+    std.debug.assert(@offsetOf(SmearedPerlinVolumeParams, "offset_y") == 8);
+    std.debug.assert(@offsetOf(SmearedPerlinVolumeParams, "offset_z") == 16);
+    std.debug.assert(@offsetOf(SmearedPerlinVolumeParams, "xz_scale") == 24);
+    std.debug.assert(@offsetOf(SmearedPerlinVolumeParams, "y_scale") == 32);
+    std.debug.assert(@offsetOf(SmearedPerlinVolumeParams, "fudge_y_scale") == 40);
+    std.debug.assert(@offsetOf(SmearedPerlinVolumeParams, "size_x") == 48);
+    std.debug.assert(@offsetOf(SmearedPerlinVolumeParams, "size_y") == 52);
+    std.debug.assert(@offsetOf(SmearedPerlinVolumeParams, "size_z") == 56);
+    std.debug.assert(@offsetOf(SmearedPerlinVolumeParams, "min_block_x") == 60);
+    std.debug.assert(@offsetOf(SmearedPerlinVolumeParams, "min_block_y") == 64);
+    std.debug.assert(@offsetOf(SmearedPerlinVolumeParams, "min_block_z") == 68);
+    std.debug.assert(@offsetOf(SmearedPerlinVolumeParams, "step_block_x") == 72);
+    std.debug.assert(@offsetOf(SmearedPerlinVolumeParams, "step_block_y") == 76);
+    std.debug.assert(@offsetOf(SmearedPerlinVolumeParams, "step_block_z") == 80);
+    std.debug.assert(@offsetOf(SmearedPerlinVolumeParams, "amplitude_f32_bits") == 84);
+    std.debug.assert(@offsetOf(SmearedPerlinVolumeParams, "fault_mode") == 88);
+    std.debug.assert(@offsetOf(SmearedPerlinVolumeParams, "reserved") == 92);
+
     std.debug.assert(@sizeOf(WorldgenStats) == 32);
     std.debug.assert(@alignOf(WorldgenStats) == 8);
     std.debug.assert(@offsetOf(WorldgenStats, "volumes_evaluated") == 0);
@@ -74,6 +116,7 @@ comptime {
 
 pub const HALF_ROUND_OFF: f64 = @bitCast(@as(u64, 0x416fffff_ffffffff));
 pub const ROUND_OFF: f64 = 33554432.0;
+pub const SHIFT_UP_EPSILON_F64: f64 = @as(f64, @as(f32, 1.0e-7));
 
 const Y_CACHE_CAP: usize = 512;
 const Z_CACHE_CAP: usize = 256;
@@ -116,6 +159,13 @@ pub fn mthFloor(value: f64) i32 {
     if (f >= 2147483647.0) return std.math.maxInt(i32);
     if (f <= -2147483648.0) return std.math.minInt(i32);
     return @intFromFloat(f);
+}
+
+pub inline fn computeFudgeY(y_scaled: f64, yf_f64: f64, fudge_y_scale: f64) f64 {
+    @setFloatMode(.strict);
+    const chosen: f64 = if (y_scaled >= 0.0 and y_scaled < yf_f64) y_scaled else yf_f64;
+    const floored: i32 = mthFloor((chosen / fudge_y_scale) + SHIFT_UP_EPSILON_F64);
+    return @as(f64, @floatFromInt(floored)) * fudge_y_scale;
 }
 
 pub inline fn smoothstepScalar(t: f32) f32 {
@@ -297,10 +347,12 @@ inline fn evalSameCellSimd(
 }
 
 inline fn fillYWindow(
+    comptime is_smeared: bool,
     min_block_y: i32,
     step_block_y: i32,
     y_scale: f64,
     offset_y: f64,
+    fudge_y_scale: f64,
     skip_smoothstep: bool,
     y_start: usize,
     y_count: usize,
@@ -313,47 +365,74 @@ inline fn fillYWindow(
     while (k < y_count) : (k += 1) {
         const iy_i32: i32 = @intCast(y_start + k);
         const block_y: i32 = min_block_y +% (iy_i32 *% step_block_y);
-        const yw: f64 = wrap(@as(f64, @floatFromInt(block_y)) * y_scale) + offset_y;
+        const y_scaled: f64 = @as(f64, @floatFromInt(block_y)) * y_scale;
+        const yw: f64 = wrap(y_scaled) + offset_y;
         const yi: i32 = mthFloor(yw);
-        const yf: f32 = @floatCast(yw - @as(f64, @floatFromInt(yi)));
+        const yf_f64: f64 = yw - @as(f64, @floatFromInt(yi));
+        const yf_raw: f32 = @floatCast(yf_f64);
         yi_out[k] = yi;
-        yf_out[k] = yf;
+        if (is_smeared) {
+            sy_out[k] = yf_raw;
+            yf_out[k] = @floatCast(yf_f64 - computeFudgeY(y_scaled, yf_f64, fudge_y_scale));
+        } else {
+            yf_out[k] = yf_raw;
+        }
     }
 
     if (skip_smoothstep) {
-        @memcpy(sy_out[0..y_count], yf_out[0..y_count]);
+        if (!is_smeared) {
+            @memcpy(sy_out[0..y_count], yf_out[0..y_count]);
+        }
         return;
     }
 
+    const src_for_smooth: *const [Y_CACHE_CAP]f32 = if (is_smeared) sy_out else yf_out;
     var v: usize = 0;
     const vec_end = (y_count / 4) * 4;
     while (v < vec_end) : (v += 4) {
-        const t_vec: @Vector(4, f32) = yf_out[v..][0..4].*;
+        const t_vec: @Vector(4, f32) = src_for_smooth[v..][0..4].*;
         sy_out[v..][0..4].* = smoothstepVec(4, t_vec);
     }
     while (v < y_count) : (v += 1) {
-        sy_out[v] = smoothstepScalar(yf_out[v]);
+        sy_out[v] = smoothstepScalar(src_for_smooth[v]);
     }
 }
 
-pub fn addToVolume(
+fn evalVolumeCore(
+    comptime is_smeared: bool,
     perms: *const [256]u8,
-    params: PerlinVolumeParams,
+    offset_x: f64,
+    offset_y: f64,
+    offset_z: f64,
+    xz_scale: f64,
+    y_scale: f64,
+    fudge_y_scale: f64,
+    size_x: i32,
+    size_y: i32,
+    size_z: i32,
+    min_block_x: i32,
+    min_block_y: i32,
+    min_block_z: i32,
+    step_block_x: i32,
+    step_block_y: i32,
+    step_block_z: i32,
+    amplitude_f32_bits: u32,
+    raw_fault_mode: u32,
     inout_bits: []u32,
     out_stats: ?*WorldgenStats,
 ) abi.ErrorCode {
     @setFloatMode(.strict);
-    if (params.size_x <= 0 or params.size_y <= 0 or params.size_z <= 0) {
+    if (size_x <= 0 or size_y <= 0 or size_z <= 0) {
         return .invalid_arg;
     }
-    if (params.step_block_x <= 0 or params.step_block_y <= 0 or params.step_block_z <= 0) {
+    if (step_block_x <= 0 or step_block_y <= 0 or step_block_z <= 0) {
         return .invalid_arg;
     }
-    const fault_mode = WorldgenFaultMode.fromRaw(params.fault_mode) orelse return .invalid_arg;
+    const fault_mode = WorldgenFaultMode.fromRaw(raw_fault_mode) orelse return .invalid_arg;
 
-    const sx_len: usize = @intCast(params.size_x);
-    const sy_len: usize = @intCast(params.size_y);
-    const sz_len: usize = @intCast(params.size_z);
+    const sx_len: usize = @intCast(size_x);
+    const sy_len: usize = @intCast(size_y);
+    const sz_len: usize = @intCast(size_z);
 
     const prod_xy: u128 = @as(u128, sx_len) * @as(u128, sy_len);
     const total_u128: u128 = prod_xy * @as(u128, sz_len);
@@ -367,7 +446,7 @@ pub fn addToVolume(
 
     const skip_smoothstep = (fault_mode == .skip_smoothstep);
     const drop_y_tail = (fault_mode == .drop_y_tail);
-    const amplitude: f32 = @bitCast(params.amplitude_f32_bits);
+    const amplitude: f32 = @bitCast(amplitude_f32_bits);
 
     var zi_cache: [Z_CACHE_CAP]i32 align(32) = undefined;
     var zf_cache: [Z_CACHE_CAP]f32 align(32) = undefined;
@@ -377,8 +456,8 @@ pub fn addToVolume(
         var iz: usize = 0;
         while (iz < sz_len) : (iz += 1) {
             const iz_i32: i32 = @intCast(iz);
-            const block_z: i32 = params.min_block_z +% (iz_i32 *% params.step_block_z);
-            const zw: f64 = wrap(@as(f64, @floatFromInt(block_z)) * params.xz_scale) + params.offset_z;
+            const block_z: i32 = min_block_z +% (iz_i32 *% step_block_z);
+            const zw: f64 = wrap(@as(f64, @floatFromInt(block_z)) * xz_scale) + offset_z;
             const zi: i32 = mthFloor(zw);
             const zf: f32 = @floatCast(zw - @as(f64, @floatFromInt(zi)));
             zi_cache[iz] = zi;
@@ -393,10 +472,12 @@ pub fn addToVolume(
     const precomputed_full_y = sy_len <= Y_CACHE_CAP;
     if (precomputed_full_y) {
         fillYWindow(
-            params.min_block_y,
-            params.step_block_y,
-            params.y_scale,
-            params.offset_y,
+            is_smeared,
+            min_block_y,
+            step_block_y,
+            y_scale,
+            offset_y,
+            fudge_y_scale,
             skip_smoothstep,
             0,
             sy_len,
@@ -413,8 +494,8 @@ pub fn addToVolume(
     var ix: usize = 0;
     while (ix < sx_len) : (ix += 1) {
         const ix_i32: i32 = @intCast(ix);
-        const block_x: i32 = params.min_block_x +% (ix_i32 *% params.step_block_x);
-        const xw: f64 = wrap(@as(f64, @floatFromInt(block_x)) * params.xz_scale) + params.offset_x;
+        const block_x: i32 = min_block_x +% (ix_i32 *% step_block_x);
+        const xw: f64 = wrap(@as(f64, @floatFromInt(block_x)) * xz_scale) + offset_x;
         const xi: i32 = mthFloor(xw);
         const xf: f32 = @floatCast(xw - @as(f64, @floatFromInt(xi)));
         const px0: i32 = permute(perms, xi);
@@ -432,8 +513,8 @@ pub fn addToVolume(
                 sz = sz_cache[iz];
             } else {
                 const iz_i32: i32 = @intCast(iz);
-                const block_z: i32 = params.min_block_z +% (iz_i32 *% params.step_block_z);
-                const zw: f64 = wrap(@as(f64, @floatFromInt(block_z)) * params.xz_scale) + params.offset_z;
+                const block_z: i32 = min_block_z +% (iz_i32 *% step_block_z);
+                const zw: f64 = wrap(@as(f64, @floatFromInt(block_z)) * xz_scale) + offset_z;
                 zi = mthFloor(zw);
                 zf = @floatCast(zw - @as(f64, @floatFromInt(zi)));
                 sz = if (skip_smoothstep) zf else smoothstepScalar(zf);
@@ -449,10 +530,12 @@ pub fn addToVolume(
                 const win_len = @min(Y_CACHE_CAP, sy_len - y_base);
                 if (!precomputed_full_y) {
                     fillYWindow(
-                        params.min_block_y,
-                        params.step_block_y,
-                        params.y_scale,
-                        params.offset_y,
+                        is_smeared,
+                        min_block_y,
+                        step_block_y,
+                        y_scale,
+                        offset_y,
+                        fudge_y_scale,
                         skip_smoothstep,
                         y_base,
                         win_len,
@@ -622,4 +705,68 @@ pub fn addToVolume(
     }
 
     return .ok;
+}
+
+pub fn addToVolume(
+    perms: *const [256]u8,
+    params: PerlinVolumeParams,
+    inout_bits: []u32,
+    out_stats: ?*WorldgenStats,
+) abi.ErrorCode {
+    if (params.reserved != 0) return .invalid_arg;
+    return evalVolumeCore(
+        false,
+        perms,
+        params.offset_x,
+        params.offset_y,
+        params.offset_z,
+        params.xz_scale,
+        params.y_scale,
+        0.0,
+        params.size_x,
+        params.size_y,
+        params.size_z,
+        params.min_block_x,
+        params.min_block_y,
+        params.min_block_z,
+        params.step_block_x,
+        params.step_block_y,
+        params.step_block_z,
+        params.amplitude_f32_bits,
+        params.fault_mode,
+        inout_bits,
+        out_stats,
+    );
+}
+
+pub fn smearedAddToVolume(
+    perms: *const [256]u8,
+    params: SmearedPerlinVolumeParams,
+    inout_bits: []u32,
+    out_stats: ?*WorldgenStats,
+) abi.ErrorCode {
+    if (params.reserved != 0) return .invalid_arg;
+    return evalVolumeCore(
+        true,
+        perms,
+        params.offset_x,
+        params.offset_y,
+        params.offset_z,
+        params.xz_scale,
+        params.y_scale,
+        params.fudge_y_scale,
+        params.size_x,
+        params.size_y,
+        params.size_z,
+        params.min_block_x,
+        params.min_block_y,
+        params.min_block_z,
+        params.step_block_x,
+        params.step_block_y,
+        params.step_block_z,
+        params.amplitude_f32_bits,
+        params.fault_mode,
+        inout_bits,
+        out_stats,
+    );
 }

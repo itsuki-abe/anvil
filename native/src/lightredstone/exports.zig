@@ -3,6 +3,7 @@ const abi = @import("abi");
 const anvil = @import("anvil");
 const bp = anvil.broadphase;
 pub const bfs = @import("block_light_bfs.zig");
+pub const rbfs = @import("redstone_bfs.zig");
 
 fn mapError(err: bfs.LightError) i32 {
     return @intFromEnum(switch (err) {
@@ -455,4 +456,286 @@ test "8-section negative-to-positive cube incremental batches match exact mathem
             }
         }
     }
+}
+
+pub export fn anvil_redstone_solve_wire_network(
+    cfg: ?*const rbfs.RedstoneBatchConfig,
+    nodes: ?[*]const rbfs.RedstoneWireNode,
+    out_powers: ?[*]u8,
+    out_changed_indices: ?[*]u16,
+    out_changed_count: ?*u32,
+    out_stats: ?*rbfs.RedstoneStats,
+) callconv(.c) i32 {
+    const c = cfg orelse return @intFromEnum(abi.ErrorCode.invalid_arg);
+    const cnt_ptr = out_changed_count orelse return @intFromEnum(abi.ErrorCode.invalid_arg);
+    cnt_ptr.* = 0;
+
+    if (c.node_count > rbfs.MAX_WIRES) {
+        return @intFromEnum(abi.ErrorCode.fallback_required);
+    }
+    if (c.node_count > 0 and (nodes == null or out_powers == null or out_changed_indices == null)) {
+        return @intFromEnum(abi.ErrorCode.invalid_arg);
+    }
+
+    var empty_nodes: [0]rbfs.RedstoneWireNode = .{};
+    var empty_powers: [0]u8 = .{};
+    var empty_changed: [0]u16 = .{};
+
+    const nodes_slice: []const rbfs.RedstoneWireNode = if (c.node_count == 0) empty_nodes[0..] else nodes.?[0..c.node_count];
+    const powers_slice: []u8 = if (c.node_count == 0) empty_powers[0..] else out_powers.?[0..c.node_count];
+    const changed_slice: []u16 = if (c.node_count == 0) empty_changed[0..] else out_changed_indices.?[0..c.node_count];
+
+    return @intFromEnum(rbfs.solveWireNetwork(c.*, nodes_slice, powers_slice, changed_slice, cnt_ptr, out_stats));
+}
+
+fn makeTestWireNode(cur: u8, ext: u8, nbrs: []const u16) rbfs.RedstoneWireNode {
+    var n: rbfs.RedstoneWireNode = .{
+        .current_power = cur,
+        .ext_power = ext,
+        .neighbor_count = @intCast(nbrs.len),
+        .reserved_u8 = 0,
+        .neighbor_indices = [_]u16{0} ** 12,
+        .reserved_u32 = 0,
+    };
+    for (nbrs, 0..) |v, idx| {
+        n.neighbor_indices[idx] = v;
+    }
+    return n;
+}
+
+test "redstone wire BFS solver: lines, loops, multi-source conflicts, diode stairs, power-off decay, 2048 max, and DECAY_BY_TWO fault" {
+    var line_nodes: [18]rbfs.RedstoneWireNode = undefined;
+    for (0..18) |i| {
+        var nbr_buf: [2]u16 = undefined;
+        var n_len: usize = 0;
+        if (i > 0) {
+            nbr_buf[n_len] = @intCast(i - 1);
+            n_len += 1;
+        }
+        if (i + 1 < 18) {
+            nbr_buf[n_len] = @intCast(i + 1);
+            n_len += 1;
+        }
+        line_nodes[i] = makeTestWireNode(0, if (i == 0) 15 else 0, nbr_buf[0..n_len]);
+    }
+
+    var out_powers: [18]u8 = [_]u8{99} ** 18;
+    var out_changed: [18]u16 = undefined;
+    var changed_cnt: u32 = 0;
+    var rstats: rbfs.RedstoneStats = undefined;
+    const cfg_line: rbfs.RedstoneBatchConfig = .{
+        .node_count = 18,
+        .fault_mode = @intFromEnum(rbfs.RedstoneFaultMode.none),
+        .flags = 0,
+        .reserved = 0,
+    };
+
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        anvil_redstone_solve_wire_network(&cfg_line, &line_nodes, &out_powers, &out_changed, &changed_cnt, &rstats),
+    );
+    try std.testing.expectEqual(@as(u32, 15), changed_cnt);
+    for (0..18) |i| {
+        const exp_p: u8 = if (i < 15) @intCast(15 - i) else 0;
+        try std.testing.expectEqual(exp_p, out_powers[i]);
+    }
+    try std.testing.expectEqual(@as(u64, 1), rstats.networks_solved);
+    try std.testing.expectEqual(@as(u64, 15), rstats.wires_changed);
+
+    for (0..18) |i| {
+        line_nodes[i].current_power = out_powers[i];
+        line_nodes[i].ext_power = 0;
+    }
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        anvil_redstone_solve_wire_network(&cfg_line, &line_nodes, &out_powers, &out_changed, &changed_cnt, &rstats),
+    );
+    try std.testing.expectEqual(@as(u32, 15), changed_cnt);
+    for (0..18) |i| {
+        try std.testing.expectEqual(@as(u8, 0), out_powers[i]);
+    }
+
+    const loop_and_diode = [_]rbfs.RedstoneWireNode{
+        makeTestWireNode(0, 12, &[_]u16{ 1, 3 }),
+        makeTestWireNode(0, 0, &[_]u16{ 0, 2 }),
+        makeTestWireNode(0, 10, &[_]u16{ 1, 3, 4 }),
+        makeTestWireNode(0, 0, &[_]u16{ 0, 2 }),
+        makeTestWireNode(14, 14, &[_]u16{}),
+    };
+    var ld_powers: [5]u8 = undefined;
+    var ld_changed: [5]u16 = undefined;
+    var ld_cnt: u32 = 0;
+    const cfg_ld: rbfs.RedstoneBatchConfig = .{
+        .node_count = 5,
+        .fault_mode = @intFromEnum(rbfs.RedstoneFaultMode.none),
+        .flags = 0,
+        .reserved = 0,
+    };
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        anvil_redstone_solve_wire_network(&cfg_ld, &loop_and_diode, &ld_powers, &ld_changed, &ld_cnt, null),
+    );
+    try std.testing.expectEqualSlices(u8, &[_]u8{ 12, 11, 10, 11, 14 }, &ld_powers);
+    try std.testing.expectEqual(@as(u32, 4), ld_cnt);
+
+    var fault_powers: [18]u8 = undefined;
+    line_nodes[0].ext_power = 15;
+    for (0..18) |i| line_nodes[i].current_power = 0;
+    const cfg_fault: rbfs.RedstoneBatchConfig = .{
+        .node_count = 18,
+        .fault_mode = @intFromEnum(rbfs.RedstoneFaultMode.decay_by_two),
+        .flags = 0,
+        .reserved = 0,
+    };
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        anvil_redstone_solve_wire_network(&cfg_fault, &line_nodes, &fault_powers, &out_changed, &changed_cnt, null),
+    );
+    try std.testing.expectEqual(@as(u8, 15), fault_powers[0]);
+    try std.testing.expectEqual(@as(u8, 13), fault_powers[1]);
+    try std.testing.expectEqual(@as(u8, 11), fault_powers[2]);
+    try std.testing.expectEqual(@as(u8, 0), fault_powers[8]);
+
+    const cfg_too_big: rbfs.RedstoneBatchConfig = .{
+        .node_count = 2049,
+        .fault_mode = 0,
+        .flags = 0,
+        .reserved = 0,
+    };
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.fallback_required),
+        anvil_redstone_solve_wire_network(&cfg_too_big, &line_nodes, &out_powers, &out_changed, &changed_cnt, null),
+    );
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.invalid_arg),
+        anvil_redstone_solve_wire_network(null, &line_nodes, &out_powers, &out_changed, &changed_cnt, null),
+    );
+}
+
+pub export fn anvil_light_propagate_sky_batch(
+    ctx: ?*anyopaque,
+    cfg: ?*const bfs.LightBatchConfig,
+    sections: ?[*]bfs.LightSectionView,
+    check_nodes: ?[*]const bfs.SkyCheckNode,
+    out_work_count: ?*u32,
+    out_stats: ?*bfs.LightStats,
+) callconv(.c) i32 {
+    const raw_ctx = ctx orelse return @intFromEnum(abi.ErrorCode.invalid_arg);
+    const c = cfg orelse return @intFromEnum(abi.ErrorCode.invalid_arg);
+    const out_cnt = out_work_count orelse return @intFromEnum(abi.ErrorCode.invalid_arg);
+    out_cnt.* = 0;
+
+    if (c.section_count > 0 and sections == null) {
+        return @intFromEnum(abi.ErrorCode.invalid_arg);
+    }
+    if (c.check_node_count > 0 and check_nodes == null) {
+        return @intFromEnum(abi.ErrorCode.invalid_arg);
+    }
+
+    var empty_sections: [0]bfs.LightSectionView = .{};
+    const sec_slice: []bfs.LightSectionView = if (c.section_count == 0)
+        empty_sections[0..]
+    else
+        sections.?[0..c.section_count];
+
+    var empty_nodes: [0]bfs.SkyCheckNode = .{};
+    const node_slice: []const bfs.SkyCheckNode = if (c.check_node_count == 0)
+        empty_nodes[0..]
+    else
+        check_nodes.?[0..c.check_node_count];
+
+    const typed_ctx: *bfs.LightContext = @ptrCast(@alignCast(raw_ctx));
+    const count = typed_ctx.propagateSkyBatch(c.*, sec_slice, node_slice, out_stats) catch |err| return mapError(err);
+    out_cnt.* = count;
+    return @intFromEnum(abi.ErrorCode.ok);
+}
+
+test "skylight multi-section column shaft open/close, horizontal cave flood, and fault modes" {
+    const ecfg: abi.EngineConfig = .{ .abi_version = abi.ANVIL_ABI_VERSION, .flags = 0, .mem_budget_bytes = 0 };
+    const engine = try bp.Engine.create(std.testing.allocator, ecfg);
+    defer engine.destroy();
+
+    var ctx: ?*anyopaque = null;
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), anvil_light_create_context(engine, 128, &ctx));
+    defer anvil_light_destroy_context(ctx);
+
+    var light_low = [_]u8{0} ** 2048;
+    var light_high = [_]u8{0} ** 2048;
+    var props_low = [_]u8{15} ** 4096;
+    var props_high = [_]u8{15} ** 4096;
+
+    for (0..16) |ly| {
+        writeProp(&props_high, 8, @intCast(ly), 8, 1, 0);
+        if (ly >= 2) {
+            writeProp(&props_low, 8, @intCast(ly), 8, 1, 0);
+        }
+    }
+    for (1..6) |dx| {
+        writeProp(&props_low, @intCast(8 + dx), 4, 8, 1, 0);
+    }
+
+    var sections = [_]bfs.LightSectionView{
+        .{
+            .section_pos = bp.packSectionPos(0, 0, 0),
+            .light_nibbles_2048 = &light_low,
+            .opacity_emission_4096 = &props_low,
+            .light_on_in_section = 1,
+            .dirty_out = 0,
+        },
+        .{
+            .section_pos = bp.packSectionPos(0, 1, 0),
+            .light_nibbles_2048 = &light_high,
+            .opacity_emission_4096 = &props_high,
+            .light_on_in_section = 1,
+            .dirty_out = 0,
+        },
+    };
+
+    const open_roof = [_]bfs.SkyCheckNode{.{
+        .block_pos = bfs.packBlockPos(8, 31, 8),
+        .lowest_source_y = 2,
+        .max_neighbor_lowest_y = 32,
+        .top_section_y = 2,
+        .bottom_section_y = 0,
+    }};
+    const cfg_open: bfs.LightBatchConfig = .{
+        .section_count = 2,
+        .check_node_count = 1,
+        .fault_mode = @intFromEnum(bfs.LightFaultMode.none),
+        .reserved = 0,
+        .work_queue_cap = 0,
+        .flags = 0,
+    };
+    var work: u32 = 0;
+    var stats: bfs.LightStats = undefined;
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        anvil_light_propagate_sky_batch(ctx, &cfg_open, &sections, &open_roof, &work, &stats),
+    );
+    try std.testing.expect(work > 0);
+    try std.testing.expectEqual(@as(u8, 15), readSectionNibble(&light_high, 8, 15, 8));
+    try std.testing.expectEqual(@as(u8, 15), readSectionNibble(&light_high, 8, 0, 8));
+    try std.testing.expectEqual(@as(u8, 15), readSectionNibble(&light_low, 8, 15, 8));
+    try std.testing.expectEqual(@as(u8, 15), readSectionNibble(&light_low, 8, 2, 8));
+    try std.testing.expectEqual(@as(u8, 0), readSectionNibble(&light_low, 8, 1, 8));
+    try std.testing.expectEqual(@as(u8, 14), readSectionNibble(&light_low, 9, 4, 8));
+    try std.testing.expectEqual(@as(u8, 10), readSectionNibble(&light_low, 13, 4, 8));
+
+    writeProp(&props_high, 8, 15, 8, 15, 0);
+    const close_roof = [_]bfs.SkyCheckNode{.{
+        .block_pos = bfs.packBlockPos(8, 31, 8),
+        .lowest_source_y = 32,
+        .max_neighbor_lowest_y = 32,
+        .top_section_y = 2,
+        .bottom_section_y = 0,
+    }};
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        anvil_light_propagate_sky_batch(ctx, &cfg_open, &sections, &close_roof, &work, &stats),
+    );
+    try std.testing.expectEqual(@as(u8, 0), readSectionNibble(&light_high, 8, 15, 8));
+    try std.testing.expectEqual(@as(u8, 0), readSectionNibble(&light_high, 8, 0, 8));
+    try std.testing.expectEqual(@as(u8, 0), readSectionNibble(&light_low, 8, 2, 8));
+    try std.testing.expectEqual(@as(u8, 0), readSectionNibble(&light_low, 9, 4, 8));
+    try std.testing.expectEqual(@as(u8, 0), readSectionNibble(&light_low, 13, 4, 8));
 }

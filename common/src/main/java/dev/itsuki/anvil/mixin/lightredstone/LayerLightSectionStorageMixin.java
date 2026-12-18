@@ -32,6 +32,9 @@ public abstract class LayerLightSectionStorageMixin<M extends DataLayerStorageMa
     protected abstract boolean lightOnInSection(long sectionPos);
 
     @Shadow
+    protected abstract boolean hasInconsistencies();
+
+    @Shadow
     protected abstract void markNewInconsistencies(LightEngine<M, ?> engine);
 
     @Shadow
@@ -60,6 +63,11 @@ public abstract class LayerLightSectionStorageMixin<M extends DataLayerStorageMa
     @Override
     public boolean anvilLightOnInSection(long sectionPos) {
         return this.lightOnInSection(sectionPos);
+    }
+
+    @Override
+    public boolean anvilHasInconsistencies() {
+        return this.hasInconsistencies();
     }
 
     @Override

@@ -19,7 +19,8 @@ public final class VoxelShapeCacheEntry {
         0.0,
         MemorySegment.NULL,
         0L,
-        0
+        0,
+        null
     );
 
     public static final VoxelShapeCacheEntry EMPTY = new VoxelShapeCacheEntry(
@@ -32,7 +33,8 @@ public final class VoxelShapeCacheEntry {
         0.0,
         MemorySegment.NULL,
         0L,
-        0
+        0,
+        null
     );
 
     private final int kind;
@@ -45,6 +47,7 @@ public final class VoxelShapeCacheEntry {
     private final MemorySegment soaViewSegment;
     private final long soaViewAddress;
     private final int seamFlags;
+    private final double[] subBoxes;
 
     private VoxelShapeCacheEntry(
         int kind,
@@ -56,7 +59,8 @@ public final class VoxelShapeCacheEntry {
         double maxZ,
         MemorySegment soaViewSegment,
         long soaViewAddress,
-        int seamFlags
+        int seamFlags,
+        double[] subBoxes
     ) {
         this.kind = kind;
         this.minX = minX;
@@ -66,8 +70,9 @@ public final class VoxelShapeCacheEntry {
         this.maxY = maxY;
         this.maxZ = maxZ;
         this.soaViewSegment = soaViewSegment;
-        this.soaViewAddress = soaViewAddress;
+        this.soaViewAddress = soaViewSegment.address();
         this.seamFlags = seamFlags;
+        this.subBoxes = subBoxes;
     }
 
     public static VoxelShapeCacheEntry singleBox(
@@ -88,22 +93,34 @@ public final class VoxelShapeCacheEntry {
             maxZ,
             MemorySegment.NULL,
             0L,
-            0
+            0,
+            null
         );
     }
 
-    public static VoxelShapeCacheEntry multiSoa(MemorySegment soaViewSegment, int seamFlags) {
+    public static VoxelShapeCacheEntry multiSoa(
+        MemorySegment soaViewSegment,
+        int seamFlags,
+        double minX,
+        double minY,
+        double minZ,
+        double maxX,
+        double maxY,
+        double maxZ,
+        double[] subBoxes
+    ) {
         return new VoxelShapeCacheEntry(
             KIND_MULTI_SOA,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
+            minX,
+            minY,
+            minZ,
+            maxX,
+            maxY,
+            maxZ,
             soaViewSegment,
             soaViewSegment.address(),
-            seamFlags
+            seamFlags,
+            subBoxes
         );
     }
 
@@ -141,6 +158,10 @@ public final class VoxelShapeCacheEntry {
 
     public int seamFlags() {
         return seamFlags;
+    }
+
+    public double[] subBoxes() {
+        return subBoxes;
     }
 
     public void fenceSegment() {

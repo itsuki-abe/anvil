@@ -15,9 +15,17 @@ public final class LightRedstoneLayouts {
     public static final int ANVIL_LIGHT_FAULT_WRONG_ATTENUATION = 1;
     public static final int ANVIL_LIGHT_FAULT_SKIP_DECREASE_REQUEUE = 2;
 
+    public static final int ANVIL_REDSTONE_FAULT_NONE = 0;
+    public static final int ANVIL_REDSTONE_FAULT_DECAY_BY_TWO = 1;
+
+    public static final int ANVIL_REDSTONE_MAX_WIRES = 2048;
+    public static final int ANVIL_REDSTONE_MAX_NEIGHBORS = 12;
+
     public static final long DATA_LAYER_BYTES = 2048L;
     public static final long OPACITY_EMISSION_BYTES = 4096L;
     public static final long SECTION_VIEW_BYTES = 32L;
+    public static final long SKY_CHECK_NODE_BYTES = 24L;
+    public static final long REDSTONE_WIRE_NODE_BYTES = 32L;
 
     public static final StructLayout SECTION_VIEW_LAYOUT = MemoryLayout.structLayout(
         ValueLayout.JAVA_LONG.withName("section_pos"),
@@ -36,12 +44,43 @@ public final class LightRedstoneLayouts {
         ValueLayout.JAVA_LONG.withName("flags")
     );
 
+    public static final StructLayout SKY_CHECK_NODE_LAYOUT = MemoryLayout.structLayout(
+        ValueLayout.JAVA_LONG.withName("block_pos"),
+        ValueLayout.JAVA_INT.withName("lowest_source_y"),
+        ValueLayout.JAVA_INT.withName("max_neighbor_lowest_y"),
+        ValueLayout.JAVA_INT.withName("top_section_y"),
+        ValueLayout.JAVA_INT.withName("bottom_section_y")
+    );
+
     public static final StructLayout LIGHT_STATS_LAYOUT = MemoryLayout.structLayout(
         ValueLayout.JAVA_LONG.withName("batches_executed"),
         ValueLayout.JAVA_LONG.withName("nodes_checked"),
         ValueLayout.JAVA_LONG.withName("decrease_steps"),
         ValueLayout.JAVA_LONG.withName("increase_steps"),
         ValueLayout.JAVA_LONG.withName("nibbles_written")
+    );
+
+    public static final StructLayout REDSTONE_WIRE_NODE_LAYOUT = MemoryLayout.structLayout(
+        ValueLayout.JAVA_BYTE.withName("current_power"),
+        ValueLayout.JAVA_BYTE.withName("ext_power"),
+        ValueLayout.JAVA_BYTE.withName("neighbor_count"),
+        ValueLayout.JAVA_BYTE.withName("reserved_u8"),
+        MemoryLayout.sequenceLayout(12L, ValueLayout.JAVA_SHORT).withName("neighbor_indices"),
+        ValueLayout.JAVA_INT.withName("reserved_u32")
+    );
+
+    public static final StructLayout REDSTONE_BATCH_CONFIG_LAYOUT = MemoryLayout.structLayout(
+        ValueLayout.JAVA_INT.withName("node_count"),
+        ValueLayout.JAVA_INT.withName("fault_mode"),
+        ValueLayout.JAVA_INT.withName("flags"),
+        ValueLayout.JAVA_INT.withName("reserved")
+    );
+
+    public static final StructLayout REDSTONE_STATS_LAYOUT = MemoryLayout.structLayout(
+        ValueLayout.JAVA_LONG.withName("networks_solved"),
+        ValueLayout.JAVA_LONG.withName("wires_evaluated"),
+        ValueLayout.JAVA_LONG.withName("edges_relaxed"),
+        ValueLayout.JAVA_LONG.withName("wires_changed")
     );
 
     public static final FunctionDescriptor FN_LIGHT_CREATE_CONTEXT = FunctionDescriptor.of(
@@ -56,6 +95,26 @@ public final class LightRedstoneLayouts {
     );
 
     public static final FunctionDescriptor FN_LIGHT_PROPAGATE_BLOCK_BATCH = FunctionDescriptor.of(
+        ValueLayout.JAVA_INT,
+        ValueLayout.ADDRESS,
+        ValueLayout.ADDRESS,
+        ValueLayout.ADDRESS,
+        ValueLayout.ADDRESS,
+        ValueLayout.ADDRESS,
+        ValueLayout.ADDRESS
+    );
+
+    public static final FunctionDescriptor FN_LIGHT_PROPAGATE_SKY_BATCH = FunctionDescriptor.of(
+        ValueLayout.JAVA_INT,
+        ValueLayout.ADDRESS,
+        ValueLayout.ADDRESS,
+        ValueLayout.ADDRESS,
+        ValueLayout.ADDRESS,
+        ValueLayout.ADDRESS,
+        ValueLayout.ADDRESS
+    );
+
+    public static final FunctionDescriptor FN_REDSTONE_SOLVE_WIRE_NETWORK = FunctionDescriptor.of(
         ValueLayout.JAVA_INT,
         ValueLayout.ADDRESS,
         ValueLayout.ADDRESS,
@@ -85,12 +144,43 @@ public final class LightRedstoneLayouts {
         requireEq(16L, offset(BATCH_CONFIG_LAYOUT, "work_queue_cap"), "AnvilLightBatchConfig.work_queue_cap");
         requireEq(24L, offset(BATCH_CONFIG_LAYOUT, "flags"), "AnvilLightBatchConfig.flags");
 
+        requireEq(24L, SKY_CHECK_NODE_LAYOUT.byteSize(), "AnvilSkyCheckNode size");
+        requireEq(8L, SKY_CHECK_NODE_LAYOUT.byteAlignment(), "AnvilSkyCheckNode align");
+        requireEq(0L, offset(SKY_CHECK_NODE_LAYOUT, "block_pos"), "AnvilSkyCheckNode.block_pos");
+        requireEq(8L, offset(SKY_CHECK_NODE_LAYOUT, "lowest_source_y"), "AnvilSkyCheckNode.lowest_source_y");
+        requireEq(12L, offset(SKY_CHECK_NODE_LAYOUT, "max_neighbor_lowest_y"), "AnvilSkyCheckNode.max_neighbor_lowest_y");
+        requireEq(16L, offset(SKY_CHECK_NODE_LAYOUT, "top_section_y"), "AnvilSkyCheckNode.top_section_y");
+        requireEq(20L, offset(SKY_CHECK_NODE_LAYOUT, "bottom_section_y"), "AnvilSkyCheckNode.bottom_section_y");
+
         requireEq(40L, LIGHT_STATS_LAYOUT.byteSize(), "AnvilLightStats size");
         requireEq(0L, offset(LIGHT_STATS_LAYOUT, "batches_executed"), "AnvilLightStats.batches_executed");
         requireEq(8L, offset(LIGHT_STATS_LAYOUT, "nodes_checked"), "AnvilLightStats.nodes_checked");
         requireEq(16L, offset(LIGHT_STATS_LAYOUT, "decrease_steps"), "AnvilLightStats.decrease_steps");
         requireEq(24L, offset(LIGHT_STATS_LAYOUT, "increase_steps"), "AnvilLightStats.increase_steps");
         requireEq(32L, offset(LIGHT_STATS_LAYOUT, "nibbles_written"), "AnvilLightStats.nibbles_written");
+
+        requireEq(32L, REDSTONE_WIRE_NODE_LAYOUT.byteSize(), "AnvilRedstoneWireNode size");
+        requireEq(4L, REDSTONE_WIRE_NODE_LAYOUT.byteAlignment(), "AnvilRedstoneWireNode align");
+        requireEq(0L, offset(REDSTONE_WIRE_NODE_LAYOUT, "current_power"), "AnvilRedstoneWireNode.current_power");
+        requireEq(1L, offset(REDSTONE_WIRE_NODE_LAYOUT, "ext_power"), "AnvilRedstoneWireNode.ext_power");
+        requireEq(2L, offset(REDSTONE_WIRE_NODE_LAYOUT, "neighbor_count"), "AnvilRedstoneWireNode.neighbor_count");
+        requireEq(3L, offset(REDSTONE_WIRE_NODE_LAYOUT, "reserved_u8"), "AnvilRedstoneWireNode.reserved_u8");
+        requireEq(4L, offset(REDSTONE_WIRE_NODE_LAYOUT, "neighbor_indices"), "AnvilRedstoneWireNode.neighbor_indices");
+        requireEq(28L, offset(REDSTONE_WIRE_NODE_LAYOUT, "reserved_u32"), "AnvilRedstoneWireNode.reserved_u32");
+
+        requireEq(16L, REDSTONE_BATCH_CONFIG_LAYOUT.byteSize(), "AnvilRedstoneBatchConfig size");
+        requireEq(4L, REDSTONE_BATCH_CONFIG_LAYOUT.byteAlignment(), "AnvilRedstoneBatchConfig align");
+        requireEq(0L, offset(REDSTONE_BATCH_CONFIG_LAYOUT, "node_count"), "AnvilRedstoneBatchConfig.node_count");
+        requireEq(4L, offset(REDSTONE_BATCH_CONFIG_LAYOUT, "fault_mode"), "AnvilRedstoneBatchConfig.fault_mode");
+        requireEq(8L, offset(REDSTONE_BATCH_CONFIG_LAYOUT, "flags"), "AnvilRedstoneBatchConfig.flags");
+        requireEq(12L, offset(REDSTONE_BATCH_CONFIG_LAYOUT, "reserved"), "AnvilRedstoneBatchConfig.reserved");
+
+        requireEq(32L, REDSTONE_STATS_LAYOUT.byteSize(), "AnvilRedstoneStats size");
+        requireEq(8L, REDSTONE_STATS_LAYOUT.byteAlignment(), "AnvilRedstoneStats align");
+        requireEq(0L, offset(REDSTONE_STATS_LAYOUT, "networks_solved"), "AnvilRedstoneStats.networks_solved");
+        requireEq(8L, offset(REDSTONE_STATS_LAYOUT, "wires_evaluated"), "AnvilRedstoneStats.wires_evaluated");
+        requireEq(16L, offset(REDSTONE_STATS_LAYOUT, "edges_relaxed"), "AnvilRedstoneStats.edges_relaxed");
+        requireEq(24L, offset(REDSTONE_STATS_LAYOUT, "wires_changed"), "AnvilRedstoneStats.wires_changed");
     }
 
     private static long offset(StructLayout layout, String field) {

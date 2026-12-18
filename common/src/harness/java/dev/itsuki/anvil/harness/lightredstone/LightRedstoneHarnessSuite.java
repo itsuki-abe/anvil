@@ -1,9 +1,15 @@
 package dev.itsuki.anvil.harness.lightredstone;
 
+import dev.itsuki.anvil.harness.ParityOracle;
 import dev.itsuki.anvil.lightredstone.AnvilBlockLightBridge;
+import it.unimi.dsi.fastutil.longs.LongSet;
 import dev.itsuki.anvil.lightredstone.AnvilBlockLightEngineAccess;
+import dev.itsuki.anvil.lightredstone.AnvilRedstoneWireSolver;
+import dev.itsuki.anvil.lightredstone.AnvilSkyLightBridge;
+import dev.itsuki.anvil.lightredstone.AnvilSkyLightEngineAccess;
 import dev.itsuki.anvil.lightredstone.LightRedstoneLayouts;
 import dev.itsuki.anvil.lightredstone.LightRedstoneStatsSnapshot;
+import dev.itsuki.anvil.lightredstone.RedstoneStatsSnapshot;
 import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.module.ModuleRegistry;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -28,9 +34,16 @@ import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.DiodeBlock;
+import net.minecraft.world.level.block.LeverBlock;
 import net.minecraft.world.level.block.LightBlock;
+import net.minecraft.world.level.block.RedstoneLampBlock;
+import net.minecraft.world.level.block.RedstoneWireBlock;
 import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.level.block.HopperBlock;
+import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.AttachFace;
 import net.minecraft.world.level.block.state.properties.Half;
 import net.minecraft.world.level.chunk.DataLayer;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -38,6 +51,8 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.LightChunk;
 import net.minecraft.world.level.chunk.LightChunkGetter;
 import net.minecraft.world.level.lighting.BlockLightEngine;
+import net.minecraft.world.level.lighting.LightEngine;
+import net.minecraft.world.level.lighting.SkyLightEngine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -129,18 +144,27 @@ public final class LightRedstoneHarnessSuite {
             for (int cx = MIN_CX - 1; cx <= MAX_CX + 1; cx++) {
                 for (int cz = MIN_CZ - 1; cz <= MAX_CZ + 1; cz++) {
                     long ck = ChunkPos.pack(cx, cz);
-                    chunksByPos.put(ck, new LevelChunk(level, new ChunkPos(cx, cz)));
+                    LevelChunk lc = new LevelChunk(level, new ChunkPos(cx, cz));
+                    lc.initializeLightSources();
+                    chunksByPos.put(ck, lc);
                 }
             }
         }
 
         void clearVolumeToAir() {
             BlockState air = Blocks.AIR.defaultBlockState();
-            for (int cx = MIN_CX; cx <= MAX_CX; cx++) {
-                for (int cz = MIN_CZ; cz <= MAX_CZ; cz++) {
+            for (int cx = MIN_CX - 1; cx <= MAX_CX + 1; cx++) {
+                for (int cz = MIN_CZ - 1; cz <= MAX_CZ + 1; cz++) {
                     LevelChunk chunk = chunksByPos.get(ChunkPos.pack(cx, cz));
-                    for (int sy = MIN_SY; sy <= MAX_SY; sy++) {
-                        LevelChunkSection section = chunk.getSection(chunk.getSectionIndexFromSectionY(sy));
+                    if (chunk == null) {
+                        continue;
+                    }
+                    for (int sy = MIN_SY - 1; sy <= MAX_SY + 1; sy++) {
+                        int secIdx = chunk.getSectionIndexFromSectionY(sy);
+                        if (secIdx < 0 || secIdx >= chunk.getSections().length) {
+                            continue;
+                        }
+                        LevelChunkSection section = chunk.getSection(secIdx);
                         if (!section.hasOnlyAir()) {
                             for (int ly = 0; ly < 16; ly++) {
                                 for (int lz = 0; lz < 16; lz++) {
@@ -153,6 +177,7 @@ public final class LightRedstoneHarnessSuite {
                             }
                         }
                     }
+                    chunk.getSkyLightSources().fillFrom(chunk);
                 }
             }
         }
@@ -167,6 +192,21 @@ public final class LightRedstoneHarnessSuite {
             }
             LevelChunkSection section = chunk.getSection(chunk.getSectionIndexFromSectionY(sy));
             section.setBlockState(x & 15, y & 15, z & 15, state, false);
+        }
+
+        void setSkyVoxel(int x, int y, int z, BlockState state) {
+            int cx = SectionPos.blockToSectionCoord(x);
+            int sy = SectionPos.blockToSectionCoord(y);
+            int cz = SectionPos.blockToSectionCoord(z);
+            LevelChunk chunk = chunksByPos.get(ChunkPos.pack(cx, cz));
+            if (chunk == null) {
+                throw new IllegalArgumentException("Out-of-arena coordinates: " + x + "," + y + "," + z);
+            }
+            int lx = x & 15;
+            int lz = z & 15;
+            LevelChunkSection section = chunk.getSection(chunk.getSectionIndexFromSectionY(sy));
+            section.setBlockState(lx, y & 15, lz, state, false);
+            chunk.getSkyLightSources().update(chunk, lx, y, lz);
         }
 
         BlockLightEngine createInitializedEngine(LongOpenHashSet affectedTracker) {
@@ -200,6 +240,57 @@ public final class LightRedstoneHarnessSuite {
             }
             ModuleRegistry.global().setModuleDispatchFallbackOverride(AnvilModuleId.LIGHTING_REDSTONE, true);
             try {
+                engine.runLightUpdates();
+            } finally {
+                ModuleRegistry.global().setModuleDispatchFallbackOverride(AnvilModuleId.LIGHTING_REDSTONE, false);
+            }
+            if (affectedTracker != null) {
+                affectedTracker.clear();
+            }
+            return engine;
+        }
+
+        SkyLightEngine createInitializedSkyEngine(LongOpenHashSet affectedTracker) {
+            for (LevelChunk chunk : chunksByPos.values()) {
+                chunk.getSkyLightSources().fillFrom(chunk);
+            }
+            LightChunkGetter getter = new LightChunkGetter() {
+                @Override
+                public LightChunk getChunkForLighting(int cx, int cz) {
+                    return chunksByPos.get(ChunkPos.pack(cx, cz));
+                }
+
+                @Override
+                public void onLightUpdate(LightLayer layer, SectionPos pos) {
+                    if (affectedTracker != null && layer == LightLayer.SKY) {
+                        affectedTracker.add(pos.asLong());
+                    }
+                }
+
+                @Override
+                public BlockGetter getLevel() {
+                    return level;
+                }
+            };
+
+            SkyLightEngine engine = new SkyLightEngine(getter);
+            ModuleRegistry.global().setModuleDispatchFallbackOverride(AnvilModuleId.LIGHTING_REDSTONE, true);
+            try {
+                for (int cx = MIN_CX; cx <= MAX_CX; cx++) {
+                    for (int cz = MIN_CZ; cz <= MAX_CZ; cz++) {
+                        for (int sy = MIN_SY - 1; sy <= MAX_SY; sy++) {
+                            engine.updateSectionStatus(SectionPos.of(cx, sy, cz), false);
+                        }
+                        ChunkPos cp = new ChunkPos(cx, cz);
+                        engine.setLightEnabled(cp, true);
+                    }
+                }
+                engine.runLightUpdates();
+                for (int cx = MIN_CX; cx <= MAX_CX; cx++) {
+                    for (int cz = MIN_CZ; cz <= MAX_CZ; cz++) {
+                        engine.propagateLightSources(new ChunkPos(cx, cz));
+                    }
+                }
                 engine.runLightUpdates();
             } finally {
                 ModuleRegistry.global().setModuleDispatchFallbackOverride(AnvilModuleId.LIGHTING_REDSTONE, false);
@@ -249,7 +340,7 @@ public final class LightRedstoneHarnessSuite {
                     int y = (strength % 2 == 0) ? -1 : 0;
                     int z = baseZ + ((strength % 3) - 1) * 3;
                     BlockState emitterState = switch (strength) {
-                        case 15 -> (strength == 15) ? Blocks.GLOWSTONE.defaultBlockState() : Blocks.SEA_LANTERN.defaultBlockState();
+                        case 15 -> Blocks.GLOWSTONE.defaultBlockState();
                         case 14 -> Blocks.TORCH.defaultBlockState();
                         case 10 -> Blocks.SOUL_TORCH.defaultBlockState();
                         case 7 -> Blocks.REDSTONE_TORCH.defaultBlockState();
@@ -502,17 +593,395 @@ public final class LightRedstoneHarnessSuite {
             }
 
             runNegativeFaultControls(arena);
-
-            LOGGER.info(
-                "LightRedstoneHarnessSuite PASS: sections_compared={} nibbles_compared={} (0 diff) + 2 negative fault controls verified",
-                totalSectionsCompared,
-                totalNibblesCompared
-            );
+            long skySec = runSkyLightParityAndFaultSuite(arena);
+            totalSectionsCompared += skySec;
+            totalNibblesCompared += skySec * 4096L;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new AssertionError(e);
         } finally {
             ModuleRegistry.global().setModuleDispatchFallbackOverride(AnvilModuleId.LIGHTING_REDSTONE, false);
+        }
+
+        runRedstoneWireParityAndFaultSuite(level);
+
+        LOGGER.info(
+            "LightRedstoneHarnessSuite PASS: sections_compared={} nibbles_compared={} (0 diff) + BlockLight/SkyLight/RedstoneWire parity & fault controls verified",
+            totalSectionsCompared,
+            totalNibblesCompared
+        );
+    }
+
+    private static long runSkyLightParityAndFaultSuite(IsolatedLightArena arena) {
+        arena.clearVolumeToAir();
+        int baseZ = (MIN_CZ + 2) << 4;
+        BlockState stone = Blocks.STONE.defaultBlockState();
+        BlockState tinted = Blocks.TINTED_GLASS.defaultBlockState();
+        BlockState air = Blocks.AIR.defaultBlockState();
+
+        for (int x = -12; x <= 12; x++) {
+            for (int z = baseZ - 12; z <= baseZ + 12; z++) {
+                arena.setSkyVoxel(x, 20, z, stone);
+                arena.setSkyVoxel(x, -28, z, stone);
+            }
+        }
+
+        LongOpenHashSet skyAffectedJava = new LongOpenHashSet();
+        LongOpenHashSet skyAffectedNative = new LongOpenHashSet();
+        SkyLightEngine skyJava = arena.createInitializedSkyEngine(skyAffectedJava);
+        SkyLightEngine skyNative = arena.createInitializedSkyEngine(skyAffectedNative);
+        long totalSections = 0L;
+
+        try {
+            AnvilSkyLightBridge skyBridge =
+                ((AnvilSkyLightEngineAccess) (Object) skyNative).anvilEnsureSkyLightBridge();
+            if (skyBridge == null) {
+                throw new AssertionError("AnvilSkyLightBridge unavailable on SkyLightEngine");
+            }
+
+            totalSections += assertZeroDataLayerDiff("sky-phase0-init", skyJava, skyNative);
+
+            List<BlockPos> skylightOpenings = List.of(
+                new BlockPos(0, 20, baseZ),
+                new BlockPos(1, 20, baseZ),
+                new BlockPos(-4, 20, baseZ + 3),
+                new BlockPos(6, 20, baseZ - 5)
+            );
+            for (BlockPos p : skylightOpenings) {
+                arena.setSkyVoxel(p.getX(), p.getY(), p.getZ(), air);
+            }
+            checkAll(skyJava, skyNative, skylightOpenings);
+            skyBridge.setAccumulateStatsEnabled(true);
+            int wj1 = runJavaUpdates(skyJava);
+            int wn1 = runNativeUpdates(skyNative);
+            LightRedstoneStatsSnapshot st1 = skyBridge.accumulatedStats();
+            skyBridge.setAccumulateStatsEnabled(false);
+
+            if (st1.batchesExecuted() != 1L || st1.increaseSteps() <= 0L) {
+                throw new AssertionError("SkyLight phase 1 roof opening did not run natively: " + st1);
+            }
+            if (wj1 != wn1 || !skyAffectedJava.equals(skyAffectedNative)) {
+                throw new AssertionError("SkyLight phase 1 work/affected mismatch: java=" + wj1 + " native=" + wn1);
+            }
+            totalSections += assertZeroDataLayerDiff("sky-phase1-roof-open-multi-section", skyJava, skyNative);
+            skyAffectedJava.clear();
+            skyAffectedNative.clear();
+
+            List<BlockPos> caveObstacles = new ArrayList<>();
+            for (int x = -3; x <= 3; x++) {
+                BlockPos p = new BlockPos(x, 2, baseZ);
+                arena.setSkyVoxel(p.getX(), p.getY(), p.getZ(), (x == 0) ? tinted : stone);
+                caveObstacles.add(p);
+            }
+            BlockPos closeMain = new BlockPos(1, 20, baseZ);
+            arena.setSkyVoxel(closeMain.getX(), closeMain.getY(), closeMain.getZ(), stone);
+            caveObstacles.add(closeMain);
+
+            checkAll(skyJava, skyNative, caveObstacles);
+            skyBridge.setAccumulateStatsEnabled(true);
+            int wj2 = runJavaUpdates(skyJava);
+            int wn2 = runNativeUpdates(skyNative);
+            LightRedstoneStatsSnapshot st2 = skyBridge.accumulatedStats();
+            skyBridge.setAccumulateStatsEnabled(false);
+
+            if (st2.batchesExecuted() != 1L || st2.decreaseSteps() <= 0L) {
+                throw new AssertionError("SkyLight phase 2 roof close + dampener did not run natively: " + st2);
+            }
+            if (wj2 != wn2 || !skyAffectedJava.equals(skyAffectedNative)) {
+                throw new AssertionError("SkyLight phase 2 work/affected mismatch: java=" + wj2 + " native=" + wn2);
+            }
+            totalSections += assertZeroDataLayerDiff("sky-phase2-roof-close-and-tinted-glass", skyJava, skyNative);
+            skyAffectedJava.clear();
+            skyAffectedNative.clear();
+
+            BlockPos partialSlab = new BlockPos(-4, 10, baseZ + 3);
+            arena.setSkyVoxel(partialSlab.getX(), partialSlab.getY(), partialSlab.getZ(), Blocks.OAK_SLAB.defaultBlockState());
+            checkAll(skyJava, skyNative, List.of(partialSlab));
+            skyBridge.setAccumulateStatsEnabled(true);
+            runJavaUpdates(skyJava);
+            runNativeUpdates(skyNative);
+            LightRedstoneStatsSnapshot stPartial = skyBridge.accumulatedStats();
+            skyBridge.setAccumulateStatsEnabled(false);
+            if (stPartial.batchesExecuted() != 0L) {
+                throw new AssertionError("SkyLight partial occluder must fall back to Vanilla: " + stPartial);
+            }
+            totalSections += assertZeroDataLayerDiff("sky-phase3-partial-fallback", skyJava, skyNative);
+
+            arena.setSkyVoxel(partialSlab.getX(), partialSlab.getY(), partialSlab.getZ(), air);
+            checkAll(skyJava, skyNative, List.of(partialSlab));
+            runJavaUpdates(skyJava);
+            runNativeUpdates(skyNative);
+
+            for (int dcx = -1; dcx <= 1; dcx++) {
+                for (int dcz = (MIN_CZ + 2) - 1; dcz <= (MIN_CZ + 2) + 1; dcz++) {
+                    for (int dsy = MIN_SY - 1; dsy <= MIN_SY + 1; dsy++) {
+                        SectionPos spDrop = SectionPos.of(dcx, dsy, dcz);
+                        skyJava.updateSectionStatus(spDrop, true);
+                        skyNative.updateSectionStatus(spDrop, true);
+                    }
+                }
+            }
+            SectionPos reEnableTarget = SectionPos.of(0, MIN_SY + 1, MIN_CZ + 2);
+            skyJava.updateSectionStatus(reEnableTarget, false);
+            skyNative.updateSectionStatus(reEnableTarget, false);
+            skyJava.updateSectionStatus(SectionPos.of(0, MIN_SY, MIN_CZ + 2), true);
+            skyNative.updateSectionStatus(SectionPos.of(0, MIN_SY, MIN_CZ + 2), true);
+            runJavaUpdates(skyJava);
+            runNativeUpdates(skyNative);
+
+            BlockPos aboveUnstored = new BlockPos(6, (MIN_SY + 1) << 4, baseZ + 2);
+            arena.setSkyVoxel(aboveUnstored.getX(), aboveUnstored.getY(), aboveUnstored.getZ(), stone);
+            checkAll(skyJava, skyNative, List.of(aboveUnstored));
+            skyBridge.setAccumulateStatsEnabled(true);
+            runJavaUpdates(skyJava);
+            runNativeUpdates(skyNative);
+            LightRedstoneStatsSnapshot stEmptyBelow = skyBridge.accumulatedStats();
+            skyBridge.setAccumulateStatsEnabled(false);
+            if (stEmptyBelow.batchesExecuted() != 0L) {
+                throw new AssertionError("SkyLight empty-section-below boundary must fall back to Vanilla: " + stEmptyBelow);
+            }
+            totalSections += assertZeroDataLayerDiff("sky-phase4-empty-below-fallback", skyJava, skyNative);
+        } finally {
+            ((AnvilSkyLightEngineAccess) (Object) skyJava).anvilCloseSkyLightBridge();
+            ((AnvilSkyLightEngineAccess) (Object) skyNative).anvilCloseSkyLightBridge();
+        }
+
+        arena.clearVolumeToAir();
+        for (int x = -6; x <= 6; x++) {
+            for (int z = baseZ - 6; z <= baseZ + 6; z++) {
+                if (x != 0 || z != baseZ) {
+                    arena.setSkyVoxel(x, 12, z, stone);
+                }
+            }
+        }
+        arena.setSkyVoxel(0, 12, baseZ, stone);
+        SkyLightEngine skyRef = arena.createInitializedSkyEngine(null);
+        SkyLightEngine skyFault = arena.createInitializedSkyEngine(null);
+        try {
+            AnvilSkyLightBridge faultBridge =
+                ((AnvilSkyLightEngineAccess) (Object) skyFault).anvilEnsureSkyLightBridge();
+            Objects.requireNonNull(faultBridge, "faultBridge");
+            BlockPos shaft = new BlockPos(0, 12, baseZ);
+            arena.setSkyVoxel(0, 12, baseZ, air);
+            checkAll(skyRef, skyFault, List.of(shaft));
+            runJavaUpdates(skyRef);
+            try {
+                faultBridge.setFaultMode(LightRedstoneLayouts.ANVIL_LIGHT_FAULT_WRONG_ATTENUATION);
+                runNativeUpdates(skyFault);
+            } finally {
+                faultBridge.setFaultMode(LightRedstoneLayouts.ANVIL_LIGHT_FAULT_NONE);
+            }
+            long diffs = countDataLayerNibbleDiffs(skyRef, skyFault);
+            if (diffs <= 0L) {
+                throw new AssertionError("SkyLight negative control WRONG_ATTENUATION was NOT detected!");
+            }
+            LOGGER.info("SkyLight negative control WRONG_ATTENUATION detected {} nibble diffs as predicted", diffs);
+        } finally {
+            ((AnvilSkyLightEngineAccess) (Object) skyRef).anvilCloseSkyLightBridge();
+            ((AnvilSkyLightEngineAccess) (Object) skyFault).anvilCloseSkyLightBridge();
+        }
+
+        return totalSections;
+    }
+
+    private static BlockPos resolveLoadedAnchor(ServerLevel level, int y) {
+        LongSet preForced = level.getForceLoadedChunks();
+        if (!preForced.isEmpty()) {
+            long packed = preForced.iterator().nextLong();
+            return new BlockPos((ChunkPos.getX(packed) << 4) + 4, y, (ChunkPos.getZ(packed) << 4) + 4);
+        }
+        return new BlockPos(4, y, 4);
+    }
+
+    private static void runRedstoneWireParityAndFaultSuite(ServerLevel level) {
+        BlockPos anchor = resolveLoadedAnchor(level, 140);
+        LongSet forced = ParityOracle.acquireForcedChunks(level, anchor, 4);
+        int baseY = anchor.getY();
+        int javaBaseX = anchor.getX() - 32;
+        int nativeBaseX = anchor.getX();
+        int faultBaseX = anchor.getX() + 32;
+        int baseZ = anchor.getZ();
+
+        try {
+            clearWorldRegion(level, javaBaseX - 4, baseY - 2, baseZ - 4, javaBaseX + 26, baseY + 6, baseZ + 24);
+            clearWorldRegion(level, nativeBaseX - 4, baseY - 2, baseZ - 4, nativeBaseX + 26, baseY + 6, baseZ + 24);
+
+            AnvilRedstoneWireSolver.setFaultMode(LightRedstoneLayouts.ANVIL_REDSTONE_FAULT_NONE);
+            AnvilRedstoneWireSolver.setAccumulateStatsEnabled(true);
+
+            ModuleRegistry.global().setModuleDispatchFallbackOverride(AnvilModuleId.LIGHTING_REDSTONE, true);
+            try {
+                exerciseRedstoneCircuitScenario(level, javaBaseX, baseY, baseZ);
+            } finally {
+                ModuleRegistry.global().setModuleDispatchFallbackOverride(AnvilModuleId.LIGHTING_REDSTONE, false);
+            }
+
+            exerciseRedstoneCircuitScenario(level, nativeBaseX, baseY, baseZ);
+            RedstoneStatsSnapshot rsStats = AnvilRedstoneWireSolver.accumulatedStats();
+            AnvilRedstoneWireSolver.setAccumulateStatsEnabled(false);
+
+            if (rsStats.networksSolved() <= 0L || rsStats.wiresEvaluated() <= 0L || rsStats.wiresChanged() <= 0L) {
+                throw new AssertionError("Native RedstoneWire solver did not execute on ServerLevel: " + rsStats);
+            }
+
+            assertIdenticalRegionStates(
+                level,
+                javaBaseX,
+                nativeBaseX,
+                baseY - 1,
+                baseY + 5,
+                baseZ - 2,
+                baseZ + 22,
+                24
+            );
+
+            clearWorldRegion(level, faultBaseX - 2, baseY - 2, baseZ - 2, faultBaseX + 18, baseY + 4, baseZ + 6);
+            for (int dx = 0; dx <= 10; dx++) {
+                level.setBlock(new BlockPos(faultBaseX + dx, baseY, baseZ), Blocks.STONE.defaultBlockState(), 2);
+                if (dx >= 1) {
+                    level.setBlock(new BlockPos(faultBaseX + dx, baseY + 1, baseZ), Blocks.REDSTONE_WIRE.defaultBlockState(), 2);
+                }
+            }
+            try {
+                AnvilRedstoneWireSolver.setFaultMode(LightRedstoneLayouts.ANVIL_REDSTONE_FAULT_DECAY_BY_TWO);
+                level.setBlock(new BlockPos(faultBaseX, baseY + 1, baseZ), Blocks.REDSTONE_BLOCK.defaultBlockState(), 3);
+            } finally {
+                AnvilRedstoneWireSolver.setFaultMode(LightRedstoneLayouts.ANVIL_REDSTONE_FAULT_NONE);
+            }
+            int faultWire2 = level.getBlockState(new BlockPos(faultBaseX + 2, baseY + 1, baseZ))
+                .getValue(RedstoneWireBlock.POWER);
+            if (faultWire2 != 13) {
+                throw new AssertionError("Redstone negative control DECAY_BY_TWO failed: expected 13, got " + faultWire2);
+            }
+
+            clearWorldRegion(level, javaBaseX - 4, baseY - 2, baseZ - 4, javaBaseX + 26, baseY + 6, baseZ + 24);
+            clearWorldRegion(level, nativeBaseX - 4, baseY - 2, baseZ - 4, nativeBaseX + 26, baseY + 6, baseZ + 24);
+            clearWorldRegion(level, faultBaseX - 2, baseY - 2, baseZ - 2, faultBaseX + 18, baseY + 4, baseZ + 6);
+
+            LOGGER.info("RedstoneWire ServerLevel parity + DECAY_BY_TWO fault control PASS: stats={}", rsStats);
+        } finally {
+            ParityOracle.releaseForcedChunks(level, forced);
+        }
+    }
+
+    private static void exerciseRedstoneCircuitScenario(ServerLevel level, int ox, int oy, int oz) {
+        BlockState stone = Blocks.STONE.defaultBlockState();
+        BlockState wire = Blocks.REDSTONE_WIRE.defaultBlockState();
+        BlockState glowstone = Blocks.GLOWSTONE.defaultBlockState();
+        BlockState air = Blocks.AIR.defaultBlockState();
+
+        for (int dx = 0; dx <= 20; dx++) {
+            for (int dz = 0; dz <= 18; dz++) {
+                level.setBlock(new BlockPos(ox + dx, oy, oz + dz), stone, 2);
+            }
+        }
+
+        for (int dx = 1; dx <= 17; dx++) {
+            level.setBlock(new BlockPos(ox + dx, oy + 1, oz + 1), wire, 3);
+        }
+        level.setBlock(new BlockPos(ox + 10, oy + 1, oz + 2), wire, 3);
+        level.setBlock(new BlockPos(ox + 10, oy + 1, oz + 3), Blocks.REDSTONE_LAMP.defaultBlockState(), 3);
+        level.setBlock(new BlockPos(ox + 6, oy + 1, oz + 2), wire, 3);
+        level.setBlock(new BlockPos(ox + 6, oy + 1, oz + 3), Blocks.IRON_TRAPDOOR.defaultBlockState(), 3);
+        level.setBlock(new BlockPos(ox + 4, oy + 1, oz + 2), wire, 3);
+        level.setBlock(new BlockPos(ox + 4, oy + 1, oz + 3), Blocks.HOPPER.defaultBlockState(), 3);
+        BlockPos repeaterPos = new BlockPos(ox + 14, oy + 1, oz + 1);
+        level.setBlock(
+            repeaterPos,
+            Blocks.REPEATER.defaultBlockState().setValue(DiodeBlock.FACING, Direction.WEST),
+            3
+        );
+        level.setBlock(new BlockPos(ox, oy + 1, oz + 1), Blocks.REDSTONE_BLOCK.defaultBlockState(), 3);
+
+        if (!level.getBlockState(new BlockPos(ox + 10, oy + 1, oz + 3)).getValue(RedstoneLampBlock.LIT)) {
+            throw new AssertionError("Redstone lamp failed to light at ox=" + ox);
+        }
+        if (!level.getBlockState(new BlockPos(ox + 6, oy + 1, oz + 3)).getValue(TrapDoorBlock.OPEN)) {
+            throw new AssertionError("Iron trapdoor failed to open at ox=" + ox);
+        }
+        if (level.getBlockState(new BlockPos(ox + 4, oy + 1, oz + 3)).getValue(HopperBlock.ENABLED)) {
+            throw new AssertionError("Hopper failed to lock at ox=" + ox);
+        }
+        if (!level.getBlockTicks().hasScheduledTick(repeaterPos, Blocks.REPEATER)) {
+            throw new AssertionError("Repeater failed to schedule tick at ox=" + ox);
+        }
+
+        for (int dx = 2; dx <= 8; dx++) {
+            for (int dz = 5; dz <= 10; dz++) {
+                if (dx == 2 || dx == 8 || dz == 5 || dz == 10 || dx == 5) {
+                    level.setBlock(new BlockPos(ox + dx, oy + 1, oz + dz), wire, 3);
+                }
+            }
+        }
+        BlockState floorLeverOn = Blocks.LEVER.defaultBlockState()
+            .setValue(LeverBlock.FACE, AttachFace.FLOOR)
+            .setValue(LeverBlock.FACING, Direction.NORTH)
+            .setValue(LeverBlock.POWERED, true);
+        level.setBlock(new BlockPos(ox + 1, oy + 1, oz + 5), Blocks.REDSTONE_BLOCK.defaultBlockState(), 3);
+        level.setBlock(new BlockPos(ox + 9, oy + 1, oz + 10), floorLeverOn, 3);
+        level.updateNeighborsAt(new BlockPos(ox + 9, oy + 1, oz + 10), Blocks.LEVER);
+        level.setBlock(new BlockPos(ox + 1, oy + 1, oz + 5), air, 3);
+
+        level.setBlock(new BlockPos(ox + 3, oy + 1, oz + 14), stone, 3);
+        level.setBlock(new BlockPos(ox + 4, oy + 1, oz + 14), stone, 3);
+        level.setBlock(new BlockPos(ox + 4, oy + 2, oz + 14), stone, 3);
+        level.setBlock(new BlockPos(ox + 2, oy + 1, oz + 14), wire, 3);
+        level.setBlock(new BlockPos(ox + 3, oy + 2, oz + 14), wire, 3);
+        level.setBlock(new BlockPos(ox + 4, oy + 3, oz + 14), wire, 3);
+        level.setBlock(new BlockPos(ox + 1, oy + 1, oz + 14), Blocks.REDSTONE_BLOCK.defaultBlockState(), 3);
+
+        level.setBlock(new BlockPos(ox + 12, oy + 1, oz + 14), wire, 3);
+        level.setBlock(new BlockPos(ox + 13, oy + 1, oz + 14), glowstone, 3);
+        level.setBlock(new BlockPos(ox + 13, oy + 2, oz + 14), wire, 3);
+        level.setBlock(new BlockPos(ox + 14, oy + 1, oz + 14), Blocks.REDSTONE_BLOCK.defaultBlockState(), 3);
+        level.setBlock(new BlockPos(ox + 14, oy + 1, oz + 14), air, 3);
+        level.setBlock(new BlockPos(ox + 14, oy + 2, oz + 14), Blocks.REDSTONE_BLOCK.defaultBlockState(), 3);
+    }
+
+    private static void assertIdenticalRegionStates(
+        ServerLevel level,
+        int javaOx,
+        int nativeOx,
+        int minY,
+        int maxY,
+        int minZ,
+        int maxZ,
+        int spanX
+    ) {
+        for (int dx = 0; dx <= spanX; dx++) {
+            for (int y = minY; y <= maxY; y++) {
+                for (int z = minZ; z <= maxZ; z++) {
+                    BlockState sj = level.getBlockState(new BlockPos(javaOx + dx, y, z));
+                    BlockState sn = level.getBlockState(new BlockPos(nativeOx + dx, y, z));
+                    if (sj != sn) {
+                        throw new AssertionError(
+                            "Redstone state mismatch at offset=(" + dx + "," + y + "," + z + ") java=" + sj + " native=" + sn
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    private static void clearWorldRegion(
+        ServerLevel level,
+        int minX,
+        int minY,
+        int minZ,
+        int maxX,
+        int maxY,
+        int maxZ
+    ) {
+        BlockState air = Blocks.AIR.defaultBlockState();
+        for (int y = maxY; y >= minY; y--) {
+            for (int x = minX; x <= maxX; x++) {
+                for (int z = minZ; z <= maxZ; z++) {
+                    BlockPos p = new BlockPos(x, y, z);
+                    if (!level.getBlockState(p).isAir()) {
+                        level.setBlock(p, air, 2);
+                    }
+                }
+            }
         }
     }
 
@@ -617,6 +1086,8 @@ public final class LightRedstoneHarnessSuite {
 
         ModuleRegistry.global().setForceFallbackOverride(false);
         ModuleRegistry.global().setModuleDispatchFallbackOverride(AnvilModuleId.LIGHTING_REDSTONE, false);
+
+        runRedstoneGridBenchmark(level, loader);
 
         try (IsolatedLightArena arena = new IsolatedLightArena(level)) {
             int baseZ = (MIN_CZ + 1) << 4;
@@ -841,6 +1312,92 @@ public final class LightRedstoneHarnessSuite {
         }
     }
 
+    private static void runRedstoneGridBenchmark(ServerLevel level, String loader) {
+        BlockPos anchor = resolveLoadedAnchor(level, 148);
+        LongSet forced = ParityOracle.acquireForcedChunks(level, anchor, 2);
+        int ox = anchor.getX();
+        int oy = anchor.getY();
+        int oz = anchor.getZ();
+        int grid = 9;
+        try {
+        clearWorldRegion(level, ox - 2, oy - 1, oz - 2, ox + grid + 2, oy + 3, oz + grid + 2);
+        BlockState stone = Blocks.STONE.defaultBlockState();
+        BlockState wire = Blocks.REDSTONE_WIRE.defaultBlockState();
+        BlockState rsBlock = Blocks.REDSTONE_BLOCK.defaultBlockState();
+        BlockState air = Blocks.AIR.defaultBlockState();
+
+        for (int dx = 0; dx <= grid + 1; dx++) {
+            for (int dz = 0; dz <= grid + 1; dz++) {
+                level.setBlock(new BlockPos(ox + dx, oy, oz + dz), stone, 2);
+            }
+        }
+        for (int dx = 1; dx <= grid; dx++) {
+            for (int dz = 1; dz <= grid; dz++) {
+                level.setBlock(new BlockPos(ox + dx, oy + 1, oz + dz), wire, 2);
+            }
+        }
+        BlockPos srcA = new BlockPos(ox, oy + 1, oz + 1);
+        BlockPos srcB = new BlockPos(ox + grid + 1, oy + 1, oz + grid);
+
+        double[] javaMs = new double[MEASURED_PAIRS];
+        double[] nativeMs = new double[MEASURED_PAIRS];
+
+        for (int pair = 0; pair < WARMUP_PAIRS + MEASURED_PAIRS; pair++) {
+            ModuleRegistry.global().setModuleDispatchFallbackOverride(AnvilModuleId.LIGHTING_REDSTONE, true);
+            long tJ0 = System.nanoTime();
+            level.setBlock(srcA, rsBlock, 3);
+            level.setBlock(srcB, rsBlock, 3);
+            level.setBlock(srcA, air, 3);
+            level.setBlock(srcB, air, 3);
+            long durJ = System.nanoTime() - tJ0;
+            long hashJ = hashWireGrid(level, ox, oy + 1, oz, grid);
+
+            ModuleRegistry.global().setModuleDispatchFallbackOverride(AnvilModuleId.LIGHTING_REDSTONE, false);
+            long tN0 = System.nanoTime();
+            level.setBlock(srcA, rsBlock, 3);
+            level.setBlock(srcB, rsBlock, 3);
+            level.setBlock(srcA, air, 3);
+            level.setBlock(srcB, air, 3);
+            long durN = System.nanoTime() - tN0;
+            long hashN = hashWireGrid(level, ox, oy + 1, oz, grid);
+
+            if (hashJ != hashN) {
+                throw new AssertionError("Redstone grid benchmark checksum mismatch!");
+            }
+            if (pair >= WARMUP_PAIRS) {
+                int idx = pair - WARMUP_PAIRS;
+                javaMs[idx] = durJ / 1_000_000.0;
+                nativeMs[idx] = durN / 1_000_000.0;
+            }
+        }
+        clearWorldRegion(level, ox - 2, oy - 1, oz - 2, ox + grid + 2, oy + 3, oz + grid + 2);
+        Arrays.sort(javaMs);
+        Arrays.sort(nativeMs);
+        double medJ = javaMs[MEASURED_PAIRS / 2];
+        double medN = nativeMs[MEASURED_PAIRS / 2];
+        LOGGER.info(
+            "RedstoneWireGridBench loader={} 9x9_cycles FALLBACK_JAVA={}ms -> ACTIVE_NATIVE={}ms ({}x)",
+            loader,
+            fmt(medJ),
+            fmt(medN),
+            fmt(medJ / Math.max(0.001, medN))
+        );
+        } finally {
+            ParityOracle.releaseForcedChunks(level, forced);
+        }
+    }
+
+    private static long hashWireGrid(ServerLevel level, int ox, int y, int oz, int grid) {
+        long h = 0xcbf29ce484222325L;
+        for (int dx = 1; dx <= grid; dx++) {
+            for (int dz = 1; dz <= grid; dz++) {
+                int p = level.getBlockState(new BlockPos(ox + dx, y, oz + dz)).getValue(RedstoneWireBlock.POWER);
+                h = (h ^ p) * 0x100000001b3L;
+            }
+        }
+        return h;
+    }
+
     private static PassOutcome executeLatticeBenchPass(
         IsolatedLightArena arena,
         BlockLightEngine engine,
@@ -913,14 +1470,14 @@ public final class LightRedstoneHarnessSuite {
         return new PassOutcome(rollingHash, totalWork);
     }
 
-    private static void checkAll(BlockLightEngine engineA, BlockLightEngine engineB, List<BlockPos> positions) {
+    private static void checkAll(LightEngine<?, ?> engineA, LightEngine<?, ?> engineB, List<BlockPos> positions) {
         for (BlockPos pos : positions) {
             engineA.checkBlock(pos);
             engineB.checkBlock(pos);
         }
     }
 
-    private static int runJavaUpdates(BlockLightEngine engine) {
+    private static int runJavaUpdates(LightEngine<?, ?> engine) {
         ModuleRegistry.global().setModuleDispatchFallbackOverride(AnvilModuleId.LIGHTING_REDSTONE, true);
         try {
             return engine.runLightUpdates();
@@ -929,15 +1486,15 @@ public final class LightRedstoneHarnessSuite {
         }
     }
 
-    private static int runNativeUpdates(BlockLightEngine engine) {
+    private static int runNativeUpdates(LightEngine<?, ?> engine) {
         ModuleRegistry.global().setModuleDispatchFallbackOverride(AnvilModuleId.LIGHTING_REDSTONE, false);
         return engine.runLightUpdates();
     }
 
     private static long assertZeroDataLayerDiff(
         String phaseLabel,
-        BlockLightEngine engineJava,
-        BlockLightEngine engineNative
+        LightEngine<?, ?> engineJava,
+        LightEngine<?, ?> engineNative
     ) {
         long sectionsChecked = 0L;
         for (int cx = MIN_CX - 1; cx <= MAX_CX + 1; cx++) {
@@ -977,7 +1534,7 @@ public final class LightRedstoneHarnessSuite {
         return sectionsChecked;
     }
 
-    private static long countDataLayerNibbleDiffs(BlockLightEngine engineJava, BlockLightEngine engineNative) {
+    private static long countDataLayerNibbleDiffs(LightEngine<?, ?> engineJava, LightEngine<?, ?> engineNative) {
         long diffs = 0L;
         for (int cx = MIN_CX - 1; cx <= MAX_CX + 1; cx++) {
             for (int sy = MIN_SY - 1; sy <= MAX_SY + 1; sy++) {

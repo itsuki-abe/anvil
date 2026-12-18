@@ -13,11 +13,13 @@ import java.util.Objects;
 public final class WorldgenNative {
     private final MethodHandle abiVersion;
     private final MethodHandle perlinAddToVolume;
+    private final MethodHandle smearedPerlinAddToVolume;
 
     private static final class RuntimeHolder {
         static final SymbolLookup LOOKUP = AnvilBootstrap.symbolLookup();
         static final WorldgenNative INSTANCE = LOOKUP != null ? bind(LOOKUP) : null;
         static final MethodHandle MH_PERLIN = INSTANCE != null ? INSTANCE.perlinAddToVolume : null;
+        static final MethodHandle MH_SMEARED_PERLIN = INSTANCE != null ? INSTANCE.smearedPerlinAddToVolume : null;
     }
 
     private static volatile SymbolLookup fallbackLookup;
@@ -33,6 +35,12 @@ public final class WorldgenNative {
             lookup,
             "anvil_worldgen_perlin_add_to_volume",
             WorldgenLayouts.FN_PERLIN_ADD_TO_VOLUME
+        );
+        this.smearedPerlinAddToVolume = downcall(
+            linker,
+            lookup,
+            "anvil_worldgen_smeared_perlin_add_to_volume",
+            WorldgenLayouts.FN_SMEARED_PERLIN_ADD_TO_VOLUME
         );
     }
 
@@ -71,6 +79,37 @@ public final class WorldgenNative {
                 throw new RuntimeException(t);
             }
         }
+        return resolveFallbackInstance(live).perlinAddToVolumeRaw(perms256, params, inoutValuesBits, valuesLen, outStats);
+    }
+
+    public static int invokeRuntimeSmearedPerlinAddToVolume(
+        MemorySegment perms256,
+        MemorySegment params,
+        MemorySegment inoutValuesBits,
+        int valuesLen,
+        MemorySegment outStats
+    ) {
+        SymbolLookup live = AnvilBootstrap.symbolLookup();
+        if (live == null) {
+            return AnvilLayouts.ANVIL_ERR_FALLBACK_REQUIRED;
+        }
+        if (live == RuntimeHolder.LOOKUP && RuntimeHolder.MH_SMEARED_PERLIN != null) {
+            try {
+                return (int) RuntimeHolder.MH_SMEARED_PERLIN.invokeExact(
+                    perms256,
+                    params,
+                    inoutValuesBits,
+                    valuesLen,
+                    outStats
+                );
+            } catch (Throwable t) {
+                throw new RuntimeException(t);
+            }
+        }
+        return resolveFallbackInstance(live).smearedPerlinAddToVolumeRaw(perms256, params, inoutValuesBits, valuesLen, outStats);
+    }
+
+    private static WorldgenNative resolveFallbackInstance(SymbolLookup live) {
         WorldgenNative inst = fallbackInstance;
         if (inst == null || fallbackLookup != live) {
             synchronized (WorldgenNative.class) {
@@ -82,7 +121,7 @@ public final class WorldgenNative {
                 }
             }
         }
-        return inst.perlinAddToVolumeRaw(perms256, params, inoutValuesBits, valuesLen, outStats);
+        return inst;
     }
 
     private static MethodHandle downcall(
@@ -113,6 +152,26 @@ public final class WorldgenNative {
     ) {
         try {
             return (int) perlinAddToVolume.invokeExact(
+                perms256,
+                params,
+                inoutValuesBits,
+                valuesLen,
+                outStats
+            );
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    public int smearedPerlinAddToVolumeRaw(
+        MemorySegment perms256,
+        MemorySegment params,
+        MemorySegment inoutValuesBits,
+        int valuesLen,
+        MemorySegment outStats
+    ) {
+        try {
+            return (int) smearedPerlinAddToVolume.invokeExact(
                 perms256,
                 params,
                 inoutValuesBits,
