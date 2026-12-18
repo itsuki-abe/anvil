@@ -1,6 +1,8 @@
 package dev.itsuki.anvil.mixin.client.batch;
 
 import dev.itsuki.anvil.client.batch.AnvilTrackedBoundsList;
+import dev.itsuki.anvil.module.AnvilModuleId;
+import dev.itsuki.anvil.module.ModuleRegistry;
 import java.util.List;
 import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.renderer.state.gui.GuiRenderState;
@@ -18,6 +20,9 @@ public abstract class GuiRenderStateMixin {
         List<? extends ScreenArea> list,
         CallbackInfoReturnable<Boolean> cir
     ) {
+        if (!ModuleRegistry.isModuleActive(AnvilModuleId.BATCH_IMMEDIATE) || Boolean.getBoolean("anvil.forceJavaFallback")) {
+            return;
+        }
         if (list instanceof AnvilTrackedBoundsList<?> tracked) {
             cir.setReturnValue(tracked.intersects(bounds));
         }

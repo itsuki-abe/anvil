@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.module.ModuleRegistry;
 import dev.itsuki.anvil.module.ModuleState;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 final class AnvilCompactNeighborTableTest {
@@ -72,5 +73,47 @@ final class AnvilCompactNeighborTableTest {
         ModuleRegistry cleanReg = new ModuleRegistry();
         cleanReg.evaluateEarly(id -> false, k -> null);
         assertTrue(cleanReg.shouldApplyMixin("dev.itsuki.anvil.mixin.offheap.StateHolderMixin", false));
+    }
+
+    @Test
+    void isModuleActiveSupportsEarlyBootstrapAndHonorsForceJavaFallback() {
+        String prevProp = System.getProperty("anvil.forceJavaFallback");
+        ModuleRegistry global = ModuleRegistry.global();
+        try {
+            System.clearProperty("anvil.forceJavaFallback");
+            ModuleRegistry earlyClean = new ModuleRegistry();
+            earlyClean.evaluateEarly(id -> false, k -> null);
+            assertTrue(earlyClean.isModuleActiveForDispatch(AnvilModuleId.OFFHEAP_CORE));
+
+            ModuleRegistry earlyDisabled = new ModuleRegistry();
+            earlyDisabled.evaluateEarly(id -> false, Map.of("anvil.module.offheap_core", "false")::get);
+            assertFalse(earlyDisabled.isModuleActiveForDispatch(AnvilModuleId.OFFHEAP_CORE));
+
+            ModuleRegistry earlyYielded = new ModuleRegistry();
+            earlyYielded.evaluateEarly("ferritecore"::equals, k -> null);
+            assertFalse(earlyYielded.isModuleActiveForDispatch(AnvilModuleId.OFFHEAP_CORE));
+
+            System.setProperty("anvil.forceJavaFallback", "true");
+            assertFalse(earlyClean.isModuleActiveForDispatch(AnvilModuleId.OFFHEAP_CORE));
+            assertFalse(ModuleRegistry.isModuleActive(AnvilModuleId.OFFHEAP_CORE));
+            assertFalse(ModuleRegistry.isModuleActive(AnvilModuleId.BATCH_IMMEDIATE));
+
+            System.clearProperty("anvil.forceJavaFallback");
+            global.activateRuntime(true, "test", true);
+            global.setForceFallbackOverride(false);
+            global.setModuleDispatchFallbackOverride(AnvilModuleId.OFFHEAP_CORE, false);
+            assertTrue(ModuleRegistry.isModuleActive(AnvilModuleId.OFFHEAP_CORE));
+
+            global.setModuleDispatchFallbackOverride(AnvilModuleId.OFFHEAP_CORE, true);
+            assertFalse(ModuleRegistry.isModuleActive(AnvilModuleId.OFFHEAP_CORE));
+        } finally {
+            if (prevProp == null) {
+                System.clearProperty("anvil.forceJavaFallback");
+            } else {
+                System.setProperty("anvil.forceJavaFallback", prevProp);
+            }
+            global.setForceFallbackOverride(false);
+            global.setModuleDispatchFallbackOverride(AnvilModuleId.OFFHEAP_CORE, false);
+        }
     }
 }

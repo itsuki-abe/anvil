@@ -16,6 +16,9 @@ import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.module.ModuleRegistry;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import it.unimi.dsi.fastutil.objects.ReferenceArrayList;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
@@ -110,6 +113,22 @@ public abstract class LevelRendererDrawMixin {
 
     @Unique
     private ByteBuffer anvil$sectionInfoBuf = ByteBuffer.allocateDirect(2048 * 24).order(ByteOrder.nativeOrder());
+
+    @Unique
+    private ByteBuffer anvil$mdiCommandBuf = ByteBuffer.allocateDirect(4096 * 20).order(ByteOrder.nativeOrder());
+
+    @Unique
+    private final EnumMap<ChunkSectionLayer, List<ChunkSectionsToRender.GpuMultiDrawIndexedIndirect>> anvil$reusableResultPerLayer =
+        new EnumMap<>(ChunkSectionLayer.class);
+
+    @Unique
+    @SuppressWarnings("unchecked")
+    private final ReferenceArrayList<ChunkSectionsToRender.GpuMultiDrawIndexedIndirect>[] anvil$reusableLayerDrawLists =
+        new ReferenceArrayList[] {
+            new ReferenceArrayList<ChunkSectionsToRender.GpuMultiDrawIndexedIndirect>(8),
+            new ReferenceArrayList<ChunkSectionsToRender.GpuMultiDrawIndexedIndirect>(8),
+            new ReferenceArrayList<ChunkSectionsToRender.GpuMultiDrawIndexedIndirect>(8)
+        };
 
     @Unique
     private int[][] anvil$flatDrawData = new int[16][];
@@ -230,6 +249,18 @@ public abstract class LevelRendererDrawMixin {
             }
             this.anvil$sectionInfoBuf = grown;
             return grown;
+        }
+        return buf;
+    }
+
+    @Unique
+    private ByteBuffer anvil$ensureMdiCommandCapacity(int totalDraws) {
+        int requiredBytes = Math.max(20, totalDraws * 20);
+        ByteBuffer buf = this.anvil$mdiCommandBuf;
+        if (buf.capacity() < requiredBytes) {
+            int newCap = Math.max(buf.capacity() << 1, requiredBytes);
+            buf = ByteBuffer.allocateDirect(newCap).order(ByteOrder.nativeOrder());
+            this.anvil$mdiCommandBuf = buf;
         }
         return buf;
     }
@@ -523,10 +554,12 @@ public abstract class LevelRendererDrawMixin {
                             }
                             AnvilCachedLayerSlice cached = slices[li];
                             if (cached == null || cached.ownerDispatcher != dispatcher || cached.closeEpoch != uberEpoch) {
+                                AnvilCompiledSectionMeshAccess meshAcc =
+                                    (((Object) compiledMesh) instanceof AnvilCompiledSectionMeshAccess a) ? a : null;
                                 cached = AnvilCachedLayerSlice.populate(
                                     dispatcher,
                                     compiledMesh,
-                                    (AnvilCompiledSectionMeshAccess) (Object) compiledMesh,
+                                    meshAcc,
                                     slices,
                                     layers[li],
                                     li,
@@ -657,6 +690,41 @@ public abstract class LevelRendererDrawMixin {
                 }
             }
 
+            if (totalDraws > 0) {
+                ByteBuffer cmdBuf = this.anvil$ensureMdiCommandCapacity(totalDraws);
+                long cmdBaseAddr = MemoryUtil.memAddress(cmdBuf);
+                long cmdOff = 0L;
+                for (int gi = 0; gi < flatIdx; gi++) {
+                    int draws = flatCounts[gi];
+                    if (draws <= 0) {
+                        continue;
+                    }
+                    int[] gData = flatData[gi];
+                    long groupBytes = (long) draws * 20L;
+                    if (!flatRev[gi]) {
+                        MemorySegment.copy(
+                            gData,
+                            0,
+                            MemorySegment.ofAddress(cmdBaseAddr + cmdOff).reinterpret(groupBytes),
+                            ValueLayout.JAVA_INT,
+                            0L,
+                            draws * 5
+                        );
+                        cmdOff += groupBytes;
+                    } else {
+                        for (int d = draws - 1; d >= 0; d--) {
+                            int src = d * 5;
+                            MemoryUtil.memPutInt(cmdBaseAddr + cmdOff, gData[src]);
+                            MemoryUtil.memPutInt(cmdBaseAddr + cmdOff + 4L, gData[src + 1]);
+                            MemoryUtil.memPutInt(cmdBaseAddr + cmdOff + 8L, gData[src + 2]);
+                            MemoryUtil.memPutInt(cmdBaseAddr + cmdOff + 12L, gData[src + 3]);
+                            MemoryUtil.memPutInt(cmdBaseAddr + cmdOff + 16L, gData[src + 4]);
+                            cmdOff += 20L;
+                        }
+                    }
+                }
+            }
+
             this.anvil$cachedDispatcher = dispatcher;
             this.anvil$cachedVisibleSize = sectionCount;
             this.anvil$cachedGraphEpoch = graphEpoch;
@@ -676,44 +744,47 @@ public abstract class LevelRendererDrawMixin {
             this.anvil$indirectCacheValid = dispatcher != null;
         }
 
-        GpuBufferSlice[] cmdSlices = directGpuData.anvil$writeChunkSectionCommandsDirect(
-            this.anvil$flatDrawData,
+        GpuBufferSlice[] cmdSlices = directGpuData.anvil$writeChunkSectionCommandsContiguous(
+            this.anvil$mdiCommandBuf,
             this.anvil$flatDrawCounts,
-            this.anvil$flatReverse,
             flatIdx,
             totalDraws
         );
 
         EnumMap<ChunkSectionLayer, List<ChunkSectionsToRender.GpuMultiDrawIndexedIndirect>> resultPerLayer =
-            new EnumMap<>(ChunkSectionLayer.class);
+            this.anvil$reusableResultPerLayer;
         int sliceCursor = 0;
         ChunkSectionLayer[] layers = ANVIL_CHUNK_LAYERS;
         for (int li = 0; li < 3; li++) {
             ArrayList<AnvilDirectDrawGroup> groups = layerGroups[li];
             int gSize = groups.size();
-            ArrayList<ChunkSectionsToRender.GpuMultiDrawIndexedIndirect> outList = new ArrayList<>(gSize);
-            boolean reverse = (li == 2 && sortTranslucent);
-            if (!reverse) {
-                for (int gi = 0; gi < gSize; gi++) {
-                    AnvilDirectDrawGroup g = groups.get(gi);
-                    outList.add(new ChunkSectionsToRender.GpuMultiDrawIndexedIndirect(
-                        g.vertexBuffer,
-                        g.indexBuffer,
-                        g.indexType,
-                        cmdSlices[sliceCursor++],
-                        g.drawCount
-                    ));
-                }
-            } else {
-                for (int gi = gSize - 1; gi >= 0; gi--) {
-                    AnvilDirectDrawGroup g = groups.get(gi);
-                    outList.add(new ChunkSectionsToRender.GpuMultiDrawIndexedIndirect(
-                        g.vertexBuffer,
-                        g.indexBuffer,
-                        g.indexType,
-                        cmdSlices[sliceCursor++],
-                        g.drawCount
-                    ));
+            ReferenceArrayList<ChunkSectionsToRender.GpuMultiDrawIndexedIndirect> outList =
+                this.anvil$reusableLayerDrawLists[li];
+            outList.clear();
+            if (gSize > 0) {
+                boolean reverse = (li == 2 && sortTranslucent);
+                if (!reverse) {
+                    for (int gi = 0; gi < gSize; gi++) {
+                        AnvilDirectDrawGroup g = groups.get(gi);
+                        outList.add(new ChunkSectionsToRender.GpuMultiDrawIndexedIndirect(
+                            g.vertexBuffer,
+                            g.indexBuffer,
+                            g.indexType,
+                            cmdSlices[sliceCursor++],
+                            g.drawCount
+                        ));
+                    }
+                } else {
+                    for (int gi = gSize - 1; gi >= 0; gi--) {
+                        AnvilDirectDrawGroup g = groups.get(gi);
+                        outList.add(new ChunkSectionsToRender.GpuMultiDrawIndexedIndirect(
+                            g.vertexBuffer,
+                            g.indexBuffer,
+                            g.indexType,
+                            cmdSlices[sliceCursor++],
+                            g.drawCount
+                        ));
+                    }
                 }
             }
             resultPerLayer.put(layers[li], outList);
@@ -792,15 +863,31 @@ public abstract class LevelRendererDrawMixin {
             for (int si = 0; si < sectionCount; si++) {
                 SectionRenderDispatcher.RenderSection section = sections.get(si);
                 SectionMesh mesh = section.getSectionMesh();
-                if (!(mesh instanceof AnvilCompiledSectionMeshAccess acc)) {
+                if (!(mesh instanceof CompiledSectionMesh compiledMesh)) {
                     continue;
                 }
-                int layerMask = acc.anvil$renderableLayerMask();
+                AnvilCompiledSectionMeshAccess acc =
+                    (((Object) compiledMesh) instanceof AnvilCompiledSectionMeshAccess a) ? a : null;
+                int layerMask;
+                AnvilCachedLayerSlice[] slices;
+                if (acc != null) {
+                    layerMask = acc.anvil$renderableLayerMask();
+                    slices = acc.anvil$cachedLayerSlices();
+                    if (layerMask == 0 && compiledMesh.hasRenderableLayers()) {
+                        layerMask = AnvilCachedLayerSlice.computeVanillaLayerMask(compiledMesh);
+                    }
+                } else if (((Object) section) instanceof AnvilRenderSectionFastAccess fastSec) {
+                    AnvilRenderSectionFastAccess.Snapshot snap = fastSec.anvil$snapshot();
+                    layerMask = snap.renderableLayerMask();
+                    slices = snap.layerSlices();
+                    if (layerMask == 0 && compiledMesh.hasRenderableLayers()) {
+                        layerMask = AnvilCachedLayerSlice.computeVanillaLayerMask(compiledMesh);
+                    }
+                } else {
+                    layerMask = AnvilCachedLayerSlice.computeVanillaLayerMask(compiledMesh);
+                    slices = null;
+                }
                 if (layerMask == 0) {
-                    continue;
-                }
-                AnvilCachedLayerSlice[] slices = acc.anvil$cachedLayerSlices();
-                if (slices == null) {
                     continue;
                 }
 
@@ -837,11 +924,11 @@ public abstract class LevelRendererDrawMixin {
                         continue;
                     }
                     ChunkSectionLayer layer = layers[li];
-                    AnvilCachedLayerSlice cached = slices[li];
+                    AnvilCachedLayerSlice cached = slices != null ? slices[li] : null;
                     if (cached == null || cached.ownerDispatcher != dispatcher || cached.closeEpoch != uberEpoch) {
                         cached = AnvilCachedLayerSlice.populate(
                             dispatcher,
-                            (CompiledSectionMesh) mesh,
+                            compiledMesh,
                             acc,
                             slices,
                             layer,

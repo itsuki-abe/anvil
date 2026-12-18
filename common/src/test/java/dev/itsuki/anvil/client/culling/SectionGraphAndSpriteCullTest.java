@@ -2263,4 +2263,198 @@ class SectionGraphAndSpriteCullTest {
             () -> assertTrue(case5ExpectedChunk40BeforeUpdate, "CASE_5_stationaryUncapturePopulatesExpectedChunksInLevelExtractor")
         );
     }
+
+    @Test
+    void sectionGraphAsyncOffloadStationaryNotifyBgBufferCleanupAndNativeAvx2FrustumPass(@TempDir Path tempDir) throws Exception {
+        AnvilBootstrap.initializeRuntime();
+        ModuleRegistry globalReg = ModuleRegistry.global();
+        boolean prevClientActive = globalReg.isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING);
+        globalReg.activateRuntime(true, "loaded", true);
+        globalReg.setForceFallbackOverride(false);
+        globalReg.setModuleDispatchFallbackOverride(AnvilModuleId.CLIENT_CULLING, false);
+
+        try {
+            NativeLoadResult loaded = NativeLoader.load(tempDir, SectionGraphAndSpriteCullTest.class.getClassLoader());
+            assertTrue(loaded.available(), loaded::reason);
+            CullingNative bindings = CullingNative.bind(loaded.lookup());
+
+            try (AnvilSectionGraphBuffer buf = new AnvilSectionGraphBuffer()) {
+                int viewDistance = 4;
+                int minSecY = 0;
+                int maxSecY = 4;
+                int sizeXz = viewDistance * 2 + 1;
+                int sizeY = maxSecY - minSecY + 1;
+                int total = sizeXz * sizeXz * sizeY;
+                buf.ensureCapacity(total);
+                long[] states = buf.heapSectionStates();
+                for (int i = 0; i < total; i++) {
+                    states[i] = CullingLayouts.ANVIL_SEC_VIS_MASK_ALL
+                        | CullingLayouts.ANVIL_SEC_FLAG_CHUNK_LOADED
+                        | CullingLayouts.ANVIL_SEC_FLAG_VALID;
+                }
+                buf.flushSectionStates(total);
+                buf.writeConfigAllInside(
+                    8.5D,
+                    40.5D,
+                    8.5D,
+                    8,
+                    40,
+                    8,
+                    0,
+                    0,
+                    minSecY,
+                    maxSecY,
+                    viewDistance,
+                    0,
+                    80,
+                    true,
+                    CullingLayouts.ANVIL_OCCLUSION_FAULT_NONE
+                );
+                assertEquals(AnvilLayouts.ANVIL_OK, bindings.traverseSectionGraphRaw(
+                    buf.configSegment(),
+                    buf.sectionStatesSegment(),
+                    total,
+                    buf.scratchSegment(),
+                    buf.scratchByteCapacity(),
+                    buf.outVisibleSegment(),
+                    buf.outNearbySegment(),
+                    buf.outWaitingSegment(),
+                    buf.outEmptyUncompiledSegment(),
+                    buf.sectionCapacity(),
+                    buf.countsSegment(),
+                    buf.statsSegment()
+                ));
+                buf.pullOutputs();
+                SectionGraphStatsSnapshot fastStats = CullingNative.readSectionGraphStats(buf.statsSegment());
+                assertEquals(0L, fastStats.octreeBranchesTested());
+                assertTrue(buf.visibleCount() >= 128);
+
+                int rCount = buf.visibleCount();
+                int[] rMinX = new int[rCount];
+                int[] rMinY = new int[rCount];
+                int[] rMinZ = new int[rCount];
+                for (int i = 0; i < rCount; i++) {
+                    int idx = buf.heapVisible()[i];
+                    int gx = idx % sizeXz;
+                    int tmp = idx / sizeXz;
+                    int gy = tmp % sizeY;
+                    int gz = tmp / sizeY;
+                    rMinX[i] = (gx - viewDistance) << 4;
+                    rMinY[i] = (minSecY + gy) << 4;
+                    rMinZ[i] = (gz - viewDistance) << 4;
+                }
+                buf.uploadReachableAabbs(rMinX, rMinY, rMinZ, rCount);
+
+                Matrix4f mv = new Matrix4f().rotationXYZ(0.25F, -0.6F, 0.0F);
+                Matrix4f pr = new Matrix4f().perspective((float) Math.toRadians(70.0D), 16.0F / 9.0F, 0.05F, 256.0F);
+                Matrix4f combined = new Matrix4f(pr).mul(mv);
+                int[] planeBits = new int[24];
+                FrustumPlaneExtractor.writeNormalizedPlanesToInts(combined, planeBits, 0);
+
+                CullingNative.resetAccumulatedStats();
+                assertTrue(buf.evaluateReachableFrustumNative(8.5D, 40.5D, 8.5D, planeBits, rCount));
+                assertEquals(0L, CullingNative.snapshotAccumulatedStats().batchesExecuted());
+
+                byte[] visFlags = buf.heapReachVisibleFlags();
+                float[] planes = new float[24];
+                for (int pIdx = 0; pIdx < 24; pIdx++) {
+                    planes[pIdx] = Float.intBitsToFloat(planeBits[pIdx]);
+                }
+                for (int i = 0; i < rCount; i++) {
+                    float x0 = (float) ((double) rMinX[i] - 8.5D);
+                    float y0 = (float) ((double) rMinY[i] - 40.5D);
+                    float z0 = (float) ((double) rMinZ[i] - 8.5D);
+                    float x1 = (float) ((double) (rMinX[i] + 16) - 8.5D);
+                    float y1 = (float) ((double) (rMinY[i] + 16) - 40.5D);
+                    float z1 = (float) ((double) (rMinZ[i] + 16) - 8.5D);
+                    boolean expectedVis = true;
+                    for (int pIdx = 0; pIdx < 6; pIdx++) {
+                        int b = pIdx << 2;
+                        float nx = planes[b], ny = planes[b + 1], nz = planes[b + 2], nw = planes[b + 3];
+                        float px = nx < 0.0F ? x0 : x1;
+                        float py = ny < 0.0F ? y0 : y1;
+                        float pz = nz < 0.0F ? z0 : z1;
+                        if (!(((nx * px) + (ny * py)) + (nz * pz) >= -nw)) {
+                            expectedVis = false;
+                            break;
+                        }
+                    }
+                    assertEquals(expectedVis, visFlags[i] != 0, "AVX2 section frustum mismatch at i=" + i);
+                }
+            }
+
+            SectionOcclusionGraph vanillaGraph = new SectionOcclusionGraph();
+            ViewArea viewArea = buildHeadlessViewArea(vanillaGraph, 4, -4, 19);
+            SectionMesh sealedOpaqueMesh = (d1, d2) -> false;
+
+            try (HarnessBinding harness = new HarnessBinding(vanillaGraph)) {
+                AnvilSectionGraphBridge bridge = (AnvilSectionGraphBridge) harness.mixinBridgeField.get(harness.mixinInstance);
+                bridge.setSimulateLiveGameplayForTest(true);
+
+                harness.waitAndReset(viewArea);
+                viewArea.repositionCamera(SectionPos.of(0, 4, 0));
+                harness.invalidate();
+
+                for (SectionRenderDispatcher.RenderSection sec : viewArea.getSections()) {
+                    long node = sec.getSectionNode();
+                    int manhattan = Math.abs(SectionPos.x(node)) + Math.abs(SectionPos.y(node) - 4) + Math.abs(SectionPos.z(node));
+                    sec.sectionMesh.set(manhattan == 1 ? sealedOpaqueMesh : CompiledSectionMesh.EMPTY);
+                }
+
+                SectionRenderDispatcher.RenderSection eastWall = viewArea.getRenderSectionAt(new BlockPos(24, 72, 8));
+                SectionRenderDispatcher.RenderSection outside = viewArea.getRenderSectionAt(new BlockPos(40, 72, 8));
+                assertNotNull(eastWall);
+                assertNotNull(outside);
+
+                Matrix4f proj = new Matrix4f().ortho(-512.0F, 512.0F, -512.0F, 512.0F, -512.0F, 512.0F);
+                TestAccessorFrustum frustum = new TestAccessorFrustum(new Matrix4f(), proj);
+                frustum.prepare(8.5D, 72.5D, 8.5D);
+
+                CameraRenderState cam = new CameraRenderState();
+                cam.pos = new Vec3(8.5D, 72.5D, 8.5D);
+                cam.blockPos = new BlockPos(8, 72, 8);
+                cam.smartCull = true;
+                cam.cullFrustum = frustum;
+
+                harness.update(cam, 90, buildLoadedChunkSquare(4));
+                assertTrue(harness.consumeFrustumUpdate());
+
+                List<SectionRenderDispatcher.RenderSection> vis = new ArrayList<>(128);
+                List<SectionRenderDispatcher.RenderSection> near = new ArrayList<>(64);
+                harness.addSectionsInFrustum(frustum, vis, near);
+                assertFalse(vis.contains(outside));
+                assertEquals(0L, bridge.asyncRebuildsCompletedForTest());
+
+                eastWall.sectionMesh.set(CompiledSectionMesh.EMPTY);
+                harness.schedulePropagationFrom(eastWall);
+                harness.update(cam, 90, new ChunkLoadingRenderState());
+                assertTrue(harness.consumeFrustumUpdate());
+
+                vis.clear();
+                near.clear();
+                harness.addSectionsInFrustum(frustum, vis, near);
+
+                boolean notified = false;
+                for (int spin = 0; spin < 200; spin++) {
+                    if (harness.consumeFrustumUpdate()) {
+                        notified = true;
+                        break;
+                    }
+                    Thread.sleep(5L);
+                }
+                assertTrue(notified, "Expected async GRAPH_EXECUTOR completion to notify needsFrustumUpdate on stationary camera");
+                assertTrue(bridge.asyncRebuildsCompletedForTest() >= 1L);
+
+                vis.clear();
+                near.clear();
+                harness.addSectionsInFrustum(frustum, vis, near);
+                assertTrue(vis.contains(outside), "Expected stationary camera next frame to consume pendingSnapshot and reveal outside section");
+
+                bridge.close();
+                assertTrue(bridge.areAllBuffersClosedForTest());
+            }
+        } finally {
+            globalReg.activateRuntime(true, "loaded", prevClientActive);
+        }
+    }
 }

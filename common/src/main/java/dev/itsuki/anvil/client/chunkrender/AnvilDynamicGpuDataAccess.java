@@ -13,4 +13,13 @@ public interface AnvilDynamicGpuDataAccess {
         int groupCount,
         int totalDraws
     );
+
+    default GpuBufferSlice[] anvil$writeChunkSectionCommandsContiguous(
+        ByteBuffer contiguousCommands,
+        int[] groupDrawCounts,
+        int groupCount,
+        int totalDraws
+    ) {
+        return new GpuBufferSlice[0];
+    }
 }

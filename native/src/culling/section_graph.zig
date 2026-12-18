@@ -266,6 +266,54 @@ inline fn isCloseLeaf(
         cam_cz < max_z + NEARBY_CLOSE_DISTANCE;
 }
 
+inline fn computeOctreeOrderKey(
+    root_min_x: i32,
+    root_min_y: i32,
+    root_min_z: i32,
+    root_span: i32,
+    cam_cx: i32,
+    cam_cy: i32,
+    cam_cz: i32,
+    sec_ox: i32,
+    sec_oy: i32,
+    sec_oz: i32,
+) u32 {
+    var b_min_x = root_min_x;
+    var b_min_y = root_min_y;
+    var b_min_z = root_min_z;
+    var span = root_span;
+    var key: u32 = 0;
+    while (true) {
+        const half = span >> 1;
+        const bb_cx = b_min_x + half;
+        const bb_cy = b_min_y + half;
+        const bb_cz = b_min_z + half;
+
+        const cam_dx = cam_cx - bb_cx;
+        const cam_dy = cam_cy - bb_cy;
+        const cam_dz = cam_cz - bb_cz;
+
+        const shifts = resolveAxisShifts(@intCast(@abs(cam_dx)), @intCast(@abs(cam_dy)), @intCast(@abs(cam_dz)));
+        const sec_x_neg = (sec_ox - bb_cx) < 0;
+        const sec_y_neg = (sec_oy - bb_cy) < 0;
+        const sec_z_neg = (sec_oz - bb_cz) < 0;
+
+        var slot: u32 = 0;
+        if (sec_x_neg != (cam_dx < 0)) slot += shifts.x_shift;
+        if (sec_y_neg != (cam_dy < 0)) slot += shifts.y_shift;
+        if (sec_z_neg != (cam_dz < 0)) slot += shifts.z_shift;
+
+        key = (key << 3) | slot;
+        if (span <= 32) {
+            return key;
+        }
+        if (!sec_x_neg) b_min_x = bb_cx;
+        if (!sec_y_neg) b_min_y = bb_cy;
+        if (!sec_z_neg) b_min_z = bb_cz;
+        span = half;
+    }
+}
+
 fn octreeInsert(
     branches: []FlatBranch,
     branch_count: *usize,
@@ -565,6 +613,7 @@ pub fn traverseSectionGraph(
 
     var planes: [24]f32 = undefined;
     var any_nonzero_normal = false;
+    var all_inside_dummy = true;
     for (0..6) |pi| {
         const nx: f32 = @bitCast(c.planes_f32_bits[pi * 4 + 0]);
         const ny: f32 = @bitCast(c.planes_f32_bits[pi * 4 + 1]);
@@ -575,13 +624,16 @@ pub fn traverseSectionGraph(
         }
         if (nx != 0.0 or ny != 0.0 or nz != 0.0) {
             any_nonzero_normal = true;
+            all_inside_dummy = false;
+        } else if (!(nw >= 1.0e6)) {
+            all_inside_dummy = false;
         }
         planes[pi * 4 + 0] = nx;
         planes[pi * 4 + 1] = ny;
         planes[pi * 4 + 2] = nz;
         planes[pi * 4 + 3] = nw;
     }
-    if (!any_nonzero_normal) {
+    if (!any_nonzero_normal and !all_inside_dummy) {
         return @intFromEnum(abi.ErrorCode.fallback_required);
     }
 
@@ -688,16 +740,6 @@ pub fn traverseSectionGraph(
         }
     }
 
-    const branch_addr = std.mem.alignForward(usize, pool_addr, @alignOf(FlatBranch));
-    if (branch_addr >= raw_end) {
-        return @intFromEnum(abi.ErrorCode.buffer_too_small);
-    }
-    const max_branches = (raw_end - branch_addr) / @sizeOf(FlatBranch);
-    if (max_branches < 2) {
-        return @intFromEnum(abi.ErrorCode.buffer_too_small);
-    }
-    const branches: []FlatBranch = @as([*]FlatBranch, @ptrFromInt(branch_addr))[0..max_branches];
-
     const oct_cam_sec_x = c.center_sec_x;
     const oct_cam_sec_y = @as(i32, @intFromFloat(@floor(c.cam_y))) >> 4;
     const oct_cam_sec_z = c.center_sec_z;
@@ -712,14 +754,40 @@ pub fn traverseSectionGraph(
     const root_min_y: i32 = if (box_secs >= grid.size_y) c.min_block_y else ((oct_cam_sec_y << 4) - dist_blocks);
     const root_min_z: i32 = (oct_cam_sec_z << 4) - dist_blocks;
 
-    branches[0] = .{
-        .min_x = root_min_x,
-        .min_y = root_min_y,
-        .min_z = root_min_z,
-        .span = root_span,
-        .children = .{CHILD_EMPTY} ** 8,
-    };
-    var branch_count: usize = 1;
+    var branches: []FlatBranch = &[_]FlatBranch{};
+    var branch_count: usize = 0;
+    var fast_leaves_a: []u64 = &[_]u64{};
+    var fast_leaves_b: []u64 = &[_]u64{};
+    var fast_leaf_count: usize = 0;
+
+    if (all_inside_dummy) {
+        const fast_addr = std.mem.alignForward(usize, pool_addr, @alignOf(u64));
+        const fast_pair_bytes = n * @sizeOf(u64) * 2;
+        if (fast_addr > raw_end or raw_end - fast_addr < fast_pair_bytes) {
+            return @intFromEnum(abi.ErrorCode.buffer_too_small);
+        }
+        const raw_u64 = @as([*]u64, @ptrFromInt(fast_addr));
+        fast_leaves_a = raw_u64[0..n];
+        fast_leaves_b = raw_u64[n .. n * 2];
+    } else {
+        const branch_addr = std.mem.alignForward(usize, pool_addr, @alignOf(FlatBranch));
+        if (branch_addr >= raw_end) {
+            return @intFromEnum(abi.ErrorCode.buffer_too_small);
+        }
+        const max_branches = (raw_end - branch_addr) / @sizeOf(FlatBranch);
+        if (max_branches < 2) {
+            return @intFromEnum(abi.ErrorCode.buffer_too_small);
+        }
+        branches = @as([*]FlatBranch, @ptrFromInt(branch_addr))[0..max_branches];
+        branches[0] = .{
+            .min_x = root_min_x,
+            .min_y = root_min_y,
+            .min_z = root_min_z,
+            .span = root_span,
+            .children = .{CHILD_EMPTY} ** 8,
+        };
+        branch_count = 1;
+    }
     var has_any_octree_leaf = false;
 
     const run_cam_sec_x = @as(i32, @intFromFloat(@floor(c.cam_x))) >> 4;
@@ -772,18 +840,39 @@ pub fn traverseSectionGraph(
 
         if ((st & exports.ANVIL_SEC_FLAG_EMPTY) == 0) {
             if (fault != .cull_all_sections) {
-                if (!octreeInsert(
-                    branches,
-                    &branch_count,
-                    oct_cam_cx,
-                    oct_cam_cy,
-                    oct_cam_cz,
-                    cur_sx,
-                    cur_sy,
-                    cur_sz,
-                    cur_idx,
-                )) {
-                    return @intFromEnum(abi.ErrorCode.buffer_too_small);
+                if (all_inside_dummy) {
+                    const sec_ox = cur_sx << 4;
+                    const sec_oy = cur_sy << 4;
+                    const sec_oz = cur_sz << 4;
+                    const order_key = computeOctreeOrderKey(
+                        root_min_x,
+                        root_min_y,
+                        root_min_z,
+                        root_span,
+                        oct_cam_cx,
+                        oct_cam_cy,
+                        oct_cam_cz,
+                        sec_ox,
+                        sec_oy,
+                        sec_oz,
+                    );
+                    const close_flag: u32 = if (isCloseLeaf(oct_cam_cx, oct_cam_cy, oct_cam_cz, sec_ox, sec_oy, sec_oz)) CHILD_LEAF_BIT else 0;
+                    fast_leaves_a[fast_leaf_count] = (@as(u64, order_key) << 32) | @as(u64, cur_idx | close_flag);
+                    fast_leaf_count += 1;
+                } else {
+                    if (!octreeInsert(
+                        branches,
+                        &branch_count,
+                        oct_cam_cx,
+                        oct_cam_cy,
+                        oct_cam_cz,
+                        cur_sx,
+                        cur_sy,
+                        cur_sz,
+                        cur_idx,
+                    )) {
+                        return @intFromEnum(abi.ErrorCode.buffer_too_small);
+                    }
                 }
                 has_any_octree_leaf = true;
             }
@@ -933,9 +1022,71 @@ pub fn traverseSectionGraph(
             st.* = .{
                 .traversals_executed = 1,
                 .bfs_nodes_popped = bfs_popped,
-                .octree_branches_tested = if (fault == .cull_all_sections) 0 else 1,
+                .octree_branches_tested = if (fault == .cull_all_sections or all_inside_dummy) 0 else 1,
                 .visible_sections_emitted = 0,
                 .nearby_sections_emitted = 0,
+            };
+        }
+        return @intFromEnum(abi.ErrorCode.ok);
+    }
+
+    if (all_inside_dummy) {
+        if (fast_leaf_count > out_cap) {
+            return @intFromEnum(abi.ErrorCode.buffer_too_small);
+        }
+        var src_entries = fast_leaves_a[0..fast_leaf_count];
+        var dst_entries = fast_leaves_b[0..fast_leaf_count];
+        if (fast_leaf_count > 1) {
+            const levels: u32 = @ctz(@as(u32, @intCast(root_span))) - 4;
+            const total_key_bits: u32 = levels * 3;
+            const pass_count: u32 = (total_key_bits + 7) / 8;
+            var pass: u32 = 0;
+            while (pass < pass_count) : (pass += 1) {
+                const shift: u6 = @intCast(32 + pass * 8);
+                var hist: [256]u32 = [_]u32{0} ** 256;
+                for (src_entries) |item| {
+                    const bucket: u8 = @truncate(item >> shift);
+                    hist[bucket] += 1;
+                }
+                var prefix: u32 = 0;
+                for (0..256) |bi| {
+                    const c_val = hist[bi];
+                    hist[bi] = prefix;
+                    prefix += c_val;
+                }
+                for (src_entries) |item| {
+                    const bucket: u8 = @truncate(item >> shift);
+                    const dst_pos = hist[bucket];
+                    hist[bucket] = dst_pos + 1;
+                    dst_entries[dst_pos] = item;
+                }
+                const tmp_slice = src_entries;
+                src_entries = dst_entries;
+                dst_entries = tmp_slice;
+            }
+        }
+        var near_fast_count: u32 = 0;
+        const out_vis = out_visible_opt.?;
+        const out_near = out_nearby_opt.?;
+        for (src_entries, 0..) |item, out_i| {
+            const low: u32 = @truncate(item);
+            const sec_idx = low & ~CHILD_LEAF_BIT;
+            out_vis[out_i] = sec_idx;
+            if ((low & CHILD_LEAF_BIT) != 0) {
+                out_near[near_fast_count] = sec_idx;
+                near_fast_count += 1;
+            }
+        }
+        const vis_fast_count: u32 = @intCast(fast_leaf_count);
+        out_counts[0] = vis_fast_count;
+        out_counts[1] = near_fast_count;
+        if (out_stats_opt) |st| {
+            st.* = .{
+                .traversals_executed = 1,
+                .bfs_nodes_popped = bfs_popped,
+                .octree_branches_tested = 0,
+                .visible_sections_emitted = vis_fast_count,
+                .nearby_sections_emitted = near_fast_count,
             };
         }
         return @intFromEnum(abi.ErrorCode.ok);
@@ -1234,4 +1385,99 @@ test "section_graph out-of-height seeding, waiting chunks, empty uncompiled, and
     );
     try std.testing.expectEqual(@as(u32, 0), counts_base[0]);
     try std.testing.expectEqual(@as(u32, 0), counts_base[1]);
+}
+
+fn testAllInsideDummyPlanes() [24]u32 {
+    return .{
+        testF32Bits(0.0), testF32Bits(0.0), testF32Bits(0.0), testF32Bits(1.0e7),
+        testF32Bits(0.0), testF32Bits(0.0), testF32Bits(0.0), testF32Bits(1.0e7),
+        testF32Bits(0.0), testF32Bits(0.0), testF32Bits(0.0), testF32Bits(1.0e7),
+        testF32Bits(0.0), testF32Bits(0.0), testF32Bits(0.0), testF32Bits(1.0e7),
+        testF32Bits(0.0), testF32Bits(0.0), testF32Bits(0.0), testF32Bits(1.0e7),
+        testF32Bits(0.0), testF32Bits(0.0), testF32Bits(0.0), testF32Bits(1.0e7),
+    };
+}
+
+fn testWideCardinalAllInsidePlanes() [24]u32 {
+    return .{
+        testF32Bits(1.0),  testF32Bits(0.0),  testF32Bits(0.0),  testF32Bits(1.0e7),
+        testF32Bits(-1.0), testF32Bits(0.0),  testF32Bits(0.0),  testF32Bits(1.0e7),
+        testF32Bits(0.0),  testF32Bits(1.0),  testF32Bits(0.0),  testF32Bits(1.0e7),
+        testF32Bits(0.0),  testF32Bits(-1.0), testF32Bits(0.0),  testF32Bits(1.0e7),
+        testF32Bits(0.0),  testF32Bits(0.0),  testF32Bits(1.0),  testF32Bits(1.0e7),
+        testF32Bits(0.0),  testF32Bits(0.0),  testF32Bits(-1.0), testF32Bits(1.0e7),
+    };
+}
+
+test "section_graph allInside dummy frustum skips octree and matches exact front-to-back order" {
+    const r: i32 = 4;
+    const min_sy: i32 = -2;
+    const max_sy: i32 = 4;
+    const grid = GridDesc.init(1, -2, r, min_sy, max_sy);
+    const total: usize = @intCast(grid.u_size_xz * grid.u_size_xz * grid.u_size_y);
+
+    var states: [567]u64 = [_]u64{exports.ANVIL_SEC_VIS_MASK_ALL | exports.ANVIL_SEC_FLAG_CHUNK_LOADED | exports.ANVIL_SEC_FLAG_VALID} ** 567;
+    const wall_idx = grid.lookupValid(&states, 1, 1, -1).?;
+    states[wall_idx] = exports.ANVIL_SEC_FLAG_CHUNK_LOADED | exports.ANVIL_SEC_FLAG_VALID;
+    const emp_idx = grid.lookupValid(&states, 2, 1, -2).?;
+    states[emp_idx] = exports.ANVIL_SEC_VIS_MASK_ALL | exports.ANVIL_SEC_FLAG_CHUNK_LOADED | exports.ANVIL_SEC_FLAG_EMPTY | exports.ANVIL_SEC_FLAG_UNCOMPILED | exports.ANVIL_SEC_FLAG_VALID;
+
+    var cfg_oct: exports.SectionGraphConfig = .{
+        .cam_x = 22.3,
+        .cam_y = 25.7,
+        .cam_z = -21.4,
+        .frustum_cam_x = 22.3,
+        .frustum_cam_y = 25.7,
+        .frustum_cam_z = -21.4,
+        .cam_block_x = 22,
+        .cam_block_y = 25,
+        .cam_block_z = -22,
+        .center_sec_x = 1,
+        .center_sec_z = -2,
+        .min_sec_y = min_sy,
+        .max_sec_y = max_sy,
+        .view_distance = r,
+        .min_block_y = -32,
+        .max_block_y = 80,
+        .smart_cull = 1,
+        .fault_mode = @intFromEnum(exports.OcclusionFaultMode.none),
+        .view_vec_f32_bits = .{ testF32Bits(0.0), testF32Bits(0.0), testF32Bits(1.0), testF32Bits(0.0) },
+        .planes_f32_bits = testWideCardinalAllInsidePlanes(),
+    };
+
+    var scratch: [131072]u8 align(64) = [_]u8{0} ** 131072;
+    var vis_oct: [567]u32 = undefined;
+    var near_oct: [567]u32 = undefined;
+    var wait_oct: [567]u32 = undefined;
+    var emp_oct: [567]u32 = undefined;
+    var counts_oct: [4]u32 = undefined;
+    var stats_oct: exports.SectionGraphStats = undefined;
+
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        traverseSectionGraph(&cfg_oct, &states, @intCast(total), &scratch, scratch.len, &vis_oct, &near_oct, &wait_oct, &emp_oct, 567, &counts_oct, &stats_oct),
+    );
+    try std.testing.expect(stats_oct.octree_branches_tested > 0);
+
+    var cfg_fast = cfg_oct;
+    cfg_fast.planes_f32_bits = testAllInsideDummyPlanes();
+
+    var vis_fast: [567]u32 = undefined;
+    var near_fast: [567]u32 = undefined;
+    var wait_fast: [567]u32 = undefined;
+    var emp_fast: [567]u32 = undefined;
+    var counts_fast: [4]u32 = undefined;
+    var stats_fast: exports.SectionGraphStats = undefined;
+
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        traverseSectionGraph(&cfg_fast, &states, @intCast(total), &scratch, scratch.len, &vis_fast, &near_fast, &wait_fast, &emp_fast, 567, &counts_fast, &stats_fast),
+    );
+    try std.testing.expectEqual(@as(u64, 0), stats_fast.octree_branches_tested);
+    try std.testing.expectEqual(counts_oct[0], counts_fast[0]);
+    try std.testing.expectEqual(counts_oct[1], counts_fast[1]);
+    try std.testing.expectEqual(counts_oct[2], counts_fast[2]);
+    try std.testing.expectEqual(counts_oct[3], counts_fast[3]);
+    try std.testing.expectEqualSlices(u32, vis_oct[0..counts_oct[0]], vis_fast[0..counts_fast[0]]);
+    try std.testing.expectEqualSlices(u32, near_oct[0..counts_oct[1]], near_fast[0..counts_fast[1]]);
 }

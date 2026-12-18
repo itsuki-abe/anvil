@@ -502,4 +502,141 @@ class BatchFfmParityTest {
         dup.get(out);
         return out;
     }
+
+    @Test
+    void bakedQuadTemplateCacheAndModelPartCubeAvx2BatchMatchVanillaAtZeroByteDiff(@TempDir Path tempDir) throws Exception {
+        try (java.io.InputStream manifestIn = BatchFfmParityTest.class.getClassLoader()
+            .getResourceAsStream("META-INF/anvil-client-mixins/batch.txt")) {
+            assertNotNull(manifestIn);
+            String manifest = new String(manifestIn.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertTrue(manifest.contains("BakedQuadMixin"));
+        }
+
+        NativeLoadResult loaded = NativeLoader.load(tempDir, BatchFfmParityTest.class.getClassLoader());
+        assertTrue(loaded.available(), loaded::reason);
+        BatchNative api = BatchNative.bind(loaded.lookup());
+        SpatialV2Native simdCtl = SpatialV2Native.bind(loaded.lookup());
+
+        SplittableRandom rng = new SplittableRandom(0xBA7C4_2640L);
+        List<BakedQuad> quads = buildDiverseQuads(rng, 19);
+        List<QuadInstance> instances = buildDiverseQuadInstances(rng, 19);
+        List<long[]> templates = new ArrayList<>(quads.size());
+        for (BakedQuad q : quads) {
+            long[] tmpl = AnvilBatchPacker.buildQuadTemplate(q);
+            assertNotNull(tmpl);
+            assertEquals(11, tmpl.length);
+            templates.add(tmpl);
+        }
+
+        net.minecraft.client.model.geom.ModelPart.Cube normalCube = new net.minecraft.client.model.geom.ModelPart.Cube(
+            4, 8, -3.5F, -2.0F, -1.25F, 7.0F, 5.0F, 4.0F, 0.25F, 0.5F, 0.125F, false, 64.0F, 32.0F,
+            java.util.EnumSet.allOf(Direction.class)
+        );
+        net.minecraft.client.model.geom.ModelPart.Cube mirroredCube = new net.minecraft.client.model.geom.ModelPart.Cube(
+            12, 6, -4.0F, 0.0F, -2.0F, 8.0F, 12.0F, 4.0F, 0.0F, 0.0F, 0.0F, true, 64.0F, 64.0F,
+            java.util.EnumSet.of(Direction.NORTH, Direction.EAST, Direction.WEST, Direction.UP)
+        );
+
+        long[] normalCubeTmpl = AnvilBatchPacker.buildModelCubeTemplate(normalCube.polygons);
+        long[] mirroredCubeTmpl = AnvilBatchPacker.buildModelCubeTemplate(mirroredCube.polygons);
+        assertNotNull(normalCubeTmpl);
+        assertEquals(normalCube.polygons.length * 11, normalCubeTmpl.length);
+        assertNotNull(mirroredCubeTmpl);
+        assertEquals(mirroredCube.polygons.length * 11, mirroredCubeTmpl.length);
+
+        net.minecraft.client.model.geom.ModelPart.Vertex[] customVerts = normalCube.polygons[0].vertices();
+        net.minecraft.client.model.geom.ModelPart.Polygon nonCardinalPoly =
+            new net.minecraft.client.model.geom.ModelPart.Polygon(customVerts, new Vector3f(0.70710677F, 0.70710677F, 0.0F));
+        org.junit.jupiter.api.Assertions.assertNull(
+            AnvilBatchPacker.buildModelCubeTemplate(new net.minecraft.client.model.geom.ModelPart.Polygon[] { nonCardinalPoly })
+        );
+
+        List<PoseStack> poses = buildDiversePoses();
+        int[] simdModes = simdCtl.hardwareSimdLevel() == 1 ? new int[] {0, 1, 2} : new int[] {0, 1};
+        Field ptrField = ByteBufferBuilder.class.getDeclaredField("pointer");
+        ptrField.setAccessible(true);
+
+        try (Arena arena = Arena.ofConfined()) {
+            try {
+                for (int simdMode : simdModes) {
+                    assertEquals(AnvilLayouts.ANVIL_OK, simdCtl.setSimdOverrideRaw(simdMode));
+                    for (PoseStack stack : poses) {
+                        PoseStack.Pose pose = stack.last();
+                        int flags = (Runtime.HAS_Math_fma ? BatchLayouts.ANVIL_BATCH_FLAG_USE_FMA : 0)
+                            | (AnvilBatchPacker.isTrustedNormals(pose) ? BatchLayouts.ANVIL_BATCH_FLAG_TRUSTED_NORMALS : 0);
+
+                        int entityTotal = quads.size() * BatchLayouts.ENTITY_QUAD_BYTES;
+                        MemorySegment uncachedSeg = arena.allocate(entityTotal, 64L);
+                        MemorySegment cachedSeg = arena.allocate(entityTotal, 64L);
+                        uncachedSeg.fill((byte) 0xA5);
+                        cachedSeg.fill((byte) 0xA5);
+
+                        assertEquals(AnvilLayouts.ANVIL_OK, AnvilBatchPacker.packQuadsDirect(
+                            api, pose, BatchLayouts.ANVIL_BATCH_FMT_ENTITY_36B, flags, BatchLayouts.ANVIL_BATCH_FAULT_NONE,
+                            quads, instances, uncachedSeg
+                        ));
+                        assertEquals(AnvilLayouts.ANVIL_OK, AnvilBatchPacker.packQuadTemplatesDirect(
+                            api, pose, BatchLayouts.ANVIL_BATCH_FMT_ENTITY_36B, flags, BatchLayouts.ANVIL_BATCH_FAULT_NONE,
+                            templates, instances, cachedSeg
+                        ));
+                        assertArrayEquals(
+                            uncachedSeg.toArray(ValueLayout.JAVA_BYTE),
+                            cachedSeg.toArray(ValueLayout.JAVA_BYTE)
+                        );
+
+                        for (net.minecraft.client.model.geom.ModelPart.Cube cube : List.of(normalCube, mirroredCube)) {
+                            long[] cubeTmpl = cube == normalCube ? normalCubeTmpl : mirroredCubeTmpl;
+                            int polyCount = cube.polygons.length;
+                            int light = 0x00D00090;
+                            int overlay = 0x000A0003;
+                            int color = 0xCC4488EE;
+
+                            for (int fmtKind : new int[] {
+                                BatchLayouts.ANVIL_BATCH_FMT_ENTITY_36B,
+                                BatchLayouts.ANVIL_BATCH_FMT_BLOCK_28B
+                            }) {
+                                VertexFormat vfmt = fmtKind == BatchLayouts.ANVIL_BATCH_FMT_ENTITY_36B
+                                    ? DefaultVertexFormat.ENTITY
+                                    : DefaultVertexFormat.BLOCK;
+                                int cubeBytes = polyCount * 4 * vfmt.getVertexSize();
+
+                                byte[] vanillaCubeBytes;
+                                try (ByteBufferBuilder bbb = new ByteBufferBuilder(cubeBytes + 256)) {
+                                    long basePtr = ptrField.getLong(bbb);
+                                    MemoryUtil.memSet(basePtr, 0xA5, cubeBytes + 64);
+                                    BufferBuilder bb = new BufferBuilder(bbb, PrimitiveTopology.QUADS, vfmt);
+                                    cube.compile(pose, bb, light, overlay, color);
+                                    try (MeshData md = bb.buildOrThrow()) {
+                                        vanillaCubeBytes = toBytes(md.vertexBuffer());
+                                    }
+                                }
+
+                                MemorySegment nativeCubeDst = arena.allocate(cubeBytes, 64L);
+                                nativeCubeDst.fill((byte) 0xA5);
+                                assertEquals(AnvilLayouts.ANVIL_OK, AnvilBatchPacker.packModelCubeDirect(
+                                    api,
+                                    pose,
+                                    fmtKind,
+                                    flags,
+                                    BatchLayouts.ANVIL_BATCH_FAULT_NONE,
+                                    cubeTmpl,
+                                    polyCount,
+                                    light,
+                                    overlay,
+                                    color,
+                                    nativeCubeDst
+                                ));
+                                assertArrayEquals(
+                                    vanillaCubeBytes,
+                                    nativeCubeDst.toArray(ValueLayout.JAVA_BYTE)
+                                );
+                            }
+                        }
+                    }
+                }
+            } finally {
+                simdCtl.setSimdOverrideRaw(0);
+            }
+        }
+    }
 }

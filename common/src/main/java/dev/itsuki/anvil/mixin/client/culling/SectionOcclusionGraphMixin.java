@@ -72,7 +72,7 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
     }
 
     @Unique
-    private final AnvilSectionGraphBridge anvil$graphBridge = new AnvilSectionGraphBridge();
+    private final AnvilSectionGraphBridge anvil$graphBridge = new AnvilSectionGraphBridge(this, this::anvil$markFrustumUpdateNeeded);
 
     @Unique
     private void anvil$syncRebuildVanillaGraph(CameraRenderState cameraState) {
@@ -112,7 +112,11 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
 
     @Inject(method = "invalidate", at = @At("RETURN"))
     private void anvil$onInvalidate(CallbackInfo ci) {
-        this.anvil$graphBridge.markGraphDirty();
+        if (this.anvil$graphBridge.isFrustumCaptured()) {
+            this.anvil$graphBridge.markGraphDirty();
+        } else {
+            this.anvil$graphBridge.markForceSyncRebuild();
+        }
         if (this.anvil$graphBridge.isManagingNativeGraph() || this.anvil$graphBridge.isFrustumCaptured()) {
             this.anvil$graphBridge.markVanillaGraphDirty();
         }
@@ -355,5 +359,13 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
             this.anvil$graphBridge.consumeVanillaGraphSync();
         }
         this.addSectionsInFrustum(frustum, visibleSections, nearbySections);
+    }
+
+    @Override
+    public void anvil$markFrustumUpdateNeeded() {
+        AtomicBoolean flag = this.needsFrustumUpdate;
+        if (flag != null) {
+            flag.set(true);
+        }
     }
 }

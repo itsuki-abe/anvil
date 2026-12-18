@@ -2,11 +2,16 @@ package dev.itsuki.anvil.client.chunkrender;
 
 import dev.itsuki.anvil.client.platform.ClientPlatformHooks;
 import it.unimi.dsi.fastutil.Hash;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenCustomHashMap;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.reflect.Field;
 import java.util.Arrays;
 import java.util.List;
 import net.minecraft.client.color.block.BlockTintSource;
@@ -21,15 +26,16 @@ import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.LightLayer;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.HalfTransparentBlock;
-import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.DataLayer;
+import net.minecraft.world.level.lighting.DataLayerStorageMap;
 import net.minecraft.world.level.lighting.LayerLightEventListener;
+import net.minecraft.world.level.lighting.LayerLightSectionStorage;
 import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.level.lighting.LightEngine;
+import net.minecraft.world.level.lighting.SkyLightEngine;
+import net.minecraft.world.level.lighting.SkyLightSectionStorage;
 import net.minecraft.world.phys.shapes.Shapes;
 import org.joml.Vector3fc;
 
@@ -43,10 +49,74 @@ public final class ChunkRenderScratchPool {
     private static final int STATE_CACHE_MASK = STATE_CACHE_SIZE - 1;
     private static final Direction[] DIRECTIONS = Direction.values();
 
+    private static final byte SKY_MODE_FALLBACK = 0;
+    private static final byte SKY_MODE_CONSTANT_ZERO = 1;
+    private static final byte SKY_MODE_FAST_CACHE = 2;
+
     static final long SLOT_META_STANDARD_BIT = 1L << 24;
     static final long SLOT_META_SHADE_OVERRIDE_BIT = 1L << 25;
     static final long SLOT_META_NO_NOMINAL_BIT = 1L << 26;
     static final long SLOT_META_OUTER_PLANE_BIT = 1L << 27;
+
+    private static final class SkyLightHandles {
+        static final MethodHandle MH_LIGHT_STORAGE;
+        static final MethodHandle MH_VISIBLE_SECTION_DATA;
+        static final MethodHandle MH_RAW_LAYER_MAP;
+        static final MethodHandle MH_SKY_TOP_SECTIONS;
+        static final MethodHandle MH_SKY_CURRENT_LOWEST_Y;
+        static final boolean READY;
+
+        static {
+            MethodHandle lightStorage = null;
+            MethodHandle visibleData = null;
+            MethodHandle rawMap = null;
+            MethodHandle topSections = null;
+            MethodHandle currentLowestY = null;
+            try {
+                MethodHandles.Lookup lookup = MethodHandles.lookup();
+                Field storageField = LightEngine.class.getDeclaredField("storage");
+                storageField.setAccessible(true);
+                lightStorage = lookup.unreflectGetter(storageField);
+
+                Field visField = LayerLightSectionStorage.class.getDeclaredField("visibleSectionData");
+                visField.setAccessible(true);
+                visibleData = lookup.unreflectGetter(visField);
+
+                Field mapField = DataLayerStorageMap.class.getDeclaredField("map");
+                mapField.setAccessible(true);
+                rawMap = lookup.unreflectGetter(mapField);
+
+                Class<?> skyMapClass = Class.forName(
+                    "net.minecraft.world.level.lighting.SkyLightSectionStorage$SkyDataLayerStorageMap",
+                    false,
+                    ChunkRenderScratchPool.class.getClassLoader()
+                );
+                Field topField = skyMapClass.getDeclaredField("topSections");
+                topField.setAccessible(true);
+                topSections = lookup.unreflectGetter(topField);
+
+                Field lowField = skyMapClass.getDeclaredField("currentLowestY");
+                lowField.setAccessible(true);
+                currentLowestY = lookup.unreflectGetter(lowField);
+            } catch (Throwable ignored) {
+                lightStorage = null;
+                visibleData = null;
+                rawMap = null;
+                topSections = null;
+                currentLowestY = null;
+            }
+            MH_LIGHT_STORAGE = lightStorage;
+            MH_VISIBLE_SECTION_DATA = visibleData;
+            MH_RAW_LAYER_MAP = rawMap;
+            MH_SKY_TOP_SECTIONS = topSections;
+            MH_SKY_CURRENT_LOWEST_Y = currentLowestY;
+            READY = lightStorage != null
+                && visibleData != null
+                && rawMap != null
+                && topSections != null
+                && currentLowestY != null;
+        }
+    }
 
     private static final Hash.Strategy<BakedQuad> TRAILER_QUAD_STRATEGY = new Hash.Strategy<>() {
         @Override
@@ -150,6 +220,11 @@ public final class ChunkRenderScratchPool {
         final short[] neighborhoodFlags = new short[ChunkRenderLayouts.ANVIL_MESH_GRID_VOLUME];
         final int[] voxelLightStamps = new int[ChunkRenderLayouts.ANVIL_MESH_GRID_VOLUME];
 
+        final int[] paletteUnpack4096 = new int[4096];
+        final BlockState[] paletteResolvedStates = new BlockState[256];
+        final short[] paletteResolvedFlags = new short[256];
+        final byte[] paletteDynamicMask = new byte[256];
+
         final long[] opaqueWords64 = new long[ChunkRenderLayouts.VISGRAPH_WORD_COUNT];
         final BlockPos.MutableBlockPos scratchPos = new BlockPos.MutableBlockPos();
         final BlockPos.MutableBlockPos lightPos = new BlockPos.MutableBlockPos();
@@ -167,10 +242,19 @@ public final class ChunkRenderScratchPool {
         int cachedTintIndex = -1;
         int cachedTintColor = -1;
 
-        private final BlockState airState = Blocks.AIR.defaultBlockState();
+        private BlockState airState;
         private final DataLayer[] cachedBlockDataLayers = new DataLayer[27];
         private final byte[] cachedBlockDataLayerState = new byte[27];
         private boolean fastBlockDataLayers;
+
+        private final DataLayer[] cachedSkyDataLayers = new DataLayer[27];
+        private final byte[] cachedSkyDataLayerState = new byte[27];
+        private final int[] cachedSkyColTopY = new int[9];
+        private final byte[] cachedSkyColTopState = new byte[9];
+        private Long2ObjectOpenHashMap<DataLayer> skyRawLayerMap;
+        private Long2IntOpenHashMap skyTopSections;
+        private int skyCurrentLowestY;
+        private byte skyLightMode;
 
         private int sectionStampCounter = 1;
         private int currentSectionStamp = 1;
@@ -291,7 +375,11 @@ public final class ChunkRenderScratchPool {
             return this.opaqueWords64;
         }
 
+        @SuppressWarnings("unchecked")
         void beginSection(BlockAndTintGetter region) {
+            if (this.airState == null) {
+                this.airState = Blocks.AIR.defaultBlockState();
+            }
             int next = this.sectionStampCounter + 1;
             if (next <= 0) {
                 Arrays.fill(this.voxelLightStamps, 0);
@@ -311,6 +399,37 @@ public final class ChunkRenderScratchPool {
             if (this.fastBlockDataLayers) {
                 Arrays.fill(this.cachedBlockDataLayerState, (byte) 0);
             }
+
+            this.skyLightMode = SKY_MODE_FALLBACK;
+            if (this.skyLightListener == LayerLightEventListener.DummyLightLayerEventListener.INSTANCE) {
+                this.skyLightMode = SKY_MODE_CONSTANT_ZERO;
+            } else if (this.skyLightListener instanceof SkyLightEngine && SkyLightHandles.READY) {
+                try {
+                    Object storage = SkyLightHandles.MH_LIGHT_STORAGE.invoke(this.skyLightListener);
+                    if (storage instanceof SkyLightSectionStorage) {
+                        Object visData = SkyLightHandles.MH_VISIBLE_SECTION_DATA.invoke(storage);
+                        if (visData != null) {
+                            Long2ObjectOpenHashMap<DataLayer> rawMap =
+                                (Long2ObjectOpenHashMap<DataLayer>) SkyLightHandles.MH_RAW_LAYER_MAP.invoke(visData);
+                            Long2IntOpenHashMap topSecs =
+                                (Long2IntOpenHashMap) SkyLightHandles.MH_SKY_TOP_SECTIONS.invoke(visData);
+                            int lowestY = (int) SkyLightHandles.MH_SKY_CURRENT_LOWEST_Y.invoke(visData);
+                            if (rawMap != null && topSecs != null) {
+                                this.skyRawLayerMap = rawMap;
+                                this.skyTopSections = topSecs;
+                                this.skyCurrentLowestY = lowestY;
+                                Arrays.fill(this.cachedSkyDataLayerState, (byte) 0);
+                                Arrays.fill(this.cachedSkyColTopState, (byte) 0);
+                                this.skyLightMode = SKY_MODE_FAST_CACHE;
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    this.skyRawLayerMap = null;
+                    this.skyTopSections = null;
+                    this.skyLightMode = SKY_MODE_FALLBACK;
+                }
+            }
         }
 
         void finishSectionCleanup() {
@@ -328,6 +447,20 @@ public final class ChunkRenderScratchPool {
                 Arrays.fill(this.cachedBlockDataLayers, null);
                 this.fastBlockDataLayers = false;
             }
+            if (this.skyLightMode == SKY_MODE_FAST_CACHE) {
+                Arrays.fill(this.cachedSkyDataLayers, null);
+            }
+            this.skyRawLayerMap = null;
+            this.skyTopSections = null;
+            this.skyLightMode = SKY_MODE_FALLBACK;
+        }
+
+        boolean isFastSkyLightActiveForTest() {
+            return this.skyLightMode == SKY_MODE_FAST_CACHE;
+        }
+
+        int sampleRawSkyLightForTest(int nlx, int nly, int nlz, int wx, int wy, int wz, BlockPos pos) {
+            return sampleRawSkyLight(nlx, nly, nlz, wx, wy, wz, pos);
         }
 
         MemorySegment ensureMeshQuadInputCapacity(int requiredQuads) {
@@ -507,12 +640,6 @@ public final class ChunkRenderScratchPool {
             if (state.emissiveRendering()) {
                 f |= ChunkRenderLayouts.ANVIL_VOXEL_FLAG_EMISSIVE;
             }
-            Block block = state.getBlock();
-            if (block instanceof LeavesBlock && state.getFluidState().isEmpty()) {
-                f |= ChunkRenderLayouts.ANVIL_VOXEL_FLAG_LEAVES;
-            } else if (block instanceof HalfTransparentBlock) {
-                f |= ChunkRenderLayouts.ANVIL_VOXEL_FLAG_GLASS_LIKE;
-            }
             for (int d = 0; d < 6; d++) {
                 if (state.getFaceOcclusionShape(DIRECTIONS[d]) == Shapes.block()) {
                     f |= (1 << (ChunkRenderLayouts.ANVIL_VOXEL_OPAQUE_FACE_SHIFT + d));
@@ -534,12 +661,6 @@ public final class ChunkRenderScratchPool {
             }
             if (state.emissiveRendering()) {
                 f |= ChunkRenderLayouts.ANVIL_VOXEL_FLAG_EMISSIVE;
-            }
-            Block block = state.getBlock();
-            if (block instanceof LeavesBlock && state.getFluidState().isEmpty()) {
-                f |= ChunkRenderLayouts.ANVIL_VOXEL_FLAG_LEAVES;
-            } else if (block instanceof HalfTransparentBlock) {
-                f |= ChunkRenderLayouts.ANVIL_VOXEL_FLAG_GLASS_LIKE;
             }
             for (int d = 0; d < 6; d++) {
                 if (state.getFaceOcclusionShape(DIRECTIONS[d]) == Shapes.block()) {
@@ -666,6 +787,66 @@ public final class ChunkRenderScratchPool {
             return state == 1 ? dl.get(wx & 15, wy & 15, wz & 15) : 0;
         }
 
+        private int sampleRawSkyLight(int nlx, int nly, int nlz, int wx, int wy, int wz, BlockPos pos) {
+            byte mode = this.skyLightMode;
+            if (mode == SKY_MODE_CONSTANT_ZERO) {
+                return 0;
+            }
+            if (mode != SKY_MODE_FAST_CACHE) {
+                return this.skyLightListener.getLightValue(pos);
+            }
+            int sx = (nlx >> 4) + 1;
+            int sy = (nly >> 4) + 1;
+            int sz = (nlz >> 4) + 1;
+            int subIdx = sx + sy * 3 + sz * 9;
+            byte state = this.cachedSkyDataLayerState[subIdx];
+            DataLayer dl;
+            if (state == 0) {
+                int secX = wx >> 4;
+                int secY = wy >> 4;
+                int secZ = wz >> 4;
+                int colIdx = sx + sz * 3;
+                int topY;
+                if (this.cachedSkyColTopState[colIdx] != 0) {
+                    topY = this.cachedSkyColTopY[colIdx];
+                } else {
+                    topY = this.skyTopSections.get(SectionPos.getZeroNode(SectionPos.asLong(secX, secY, secZ)));
+                    this.cachedSkyColTopY[colIdx] = topY;
+                    this.cachedSkyColTopState[colIdx] = 1;
+                }
+                if (topY == this.skyCurrentLowestY || secY >= topY) {
+                    dl = null;
+                    state = 2;
+                } else {
+                    dl = this.skyRawLayerMap.get(SectionPos.asLong(secX, secY, secZ));
+                    if (dl != null) {
+                        state = 1;
+                    } else {
+                        int upY = secY + 1;
+                        while (upY < topY) {
+                            dl = this.skyRawLayerMap.get(SectionPos.asLong(secX, upY, secZ));
+                            if (dl != null) {
+                                break;
+                            }
+                            upY++;
+                        }
+                        state = dl != null ? (byte) 3 : (byte) 2;
+                    }
+                }
+                this.cachedSkyDataLayers[subIdx] = dl;
+                this.cachedSkyDataLayerState[subIdx] = state;
+            } else {
+                dl = this.cachedSkyDataLayers[subIdx];
+            }
+            if (state == 1) {
+                return dl.get(wx & 15, wy & 15, wz & 15);
+            }
+            if (state == 3) {
+                return dl.get(wx & 15, 0, wz & 15);
+            }
+            return 15;
+        }
+
         private void populateSingleVoxelShadeAndLight(
             int gIdx,
             int nlx,
@@ -684,7 +865,7 @@ public final class ChunkRenderScratchPool {
             if (st == this.airState) {
                 this.voxelShade8000Segment.set(ValueLayout.JAVA_INT, byteOff, 0x3F80_0000);
                 int rawBlk = sampleRawBlockLight(nlx, nly, nlz, wx, wy, wz, pos);
-                int rawSky = this.skyLightListener.getLightValue(pos);
+                int rawSky = sampleRawSkyLight(nlx, nly, nlz, wx, wy, wz, pos);
                 int selfLc = (rawBlk << 4) | (rawSky << 20);
                 int rawMsb = (rawBlk & 0x0F) | ((rawSky & 0x0F) << 4);
                 this.voxelLight8000Segment.set(ValueLayout.JAVA_INT, byteOff, selfLc | (rawMsb << 24));
@@ -698,7 +879,7 @@ public final class ChunkRenderScratchPool {
             this.voxelShade8000Segment.set(ValueLayout.JAVA_INT, byteOff, Float.floatToRawIntBits(shade));
 
             int rawBlk = sampleRawBlockLight(nlx, nly, nlz, wx, wy, wz, pos);
-            int rawSky = this.skyLightListener.getLightValue(pos);
+            int rawSky = sampleRawSkyLight(nlx, nly, nlz, wx, wy, wz, pos);
 
             int selfLc;
             if ((fl & ChunkRenderLayouts.ANVIL_VOXEL_FLAG_EMISSIVE) != 0) {

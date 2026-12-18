@@ -24,6 +24,7 @@ class ModuleRegistryTest {
     void yieldsToEveryDeclaredConflictModBeforeMixinInjection() {
         Set<String> loaded = Set.of(
             "lithium",
+            "scalablelux",
             "c2me",
             "ferritecore",
             "krypton",
@@ -47,12 +48,14 @@ class ModuleRegistryTest {
         assertEquals(ModuleState.UNINITIALIZED, registry.state(AnvilModuleId.ASSET_STARTUP));
 
         assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.EntityMixin"));
+        assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.LevelMixin"));
         assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.spatial.EntityCollisionMixin"));
         assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.worldgen.PerlinNoiseMixin"));
         assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.lightredstone.LightEngineMixin"));
         assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.network.CompressionEncoderMixin"));
         assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.client.chunkrender.VisGraphMixin", true));
         assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.client.culling.LevelExtractorMixin", true));
+        assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.client.culling.CompiledSectionMeshMixin", true));
         assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.client.batch.BufferBuilderMixin", true));
         assertFalse(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.client.shader.ShaderManagerMixin", true));
         assertTrue(registry.shouldApplyMixin("dev.itsuki.anvil.mixin.asset.StrictJsonParserMixin"));
@@ -62,6 +65,67 @@ class ModuleRegistryTest {
         assertFalse(registry.isEntitySpatialNativeActive());
         assertFalse(registry.isModuleNativeActive(AnvilModuleId.WORLDGEN_IO));
         assertTrue(registry.isModuleNativeActive(AnvilModuleId.ASSET_STARTUP));
+    }
+
+    @Test
+    void lithiumYieldsOnlyEntitySpatialKeepingLightingRedstoneAndLevelMixinActive() {
+        assertEquals(
+            List.of("scalablelux", "starlight", "alternate-current", "alternate_current"),
+            AnvilModuleId.LIGHTING_REDSTONE.conflictingModIds()
+        );
+
+        ModuleRegistry withLithium = new ModuleRegistry();
+        withLithium.evaluateEarly(Set.of("lithium")::contains, k -> null);
+        assertEquals(ModuleState.YIELDED_CONFLICT, withLithium.state(AnvilModuleId.ENTITY_SPATIAL));
+        assertEquals(ModuleState.UNINITIALIZED, withLithium.state(AnvilModuleId.LIGHTING_REDSTONE));
+        assertFalse(withLithium.shouldApplyMixin("dev.itsuki.anvil.mixin.EntityMixin"));
+        assertTrue(withLithium.shouldApplyMixin("dev.itsuki.anvil.mixin.LevelMixin"));
+        assertTrue(withLithium.shouldApplyMixin("dev.itsuki.anvil.mixin.lightredstone.LightEngineMixin"));
+
+        withLithium.activateRuntime(true, "loaded", false);
+        assertEquals(ModuleState.ACTIVE_NATIVE, withLithium.state(AnvilModuleId.LIGHTING_REDSTONE));
+
+        for (String lightConflict : List.of("scalablelux", "starlight", "alternate-current", "alternate_current")) {
+            ModuleRegistry reg = new ModuleRegistry();
+            reg.evaluateEarly(Set.of(lightConflict)::contains, k -> null);
+            assertEquals(ModuleState.YIELDED_CONFLICT, reg.state(AnvilModuleId.LIGHTING_REDSTONE));
+            assertEquals(ModuleState.UNINITIALIZED, reg.state(AnvilModuleId.ENTITY_SPATIAL));
+            assertTrue(reg.shouldApplyMixin("dev.itsuki.anvil.mixin.LevelMixin"));
+        }
+
+        ModuleRegistry entityDisabledOnly = new ModuleRegistry();
+        entityDisabledOnly.evaluateEarly(id -> false, Map.of("anvil.module.entity_spatial", "false")::get);
+        assertTrue(entityDisabledOnly.shouldApplyMixin("dev.itsuki.anvil.mixin.LevelMixin"));
+
+        ModuleRegistry bothDisabled = new ModuleRegistry();
+        bothDisabled.evaluateEarly(
+            id -> false,
+            Map.of("anvil.module.entity_spatial", "false", "anvil.module.lighting_redstone", "false")::get
+        );
+        assertFalse(bothDisabled.shouldApplyMixin("dev.itsuki.anvil.mixin.LevelMixin"));
+    }
+
+    @Test
+    void compiledSectionMeshMixinAppliesWheneverChunkRenderOrClientCullingIsActive() {
+        ModuleRegistry cullingYielded = new ModuleRegistry();
+        cullingYielded.evaluateEarly(Set.of("moreculling")::contains, k -> null);
+        assertEquals(ModuleState.YIELDED_CONFLICT, cullingYielded.state(AnvilModuleId.CLIENT_CULLING));
+        assertEquals(ModuleState.UNINITIALIZED, cullingYielded.state(AnvilModuleId.CHUNK_RENDER));
+        assertFalse(cullingYielded.shouldApplyMixin("dev.itsuki.anvil.mixin.client.culling.VisibilitySetDataAccessor", true));
+        assertTrue(cullingYielded.shouldApplyMixin("dev.itsuki.anvil.mixin.client.culling.CompiledSectionMeshMixin", true));
+        assertFalse(cullingYielded.shouldApplyMixin("dev.itsuki.anvil.mixin.client.culling.CompiledSectionMeshMixin", false));
+
+        ModuleRegistry cullingPropDisabled = new ModuleRegistry();
+        cullingPropDisabled.evaluateEarly(id -> false, Map.of("anvil.module.client_culling", "false")::get);
+        assertTrue(cullingPropDisabled.shouldApplyMixin("dev.itsuki.anvil.mixin.client.culling.CompiledSectionMeshMixin", true));
+
+        ModuleRegistry chunkYielded = new ModuleRegistry();
+        chunkYielded.evaluateEarly(Set.of("sodium")::contains, k -> null);
+        assertTrue(chunkYielded.shouldApplyMixin("dev.itsuki.anvil.mixin.client.culling.CompiledSectionMeshMixin", true));
+
+        ModuleRegistry bothYielded = new ModuleRegistry();
+        bothYielded.evaluateEarly(Set.of("sodium", "entityculling")::contains, k -> null);
+        assertFalse(bothYielded.shouldApplyMixin("dev.itsuki.anvil.mixin.client.culling.CompiledSectionMeshMixin", true));
     }
 
     @Test
@@ -228,6 +292,7 @@ class ModuleRegistryTest {
         Files.write(mixinBase.resolve("asset/CustomAssetMixin.class"), new byte[]{0});
         Files.write(mixinBase.resolve("client/chunkrender/VisGraphMixin.class"), new byte[]{0});
         Files.write(mixinBase.resolve("client/culling/LevelExtractorMixin.class"), new byte[]{0});
+        Files.write(mixinBase.resolve("client/culling/CompiledSectionMeshMixin.class"), new byte[]{0});
         Files.write(mixinBase.resolve("client/batch/BufferBuilderMixin.class"), new byte[]{0});
         Files.write(mixinBase.resolve("client/shader/ShaderManagerMixin.class"), new byte[]{0});
 
@@ -248,7 +313,7 @@ class ModuleRegistryTest {
         );
         Files.writeString(
             tempDir.resolve("META-INF/anvil-client-mixins/culling.txt"),
-            "LevelExtractorMixin\n",
+            "LevelExtractorMixin\nCompiledSectionMeshMixin\n",
             StandardCharsets.UTF_8
         );
         Files.writeString(
@@ -287,6 +352,7 @@ class ModuleRegistryTest {
                     "network.CompressionEncoderMixin",
                     "client.chunkrender.VisGraphMixin",
                     "client.culling.LevelExtractorMixin",
+                    "client.culling.CompiledSectionMeshMixin",
                     "client.batch.BufferBuilderMixin",
                     "client.shader.ShaderManagerMixin"
                 ),
@@ -301,11 +367,18 @@ class ModuleRegistryTest {
                     "asset.CustomAssetMixin",
                     "network.CompressionEncoderMixin",
                     "client.culling.LevelExtractorMixin",
+                    "client.culling.CompiledSectionMeshMixin",
                     "client.batch.BufferBuilderMixin",
                     "client.shader.ShaderManagerMixin"
                 ),
                 filteredClient
             );
+
+            ModuleRegistry morecullingYielded = new ModuleRegistry();
+            morecullingYielded.evaluateEarly(Set.of("moreculling")::contains, k -> null);
+            List<String> morecullingClient = morecullingYielded.discoverDynamicMixins(loader, null, true);
+            assertTrue(morecullingClient.contains("client.culling.CompiledSectionMeshMixin"));
+            assertFalse(morecullingClient.contains("client.culling.LevelExtractorMixin"));
         }
     }
 }

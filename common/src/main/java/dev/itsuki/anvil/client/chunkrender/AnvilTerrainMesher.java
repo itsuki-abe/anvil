@@ -18,6 +18,9 @@ import dev.itsuki.anvil.nativebridge.AnvilLayouts;
 import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
@@ -53,6 +56,10 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.util.BitStorage;
+import net.minecraft.client.renderer.block.BlockAndTintGetter;
+import net.minecraft.world.level.chunk.GlobalPalette;
+import net.minecraft.world.level.chunk.Palette;
 import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.Vec3;
@@ -67,6 +74,36 @@ public final class AnvilTerrainMesher {
     private static final int[] SUB_MIN = {-2, 0, 16};
     private static final int[] SUB_MAX = {-1, 15, 17};
     private static final int MAX_VERTEX_COUNT = 16777215;
+
+    private static final MethodHandle MH_PAL_DATA;
+    private static final MethodHandle MH_PAL_STORAGE;
+    private static final MethodHandle MH_PAL_PALETTE;
+
+    static {
+        MethodHandle dataG = null;
+        MethodHandle storageG = null;
+        MethodHandle paletteG = null;
+        try {
+            MethodHandles.Lookup lookup = MethodHandles.lookup();
+            Field dataField = PalettedContainer.class.getDeclaredField("data");
+            dataField.setAccessible(true);
+            dataG = lookup.unreflectGetter(dataField);
+            Class<?> dataClass = dataField.getType();
+            Field storageField = dataClass.getDeclaredField("storage");
+            storageField.setAccessible(true);
+            storageG = lookup.unreflectGetter(storageField);
+            Field paletteField = dataClass.getDeclaredField("palette");
+            paletteField.setAccessible(true);
+            paletteG = lookup.unreflectGetter(paletteField);
+        } catch (Throwable ignored) {
+            dataG = null;
+            storageG = null;
+            paletteG = null;
+        }
+        MH_PAL_DATA = dataG;
+        MH_PAL_STORAGE = storageG;
+        MH_PAL_PALETTE = paletteG;
+    }
 
     private AnvilTerrainMesher() {}
 
@@ -392,6 +429,194 @@ public final class AnvilTerrainMesher {
         }
     }
 
+    @SuppressWarnings("unchecked")
+    static boolean tryBulkUnpackPalettedSubBox(
+        ChunkRenderScratchPool.ThreadScratch scratch,
+        PalettedContainer<BlockState> container,
+        BlockAndTintGetter region,
+        int originX,
+        int originY,
+        int originZ,
+        int lxMin,
+        int lxMax,
+        int lyMin,
+        int lyMax,
+        int lzMin,
+        int lzMax
+    ) {
+        if (container == null || MH_PAL_DATA == null || MH_PAL_STORAGE == null || MH_PAL_PALETTE == null) {
+            return false;
+        }
+        BitStorage storage;
+        Palette<BlockState> palette;
+        try {
+            Object data = MH_PAL_DATA.invoke(container);
+            if (data == null) {
+                return false;
+            }
+            storage = (BitStorage) MH_PAL_STORAGE.invoke(data);
+            palette = (Palette<BlockState>) MH_PAL_PALETTE.invoke(data);
+        } catch (Throwable ignored) {
+            return false;
+        }
+        if (storage == null || palette == null || storage.getSize() != 4096) {
+            return false;
+        }
+
+        BlockState air = Blocks.AIR.defaultBlockState();
+        short airFlags = ChunkRenderLayouts.ANVIL_VOXEL_FLAG_LIGHT_PERMEABLE;
+        BlockState[] dstStates = scratch.neighborhoodStates;
+        short[] dstFlags = scratch.neighborhoodFlags;
+
+        if (storage.getBits() == 0) {
+            BlockState single = palette.valueFor(0);
+            if (single == null) {
+                return false;
+            }
+            if (!single.hasLargeCollisionShape()) {
+                short singleFlags = single == air
+                    ? airFlags
+                    : scratch.resolveVoxelFlags(single, region, originX + lxMin, originY + lyMin, originZ + lzMin);
+                for (int lz = lzMin; lz <= lzMax; lz++) {
+                    int zOff = (lz + 2) * 400;
+                    for (int ly = lyMin; ly <= lyMax; ly++) {
+                        int zyOff = zOff + (ly + 2) * 20;
+                        int from = zyOff + (lxMin + 2);
+                        int to = zyOff + (lxMax + 2) + 1;
+                        java.util.Arrays.fill(dstStates, from, to, single);
+                        java.util.Arrays.fill(dstFlags, from, to, singleFlags);
+                    }
+                }
+            } else {
+                for (int lz = lzMin; lz <= lzMax; lz++) {
+                    int wz = originZ + lz;
+                    int zOff = (lz + 2) * 400;
+                    for (int ly = lyMin; ly <= lyMax; ly++) {
+                        int wy = originY + ly;
+                        int zyOff = zOff + (ly + 2) * 20;
+                        for (int lx = lxMin; lx <= lxMax; lx++) {
+                            int gIdx = zyOff + (lx + 2);
+                            dstStates[gIdx] = single;
+                            dstFlags[gIdx] = scratch.resolveVoxelFlags(single, region, originX + lx, wy, wz);
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+
+        int vol = (lxMax - lxMin + 1) * (lyMax - lyMin + 1) * (lzMax - lzMin + 1);
+        if (vol < 256) {
+            return false;
+        }
+
+        int[] unpacked = scratch.paletteUnpack4096;
+        storage.unpack(unpacked);
+
+        if (!(palette instanceof GlobalPalette<?>)) {
+            int pSize = palette.getSize();
+            if (pSize > 0 && pSize <= 256) {
+                BlockState[] palStates = scratch.paletteResolvedStates;
+                short[] palFlags = scratch.paletteResolvedFlags;
+                byte[] palDyn = scratch.paletteDynamicMask;
+                boolean anyDynamic = false;
+                for (int pid = 0; pid < pSize; pid++) {
+                    BlockState pst = palette.valueFor(pid);
+                    if (pst == null) {
+                        return false;
+                    }
+                    palStates[pid] = pst;
+                    if (pst == air) {
+                        palFlags[pid] = airFlags;
+                        palDyn[pid] = 0;
+                    } else if (!pst.hasLargeCollisionShape()) {
+                        palFlags[pid] = scratch.resolveVoxelFlags(pst, region, originX, originY, originZ);
+                        palDyn[pid] = 0;
+                    } else {
+                        palDyn[pid] = 1;
+                        anyDynamic = true;
+                    }
+                }
+                if (!anyDynamic) {
+                    for (int lz = lzMin; lz <= lzMax; lz++) {
+                        int czShift = (lz & 15) << 4;
+                        int zOff = (lz + 2) * 400;
+                        for (int ly = lyMin; ly <= lyMax; ly++) {
+                            int yzBase = ((ly & 15) << 8) | czShift;
+                            int zyOff = zOff + (ly + 2) * 20;
+                            for (int lx = lxMin; lx <= lxMax; lx++) {
+                                int pid = unpacked[yzBase | (lx & 15)];
+                                int gIdx = zyOff + (lx + 2);
+                                dstStates[gIdx] = palStates[pid];
+                                dstFlags[gIdx] = palFlags[pid];
+                            }
+                        }
+                    }
+                } else {
+                    for (int lz = lzMin; lz <= lzMax; lz++) {
+                        int czShift = (lz & 15) << 4;
+                        int wz = originZ + lz;
+                        int zOff = (lz + 2) * 400;
+                        for (int ly = lyMin; ly <= lyMax; ly++) {
+                            int yzBase = ((ly & 15) << 8) | czShift;
+                            int wy = originY + ly;
+                            int zyOff = zOff + (ly + 2) * 20;
+                            for (int lx = lxMin; lx <= lxMax; lx++) {
+                                int pid = unpacked[yzBase | (lx & 15)];
+                                int gIdx = zyOff + (lx + 2);
+                                BlockState st = palStates[pid];
+                                dstStates[gIdx] = st;
+                                dstFlags[gIdx] = palDyn[pid] == 0
+                                    ? palFlags[pid]
+                                    : scratch.resolveVoxelFlags(st, region, originX + lx, wy, wz);
+                            }
+                        }
+                    }
+                }
+                java.util.Arrays.fill(palStates, 0, pSize, null);
+                return true;
+            }
+        }
+
+        int lastPid = -1;
+        BlockState lastState = air;
+        short lastFlags = airFlags;
+        for (int lz = lzMin; lz <= lzMax; lz++) {
+            int czShift = (lz & 15) << 4;
+            int wz = originZ + lz;
+            int zOff = (lz + 2) * 400;
+            for (int ly = lyMin; ly <= lyMax; ly++) {
+                int yzBase = ((ly & 15) << 8) | czShift;
+                int wy = originY + ly;
+                int zyOff = zOff + (ly + 2) * 20;
+                for (int lx = lxMin; lx <= lxMax; lx++) {
+                    int pid = unpacked[yzBase | (lx & 15)];
+                    int gIdx = zyOff + (lx + 2);
+                    if (pid == lastPid) {
+                        dstStates[gIdx] = lastState;
+                        dstFlags[gIdx] = lastFlags;
+                        continue;
+                    }
+                    BlockState st = palette.valueFor(pid);
+                    if (st == null) {
+                        st = air;
+                    }
+                    dstStates[gIdx] = st;
+                    short resolved = st == air
+                        ? airFlags
+                        : scratch.resolveVoxelFlags(st, region, originX + lx, wy, wz);
+                    dstFlags[gIdx] = resolved;
+                    if (!st.hasLargeCollisionShape()) {
+                        lastPid = pid;
+                        lastState = st;
+                        lastFlags = resolved;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
     private static void populateNeighborhoodStatesAndFlags(
         ChunkRenderScratchPool.ThreadScratch scratch,
         SectionCopy[] sections,
@@ -415,11 +640,11 @@ public final class AnvilTerrainMesher {
                     int lxMin = SUB_MIN[sx];
                     int lxMax = SUB_MAX[sx];
                     SectionCopy secCopy = sections[sx + sy * 3 + sz * 9];
-                    PalettedContainer<BlockState> container = secCopy != null
-                        ? ((SectionCopyAccessor) secCopy).anvil$section()
+                    PalettedContainer<BlockState> container = (secCopy instanceof SectionCopyAccessor secAcc)
+                        ? secAcc.anvil$section()
                         : null;
 
-                    if (container == null) {
+                    if (secCopy == null || (container == null && secCopy == null)) {
                         for (int lz = lzMin; lz <= lzMax; lz++) {
                             int zOff = (lz + 2) * 400;
                             for (int ly = lyMin; ly <= lyMax; ly++) {
@@ -430,7 +655,61 @@ public final class AnvilTerrainMesher {
                                 java.util.Arrays.fill(dstFlags, from, to, airFlags);
                             }
                         }
-                    } else {
+                    } else if (container == null && !(secCopy instanceof SectionCopyAccessor)) {
+                        BlockState lastState = air;
+                        short lastFlags = airFlags;
+                        BlockPos.MutableBlockPos mpos = scratch.lightPos;
+                        for (int lz = lzMin; lz <= lzMax; lz++) {
+                            int wz = originZ + lz;
+                            int zOff = (lz + 2) * 400;
+                            for (int ly = lyMin; ly <= lyMax; ly++) {
+                                int wy = originY + ly;
+                                int zyOff = zOff + (ly + 2) * 20;
+                                for (int lx = lxMin; lx <= lxMax; lx++) {
+                                    int wx = originX + lx;
+                                    int gIdx = zyOff + (lx + 2);
+                                    BlockState st = secCopy.getBlockState(mpos.set(wx, wy, wz));
+                                    dstStates[gIdx] = st;
+                                    if (st == lastState) {
+                                        dstFlags[gIdx] = lastFlags;
+                                    } else {
+                                        short resolved = st == air
+                                            ? airFlags
+                                            : scratch.resolveVoxelFlags(st, region, wx, wy, wz);
+                                        dstFlags[gIdx] = resolved;
+                                        if (!st.hasLargeCollisionShape()) {
+                                            lastState = st;
+                                            lastFlags = resolved;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if (container == null) {
+                        for (int lz = lzMin; lz <= lzMax; lz++) {
+                            int zOff = (lz + 2) * 400;
+                            for (int ly = lyMin; ly <= lyMax; ly++) {
+                                int zyOff = zOff + (ly + 2) * 20;
+                                int from = zyOff + (lxMin + 2);
+                                int to = zyOff + (lxMax + 2) + 1;
+                                java.util.Arrays.fill(dstStates, from, to, air);
+                                java.util.Arrays.fill(dstFlags, from, to, airFlags);
+                            }
+                        }
+                    } else if (!tryBulkUnpackPalettedSubBox(
+                        scratch,
+                        container,
+                        region,
+                        originX,
+                        originY,
+                        originZ,
+                        lxMin,
+                        lxMax,
+                        lyMin,
+                        lyMax,
+                        lzMin,
+                        lzMax
+                    )) {
                         BlockState lastState = air;
                         short lastFlags = airFlags;
                         for (int lz = lzMin; lz <= lzMax; lz++) {

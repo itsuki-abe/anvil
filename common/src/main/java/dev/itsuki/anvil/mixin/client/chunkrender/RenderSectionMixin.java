@@ -3,7 +3,6 @@ package dev.itsuki.anvil.mixin.client.chunkrender;
 import dev.itsuki.anvil.client.chunkrender.AnvilCachedLayerSlice;
 import dev.itsuki.anvil.client.chunkrender.AnvilRenderSectionEpochs;
 import dev.itsuki.anvil.client.chunkrender.AnvilRenderSectionFastAccess;
-import dev.itsuki.anvil.client.culling.AnvilCompiledSectionMeshAccess;
 import java.util.List;
 import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
 import net.minecraft.client.renderer.chunk.SectionMesh;
@@ -41,18 +40,7 @@ public abstract class RenderSectionMixin implements AnvilRenderSectionFastAccess
 
     @Inject(method = "setSectionMesh", at = @At("RETURN"))
     private void anvil$cacheSectionMeshFastFields(SectionMesh mesh, CallbackInfoReturnable<SectionMesh> cir) {
-        Snapshot next;
-        if (mesh instanceof CompiledSectionMesh compiled && mesh instanceof AnvilCompiledSectionMeshAccess acc) {
-            int mask = acc.anvil$renderableLayerMask();
-            List<BlockEntity> blockEntities = compiled.getRenderableBlockEntities();
-            List<BlockEntity> nonEmptyBes = (blockEntities != null && !blockEntities.isEmpty()) ? blockEntities : null;
-            next = new Snapshot(mask, compiled, acc.anvil$cachedLayerSlices(), nonEmptyBes);
-        } else {
-            List<BlockEntity> blockEntities = mesh != null ? mesh.getRenderableBlockEntities() : null;
-            List<BlockEntity> nonEmptyBes = (blockEntities != null && !blockEntities.isEmpty()) ? blockEntities : null;
-            next = nonEmptyBes == null ? Snapshot.EMPTY : new Snapshot(0, null, null, nonEmptyBes);
-        }
-        this.anvil$snapshot = next;
+        this.anvil$snapshot = AnvilCachedLayerSlice.buildSectionSnapshot(mesh);
         AnvilRenderSectionEpochs.bumpMeshEpoch();
     }
 
