@@ -31,7 +31,6 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
     private static final Direction[] DIRECTIONS = Direction.values();
     private static final double COORD_WORLD_LIMIT = 6.0e7D;
     private static final int MAX_SECTIONS_EXCLUSIVE = 1 << 29;
-    private static final float FRUSTUM_AABB_MARGIN = 0.0F;
     private static final double FRUSTUM_CAM_EPSILON = 1.0e-5D;
     private static final float FRUSTUM_PLANE_EPSILON = 1.0e-5F;
     private static final ExecutorService GRAPH_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
@@ -335,6 +334,12 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
             return false;
         }
         this.frustumCaptured = false;
+        this.loadedChunksSnap = null;
+        this.emptySectionsSnap = null;
+        this.lastClonedLoadingStamp = -1L;
+        this.lastSnapLoadedSize = -1;
+        this.lastSnapEmptySize = -1;
+        this.loadingStamp++;
         if (this.hasLiveCamDuringCapture) {
             this.snapCamX = this.liveCamX;
             this.snapCamY = this.liveCamY;

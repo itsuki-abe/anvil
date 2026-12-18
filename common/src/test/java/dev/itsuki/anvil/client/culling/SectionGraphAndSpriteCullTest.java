@@ -2457,4 +2457,198 @@ class SectionGraphAndSpriteCullTest {
             globalReg.activateRuntime(true, "loaded", prevClientActive);
         }
     }
+
+    @Test
+    void postUncaptureAsyncRebuildInvalidatesSnapshotAfterConstantSizeChunkSwapDuringCapture(@TempDir Path tempDir) throws Exception {
+        AnvilBootstrap.initializeRuntime();
+        ModuleRegistry globalReg = ModuleRegistry.global();
+        boolean prevClientActive = globalReg.isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING);
+        globalReg.activateRuntime(true, "loaded", true);
+        globalReg.setForceFallbackOverride(false);
+        globalReg.setModuleDispatchFallbackOverride(AnvilModuleId.CLIENT_CULLING, false);
+
+        try {
+            NativeLoadResult loaded = NativeLoader.load(tempDir, SectionGraphAndSpriteCullTest.class.getClassLoader());
+            assertTrue(loaded.available(), loaded::reason);
+            CullingNative.bind(loaded.lookup());
+
+            Matrix4f proj = new Matrix4f().ortho(-512.0F, 512.0F, -512.0F, 512.0F, -512.0F, 512.0F);
+            TestAccessorFrustum frustumA = new TestAccessorFrustum(new Matrix4f(), proj);
+            frustumA.prepare(8.5D, 72.5D, 8.5D);
+            TestAccessorFrustum frustumB = new TestAccessorFrustum(new Matrix4f(), proj);
+            frustumB.prepare(1.5D, 72.5D, 8.5D);
+
+            CameraRenderState camA = new CameraRenderState();
+            camA.pos = new Vec3(8.5D, 72.5D, 8.5D);
+            camA.blockPos = new BlockPos(8, 72, 8);
+            camA.smartCull = true;
+            camA.cullFrustum = frustumA;
+
+            CameraRenderState capturedCamA = new CameraRenderState();
+            capturedCamA.pos = camA.pos;
+            capturedCamA.blockPos = camA.blockPos;
+            capturedCamA.smartCull = true;
+            capturedCamA.isFrustumCaptured = true;
+            capturedCamA.cullFrustum = frustumA;
+
+            CameraRenderState camB = new CameraRenderState();
+            camB.pos = new Vec3(1.5D, 72.5D, 8.5D);
+            camB.blockPos = new BlockPos(1, 72, 8);
+            camB.smartCull = true;
+            camB.cullFrustum = frustumB;
+
+            boolean vanillaHasNewChunkSection;
+            boolean vanillaHasUnloadedChunkSection;
+            boolean vanillaHasUnemptiedSection;
+            boolean vanillaHasNewlyEmptiedSection;
+
+            SectionOcclusionGraph refGraph = new SectionOcclusionGraph();
+            ViewArea refArea = buildHeadlessViewArea(refGraph, 4, -4, 19);
+            try (HarnessBinding refHarness = new HarnessBinding(refGraph)) {
+                refHarness.waitAndReset(refArea);
+                refArea.repositionCamera(SectionPos.of(0, 4, 0));
+                refHarness.invalidate();
+                for (SectionRenderDispatcher.RenderSection sec : refArea.getSections()) {
+                    sec.sectionMesh.set(CompiledSectionMesh.EMPTY);
+                }
+                SectionRenderDispatcher.RenderSection refNewChunkSec = refArea.getRenderSectionAt(new BlockPos(40, 72, 8));
+                SectionRenderDispatcher.RenderSection refOldChunkSec = refArea.getRenderSectionAt(new BlockPos(8, 72, 40));
+                SectionRenderDispatcher.RenderSection refInitiallyEmpty = refArea.getRenderSectionAt(new BlockPos(24, 72, 8));
+                SectionRenderDispatcher.RenderSection refNewlyEmpty = refArea.getRenderSectionAt(new BlockPos(-8, 72, 8));
+
+                ChunkLoadingRenderState refInit = buildLoadedChunkSquare(4);
+                refInit.addedLoadedChunks.remove(ChunkPos.pack(2, 0));
+                refInit.addedEmptySections.add(refInitiallyEmpty.getSectionNode());
+                refHarness.onUpdateLoadedChunks(refInit.addedLoadedChunks, refInit.removedLoadedChunks);
+                refHarness.onUpdateEmptySections(refInit.addedEmptySections, refInit.removedEmptySections);
+                refHarness.onScheduleFullUpdate(camA);
+
+                ChunkLoadingRenderState refSwap = new ChunkLoadingRenderState();
+                refSwap.addedLoadedChunks.add(ChunkPos.pack(2, 0));
+                refSwap.removedLoadedChunks.add(ChunkPos.pack(0, 2));
+                refSwap.addedEmptySections.add(refNewlyEmpty.getSectionNode());
+                refSwap.removedEmptySections.add(refInitiallyEmpty.getSectionNode());
+                refHarness.onUpdateLoadedChunks(refSwap.addedLoadedChunks, refSwap.removedLoadedChunks);
+                refHarness.onUpdateEmptySections(refSwap.addedEmptySections, refSwap.removedEmptySections);
+                refHarness.onScheduleFullUpdate(camB);
+
+                List<SectionRenderDispatcher.RenderSection> refVis = new ArrayList<>(128);
+                refGraph.addSectionsInFrustum(frustumB, refVis, new ArrayList<>());
+                vanillaHasNewChunkSection = refVis.contains(refNewChunkSec);
+                vanillaHasUnloadedChunkSection = refVis.contains(refOldChunkSec);
+                vanillaHasUnemptiedSection = refVis.contains(refInitiallyEmpty);
+                vanillaHasNewlyEmptiedSection = refVis.contains(refNewlyEmpty);
+            }
+
+            assertTrue(vanillaHasNewChunkSection);
+            assertFalse(vanillaHasUnloadedChunkSection);
+            assertTrue(vanillaHasUnemptiedSection);
+            assertFalse(vanillaHasNewlyEmptiedSection);
+
+            SectionOcclusionGraph anvilGraph = new SectionOcclusionGraph();
+            ViewArea viewArea = buildHeadlessViewArea(anvilGraph, 4, -4, 19);
+            try (HarnessBinding harness = new HarnessBinding(anvilGraph)) {
+                AnvilSectionGraphBridge bridge = (AnvilSectionGraphBridge) harness.mixinBridgeField.get(harness.mixinInstance);
+                bridge.setSimulateLiveGameplayForTest(true);
+
+                harness.waitAndReset(viewArea);
+                viewArea.repositionCamera(SectionPos.of(0, 4, 0));
+                harness.invalidate();
+                for (SectionRenderDispatcher.RenderSection sec : viewArea.getSections()) {
+                    sec.sectionMesh.set(CompiledSectionMesh.EMPTY);
+                }
+
+                SectionRenderDispatcher.RenderSection originSec = viewArea.getRenderSectionAt(new BlockPos(8, 72, 8));
+                SectionRenderDispatcher.RenderSection newChunkSec = viewArea.getRenderSectionAt(new BlockPos(40, 72, 8));
+                SectionRenderDispatcher.RenderSection oldChunkSec = viewArea.getRenderSectionAt(new BlockPos(8, 72, 40));
+                SectionRenderDispatcher.RenderSection initiallyEmpty = viewArea.getRenderSectionAt(new BlockPos(24, 72, 8));
+                SectionRenderDispatcher.RenderSection newlyEmpty = viewArea.getRenderSectionAt(new BlockPos(-8, 72, 8));
+                assertNotNull(originSec);
+                assertNotNull(newChunkSec);
+                assertNotNull(oldChunkSec);
+                assertNotNull(initiallyEmpty);
+                assertNotNull(newlyEmpty);
+
+                ChunkLoadingRenderState initLoading = buildLoadedChunkSquare(4);
+                initLoading.addedLoadedChunks.remove(ChunkPos.pack(2, 0));
+                initLoading.addedEmptySections.add(initiallyEmpty.getSectionNode());
+                harness.update(camA, 90, initLoading);
+                assertTrue(harness.consumeFrustumUpdate());
+
+                List<SectionRenderDispatcher.RenderSection> vis = new ArrayList<>(128);
+                List<SectionRenderDispatcher.RenderSection> near = new ArrayList<>(64);
+                harness.addSectionsInFrustum(frustumA, vis, near);
+                assertFalse(vis.contains(newChunkSec));
+                assertTrue(vis.contains(oldChunkSec));
+
+                harness.schedulePropagationFrom(originSec);
+                harness.update(camA, 90, new ChunkLoadingRenderState());
+                assertTrue(harness.consumeFrustumUpdate());
+                vis.clear();
+                near.clear();
+                harness.addSectionsInFrustum(frustumA, vis, near);
+
+                boolean preCaptureAsyncDone = false;
+                for (int spin = 0; spin < 200; spin++) {
+                    if (harness.consumeFrustumUpdate()) {
+                        preCaptureAsyncDone = true;
+                        break;
+                    }
+                    Thread.sleep(5L);
+                }
+                assertTrue(preCaptureAsyncDone);
+                vis.clear();
+                near.clear();
+                harness.addSectionsInFrustum(frustumA, vis, near);
+                long asyncBeforeCapture = bridge.asyncRebuildsCompletedForTest();
+                assertTrue(asyncBeforeCapture >= 1L);
+
+                harness.captureFrustum();
+                ChunkLoadingRenderState swapDuringCapture = new ChunkLoadingRenderState();
+                swapDuringCapture.addedLoadedChunks.add(ChunkPos.pack(2, 0));
+                swapDuringCapture.removedLoadedChunks.add(ChunkPos.pack(0, 2));
+                swapDuringCapture.addedEmptySections.add(newlyEmpty.getSectionNode());
+                swapDuringCapture.removedEmptySections.add(initiallyEmpty.getSectionNode());
+                harness.update(capturedCamA, 90, swapDuringCapture);
+
+                harness.killFrustum();
+                assertTrue(harness.consumeFrustumUpdate());
+                vis.clear();
+                near.clear();
+                harness.addSectionsInFrustum(frustumA, vis, near);
+                assertTrue(vis.contains(newChunkSec));
+                assertFalse(vis.contains(oldChunkSec));
+                assertTrue(vis.contains(initiallyEmpty));
+                assertFalse(vis.contains(newlyEmpty));
+
+                harness.schedulePropagationFrom(originSec);
+                harness.update(camB, 90, new ChunkLoadingRenderState());
+                assertTrue(harness.consumeFrustumUpdate());
+                vis.clear();
+                near.clear();
+                harness.addSectionsInFrustum(frustumB, vis, near);
+
+                boolean postUncaptureAsyncDone = false;
+                for (int spin = 0; spin < 200; spin++) {
+                    if (harness.consumeFrustumUpdate()) {
+                        postUncaptureAsyncDone = true;
+                        break;
+                    }
+                    Thread.sleep(5L);
+                }
+                assertTrue(postUncaptureAsyncDone);
+                assertTrue(bridge.asyncRebuildsCompletedForTest() > asyncBeforeCapture);
+
+                vis.clear();
+                near.clear();
+                harness.addSectionsInFrustum(frustumB, vis, near);
+                assertEquals(vanillaHasNewChunkSection, vis.contains(newChunkSec), "newChunkSec post-uncapture async visibility must match Vanilla");
+                assertEquals(vanillaHasUnloadedChunkSection, vis.contains(oldChunkSec), "oldChunkSec post-uncapture async visibility must match Vanilla");
+                assertEquals(vanillaHasUnemptiedSection, vis.contains(initiallyEmpty), "initiallyEmpty post-uncapture async visibility must match Vanilla");
+                assertEquals(vanillaHasNewlyEmptiedSection, vis.contains(newlyEmpty), "newlyEmpty post-uncapture async visibility must match Vanilla");
+            }
+        } finally {
+            globalReg.activateRuntime(true, "loaded", prevClientActive);
+        }
+    }
 }

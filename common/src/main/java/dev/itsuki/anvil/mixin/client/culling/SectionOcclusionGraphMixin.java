@@ -187,6 +187,9 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
                     chunkLoadingRenderState.addedEmptySections,
                     chunkLoadingRenderState.removedEmptySections
                 );
+                if (loadingChanged) {
+                    this.anvil$graphBridge.markLoadingChanged();
+                }
                 ci.cancel();
             }
             return;

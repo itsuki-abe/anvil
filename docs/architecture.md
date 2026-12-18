@@ -62,9 +62,9 @@ Under `ENTITY_SPATIAL`, `VoxelShapeCacheMixin` attaches lazy `VoxelShapeCacheEnt
 
 ### Zero-ULP PerlinNoise and BlendedNoise (SmearedPerlinNoise) volume batching
 
-`PerlinNoiseMixin` intercepts `PerlinNoise.addToVolume` when `WORLDGEN_IO` is active, `this.getClass() == PerlinNoise.class`, `DEBUG_ENABLE_FARLANDS` is `false`, and the volume contains at least `64` cells, while `SmearedPerlinNoiseMixin` and `AnvilSmearedPerlinBridge` accelerate 40-octave `SmearedPerlinNoise` (`BlendedNoise`) terrain density volumes via `anvil_worldgen_smeared_perlin_add_to_volume`.
+`PerlinNoiseMixin` intercepts `PerlinNoise.addToVolume` when `WORLDGEN_IO` is active, `this.getClass() == PerlinNoise.class`, `DEBUG_ENABLE_FARLANDS` is `false`, and the volume contains at least `64` cells, while `SmearedPerlinNoiseMixin` and `AnvilPerlinVolumeBridge` accelerate 40-octave `SmearedPerlinNoise` (`BlendedNoise`) terrain density volumes via `anvil_worldgen_smeared_perlin_add_to_volume`.
 
-`AnvilPerlinVolumeBridge` and `AnvilSmearedPerlinBridge` read octave 256-byte permutation tables through `GradientNoiseAccessor`, stage parameters and raw `f32`/`f64` buffers in `WorldgenScratchPool`, and invoke `anvil_worldgen_perlin_add_to_volume` and `anvil_worldgen_smeared_perlin_add_to_volume`. Inside `native/src/worldgen/perlin_volume.zig`, Zig hoists column-invariant `f64` X and Z wrap, floor, and smoothstep steps outside the Y loop and vectorizes `Mth.lerp3` across four-lane and eight-lane SIMD vectors while preserving the exact Java IEEE 754 rounding tree for zero-ULP bit identity.
+`AnvilPerlinVolumeBridge` and `SmearedPerlinNoiseMixin` read octave 256-byte permutation tables through `GradientNoiseAccessor`, stage parameters and raw `f32`/`f64` buffers in `WorldgenScratchPool`, and invoke `anvil_worldgen_perlin_add_to_volume` and `anvil_worldgen_smeared_perlin_add_to_volume`. Inside `native/src/worldgen/perlin_volume.zig`, Zig hoists column-invariant `f64` X and Z wrap, floor, and smoothstep steps outside the Y loop and vectorizes `Mth.lerp3` across four-lane and eight-lane SIMD vectors while preserving the exact Java IEEE 754 rounding tree for zero-ULP bit identity.
 
 ### Off-heap BlockLightEngine, SkyLightEngine, and 16-bucket Redstone wire solver
 
