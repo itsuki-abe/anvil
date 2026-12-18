@@ -26,6 +26,11 @@ import java.util.Objects;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.network.BandwidthDebugMonitor;
+import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+import net.minecraft.network.CipherDecoder;
+import net.minecraft.network.CipherEncoder;
 import net.minecraft.network.CompressionDecoder;
 import net.minecraft.network.CompressionEncoder;
 import net.minecraft.network.VarInt;
@@ -187,6 +192,7 @@ public final class NetworkHarnessSuite {
             parityChecks += verifyVarint21BoundariesAndBandwidthMonitor();
             parityChecks += verifyOneByteFragmentedStreamReassembly();
             parityChecks += verifyExceptionParity();
+            parityChecks += verifyEncryptedZeroCopyPipelineAndWireSize();
 
             AnvilNetworkStatsSnapshot liveStats = api.accumulatedStats();
             if (liveStats.framesDecoded() <= 0L
@@ -376,6 +382,17 @@ public final class NetworkHarnessSuite {
             for (ByteBuf buf : templates) {
                 buf.release();
             }
+        }
+    }
+
+    private static Cipher createAesCfb8Cipher(int mode, byte[] keyBytes) {
+        try {
+            SecretKeySpec key = new SecretKeySpec(keyBytes, "AES");
+            Cipher cipher = Cipher.getInstance("AES/CFB8/NoPadding");
+            cipher.init(mode, key, new IvParameterSpec(keyBytes));
+            return cipher;
+        } catch (Exception e) {
+            throw new AssertionError("Failed initializing AES/CFB8/NoPadding cipher", e);
         }
     }
 
@@ -871,5 +888,252 @@ public final class NetworkHarnessSuite {
 
     private static String fmt(double v) {
         return String.format(Locale.ROOT, "%.3f", v);
+    }
+
+    private static long verifyEncryptedZeroCopyPipelineAndWireSize() {
+        long checks = 0L;
+        byte[] key = new byte[16];
+        for (int i = 0; i < 16; i++) {
+            key[i] = (byte) (0x5C ^ (i * 19));
+        }
+
+        ModuleRegistry registry = ModuleRegistry.global();
+        String prevFallbackProp = System.getProperty("anvil.forceJavaFallback");
+        try {
+            System.clearProperty("anvil.forceJavaFallback");
+            registry.setModuleDispatchFallbackOverride(AnvilModuleId.NETWORK_CODEC, false);
+
+            EmbeddedChannel directEnc = new EmbeddedChannel(new CipherEncoder(createAesCfb8Cipher(Cipher.ENCRYPT_MODE, key)));
+            directEnc.config().setAllocator(PooledByteBufAllocator.DEFAULT);
+            EmbeddedChannel directDec = new EmbeddedChannel(new CipherDecoder(createAesCfb8Cipher(Cipher.DECRYPT_MODE, key)));
+            directDec.config().setAllocator(PooledByteBufAllocator.DEFAULT);
+            try {
+                ByteBuf emptyMsg = PooledByteBufAllocator.DEFAULT.directBuffer(0);
+                directEnc.writeOutbound(emptyMsg);
+                ByteBuf emptyWire = directEnc.readOutbound();
+                if (emptyWire != null) {
+                    if (emptyWire.readableBytes() != 0) {
+                        emptyWire.release();
+                        throw new AssertionError("Expected 0 encrypted bytes for empty buffer");
+                    }
+                    directDec.writeInbound(emptyWire);
+                    ByteBuf emptyOut = directDec.readInbound();
+                    if (emptyOut != null) {
+                        if (emptyOut.readableBytes() != 0) {
+                            emptyOut.release();
+                            throw new AssertionError("Expected 0 decrypted bytes for empty buffer");
+                        }
+                        emptyOut.release();
+                    }
+                }
+                checks++;
+
+                byte[] probe = buildStructuredPacket(512, 0xC1F8L, false);
+                directEnc.writeOutbound(PooledByteBufAllocator.DEFAULT.directBuffer(probe.length).writeBytes(probe));
+                ByteBuf ctext = directEnc.readOutbound();
+                directDec.writeInbound(ctext);
+                ByteBuf ptextBuf = directDec.readInbound();
+                if (!ptextBuf.isDirect()) {
+                    ptextBuf.release();
+                    throw new AssertionError("Expected CipherBaseMixin.decipher to emit direct ByteBuf when active");
+                }
+                byte[] actual = new byte[ptextBuf.readableBytes()];
+                ptextBuf.readBytes(actual);
+                ptextBuf.release();
+                if (!Arrays.equals(probe, actual)) {
+                    throw new AssertionError("CipherBaseMixin direct ByteBuf round-trip mismatch");
+                }
+                checks++;
+            } finally {
+                closeQuietly(directEnc);
+                closeQuietly(directDec);
+            }
+
+            System.setProperty("anvil.forceJavaFallback", "true");
+            EmbeddedChannel fbEnc = new EmbeddedChannel(new CipherEncoder(createAesCfb8Cipher(Cipher.ENCRYPT_MODE, key)));
+            fbEnc.config().setAllocator(PooledByteBufAllocator.DEFAULT);
+            EmbeddedChannel fbDec = new EmbeddedChannel(new CipherDecoder(createAesCfb8Cipher(Cipher.DECRYPT_MODE, key)));
+            fbDec.config().setAllocator(PooledByteBufAllocator.DEFAULT);
+            try {
+                byte[] probe = buildStructuredPacket(512, 0xFA11L, false);
+                fbEnc.writeOutbound(PooledByteBufAllocator.DEFAULT.directBuffer(probe.length).writeBytes(probe));
+                ByteBuf ctext = fbEnc.readOutbound();
+                fbDec.writeInbound(ctext);
+                ByteBuf ptextBuf = fbDec.readInbound();
+                if (ptextBuf.isDirect()) {
+                    ptextBuf.release();
+                    throw new AssertionError("Expected Vanilla CipherBase heapBuffer fallback under -Danvil.forceJavaFallback=true");
+                }
+                byte[] actual = new byte[ptextBuf.readableBytes()];
+                ptextBuf.readBytes(actual);
+                ptextBuf.release();
+                if (!Arrays.equals(probe, actual)) {
+                    throw new AssertionError("Fallback CipherBase round-trip mismatch");
+                }
+                checks++;
+            } finally {
+                closeQuietly(fbEnc);
+                closeQuietly(fbDec);
+                System.clearProperty("anvil.forceJavaFallback");
+            }
+
+            int[] sizes = {1, 64, 128, 255, 256, 1024, 16384, 65536};
+            for (int sz : sizes) {
+                byte[] expected = buildStructuredPacket(sz, 0xAE5_2604L + sz, false);
+                if (!Arrays.equals(expected, executeEncryptedCrossPipeline(expected, key, false, true, false))) {
+                    throw new AssertionError("Encrypted Anvil -> Vanilla mismatch at size=" + sz);
+                }
+                if (!Arrays.equals(expected, executeEncryptedCrossPipeline(expected, key, true, false, false))) {
+                    throw new AssertionError("Encrypted Vanilla -> Anvil mismatch at size=" + sz);
+                }
+                if (!Arrays.equals(expected, executeEncryptedCrossPipeline(expected, key, false, false, false))) {
+                    throw new AssertionError("Encrypted Anvil -> Anvil direct mismatch at size=" + sz);
+                }
+                if (!Arrays.equals(expected, executeEncryptedCrossPipeline(expected, key, false, false, true))) {
+                    throw new AssertionError("Encrypted Anvil -> Anvil composite mismatch at size=" + sz);
+                }
+                checks += 4;
+            }
+
+            checks += verifyEncryptedFragmentedStream(key);
+
+            byte[] chunk64k = buildStructuredPacket(65536, 0x6400_2604L, false);
+            int vanillaWire = measureCompressedWireSize(chunk64k, true);
+            int nativeWire = measureCompressedWireSize(chunk64k, false);
+            if (nativeWire > (int) (vanillaWire * 1.03)) {
+                throw new AssertionError(
+                    "Dynamic Huffman 64KB wire bloat detected: native=" + nativeWire + " vs vanilla=" + vanillaWire
+                );
+            }
+            checks++;
+            return checks;
+        } finally {
+            if (prevFallbackProp == null) {
+                System.clearProperty("anvil.forceJavaFallback");
+            } else {
+                System.setProperty("anvil.forceJavaFallback", prevFallbackProp);
+            }
+            registry.setModuleDispatchFallbackOverride(AnvilModuleId.NETWORK_CODEC, false);
+        }
+    }
+
+    private static int measureCompressedWireSize(byte[] payload, boolean fallbackJava) {
+        ModuleRegistry.global().setModuleDispatchFallbackOverride(AnvilModuleId.NETWORK_CODEC, fallbackJava);
+        EmbeddedChannel ch = new EmbeddedChannel(new CompressionEncoder(DEFAULT_THRESHOLD));
+        ch.config().setAllocator(PooledByteBufAllocator.DEFAULT);
+        try {
+            ch.writeOutbound(PooledByteBufAllocator.DEFAULT.directBuffer(payload.length).writeBytes(payload));
+            ByteBuf wire = ch.readOutbound();
+            int bytes = wire.readableBytes();
+            wire.release();
+            return bytes;
+        } finally {
+            ModuleRegistry.global().setModuleDispatchFallbackOverride(AnvilModuleId.NETWORK_CODEC, false);
+            closeQuietly(ch);
+        }
+    }
+
+    private static byte[] executeEncryptedCrossPipeline(
+        byte[] payload,
+        byte[] key,
+        boolean fallbackOut,
+        boolean fallbackIn,
+        boolean compositeInput
+    ) {
+        ModuleRegistry registry = ModuleRegistry.global();
+        EmbeddedChannel outbound = new EmbeddedChannel(
+            new CipherEncoder(createAesCfb8Cipher(Cipher.ENCRYPT_MODE, key)),
+            new Varint21LengthFieldPrepender(),
+            new CompressionEncoder(DEFAULT_THRESHOLD)
+        );
+        outbound.config().setAllocator(PooledByteBufAllocator.DEFAULT);
+        EmbeddedChannel inbound = new EmbeddedChannel(
+            new CipherDecoder(createAesCfb8Cipher(Cipher.DECRYPT_MODE, key)),
+            new Varint21FrameDecoder(null),
+            new CompressionDecoder(DEFAULT_THRESHOLD, true)
+        );
+        inbound.config().setAllocator(PooledByteBufAllocator.DEFAULT);
+        try {
+            ByteBuf src;
+            if (compositeInput && payload.length >= 4) {
+                int mid = payload.length / 2;
+                CompositeByteBuf comp = Unpooled.compositeBuffer();
+                comp.addComponent(true, Unpooled.directBuffer(mid).writeBytes(payload, 0, mid));
+                comp.addComponent(true, Unpooled.directBuffer(payload.length - mid).writeBytes(payload, mid, payload.length - mid));
+                src = comp;
+            } else {
+                src = PooledByteBufAllocator.DEFAULT.directBuffer(payload.length).writeBytes(payload);
+            }
+            registry.setModuleDispatchFallbackOverride(AnvilModuleId.NETWORK_CODEC, fallbackOut);
+            outbound.writeOutbound(src);
+            ByteBuf wire = outbound.readOutbound();
+
+            registry.setModuleDispatchFallbackOverride(AnvilModuleId.NETWORK_CODEC, fallbackIn);
+            inbound.writeInbound(wire);
+            ByteBuf decoded = inbound.readInbound();
+            byte[] out = new byte[decoded.readableBytes()];
+            decoded.readBytes(out);
+            decoded.release();
+            return out;
+        } finally {
+            registry.setModuleDispatchFallbackOverride(AnvilModuleId.NETWORK_CODEC, false);
+            closeQuietly(outbound);
+            closeQuietly(inbound);
+        }
+    }
+
+    private static long verifyEncryptedFragmentedStream(byte[] key) {
+        EmbeddedChannel outbound = new EmbeddedChannel(
+            new CipherEncoder(createAesCfb8Cipher(Cipher.ENCRYPT_MODE, key)),
+            new Varint21LengthFieldPrepender(),
+            new CompressionEncoder(DEFAULT_THRESHOLD)
+        );
+        outbound.config().setAllocator(PooledByteBufAllocator.DEFAULT);
+        EmbeddedChannel inbound = new EmbeddedChannel(
+            new CipherDecoder(createAesCfb8Cipher(Cipher.DECRYPT_MODE, key)),
+            new Varint21FrameDecoder(null),
+            new CompressionDecoder(DEFAULT_THRESHOLD, true)
+        );
+        inbound.config().setAllocator(PooledByteBufAllocator.DEFAULT);
+
+        List<byte[]> packets = List.of(
+            buildStructuredPacket(84, 0x7101L, false),
+            buildStructuredPacket(640, 0x7202L, false),
+            buildStructuredPacket(12288, 0x7303L, false)
+        );
+        ByteBuf stream = Unpooled.directBuffer();
+        try {
+            for (byte[] p : packets) {
+                outbound.writeOutbound(PooledByteBufAllocator.DEFAULT.directBuffer(p.length).writeBytes(p));
+                ByteBuf wire;
+                while ((wire = outbound.readOutbound()) != null) {
+                    stream.writeBytes(wire);
+                    wire.release();
+                }
+            }
+            int[] steps = {1, 2, 5, 1, 19, 61, 199};
+            int idx = 0;
+            while (stream.isReadable()) {
+                int take = Math.min(stream.readableBytes(), steps[idx % steps.length]);
+                idx++;
+                ByteBuf frag = PooledByteBufAllocator.DEFAULT.directBuffer(take);
+                stream.readBytes(frag, take);
+                inbound.writeInbound(frag);
+            }
+            for (byte[] expected : packets) {
+                ByteBuf got = inbound.readInbound();
+                byte[] actual = new byte[got.readableBytes()];
+                got.readBytes(actual);
+                got.release();
+                if (!Arrays.equals(expected, actual)) {
+                    throw new AssertionError("Fragmented encrypted stream reassembly mismatch");
+                }
+            }
+            return packets.size();
+        } finally {
+            stream.release();
+            closeQuietly(outbound);
+            closeQuietly(inbound);
+        }
     }
 }
