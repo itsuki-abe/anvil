@@ -16,6 +16,7 @@ import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
 import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.RenderSectionRegion;
+import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.BlockPos;
@@ -203,6 +204,24 @@ public class VanillaClientPlatformHooks implements ClientPlatformHooks {
             MemoryUtil.memPutLong(ptr + 24L, 0L);
             ptr += cornerStride;
         }
+    }
+
+    @Override
+    public void compileSectionAsync(
+        SectionRenderDispatcher.RenderSection section,
+        RenderSectionRegion region,
+        List<?> additionalRenderers
+    ) {
+        section.compileAsync(region);
+    }
+
+    @Override
+    public void compileSectionSync(
+        SectionRenderDispatcher.RenderSection section,
+        RenderSectionRegion region,
+        List<?> additionalRenderers
+    ) {
+        section.compileSync(region);
     }
 
     @Override

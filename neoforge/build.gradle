@@ -51,6 +51,30 @@ neoForge {
             jvmArgument('--enable-native-access=ALL-UNNAMED')
             jvmArgument('--enable-native-access=anvil')
         }
+        client {
+            client()
+            loadedMods = [mods."${mod_id}"]
+            gameDirectory = project.file('runs/client')
+        }
+        clientGameTest {
+            client()
+            loadedMods = [mods."${mod_id}", mods.anvil_gametest]
+            def requestedBackend = System.getProperty('anvil.client.graphicsBackend', 'vulkan')
+            programArgument('--graphicsBackend')
+            programArgument(requestedBackend)
+            systemProperty('anvil.client.smokeTest', 'true')
+            systemProperty('anvil.client.graphicsBackend', requestedBackend)
+            if (Boolean.getBoolean('renderpearl.vulkan.allowcpudevice')) {
+                systemProperty('renderpearl.vulkan.allowcpudevice', 'true')
+            }
+            System.properties.each { k, v ->
+                def keyStr = k.toString()
+                if (keyStr.startsWith('anvil.') && v != null) {
+                    systemProperty(keyStr, v.toString())
+                }
+            }
+            gameDirectory = project.file('runs/clientGameTest')
+        }
         server {
             server()
             loadedMods = [mods."${mod_id}"]
