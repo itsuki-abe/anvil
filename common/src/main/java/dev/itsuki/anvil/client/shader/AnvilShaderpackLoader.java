@@ -89,11 +89,11 @@ public final class AnvilShaderpackLoader {
         private Arena arena = Arena.ofAuto();
         private int propsCap = 16384;
         private int blobCap = 65536;
-        private int outCap = 131072;
-        private int filesCap = 128;
+        private int outCap = 262144;
+        private int filesCap = 256;
         private int spansCap = 256;
-        private int uniformsCap = 128;
-        private int uniformNamesCap = 4096;
+        private int uniformsCap = 512;
+        private int uniformNamesCap = 16384;
 
         private MemorySegment propsSeg = arena.allocate(propsCap, 8L);
         private MemorySegment blobSeg = arena.allocate(blobCap, 8L);
@@ -408,14 +408,13 @@ public final class AnvilShaderpackLoader {
         for (int i = 0; i < files.size(); i++) {
             String path = files.get(i).path();
             String lower = path.toLowerCase(Locale.ROOT);
+            if (isInactiveDimensionShaderPath(lower)) {
+                continue;
+            }
             int stageKind;
             if (lower.endsWith(".vsh")) {
                 stageKind = ShaderLayouts.ANVIL_SHADER_STAGE_VERTEX;
-            } else if (lower.endsWith(".fsh")
-                || lower.endsWith(".gsh")
-                || lower.endsWith(".csh")
-                || lower.endsWith(".tcs")
-                || lower.endsWith(".tes")) {
+            } else if (lower.endsWith(".fsh")) {
                 stageKind = ShaderLayouts.ANVIL_SHADER_STAGE_FRAGMENT;
             } else {
                 continue;
@@ -455,6 +454,18 @@ public final class AnvilShaderpackLoader {
             Collections.unmodifiableMap(stages),
             usedNative
         );
+    }
+
+    private static boolean isInactiveDimensionShaderPath(String lowerPath) {
+        if (!lowerPath.startsWith("shaders/world")) {
+            return false;
+        }
+        int slash = lowerPath.indexOf('/', "shaders/".length());
+        if (slash < 0) {
+            return false;
+        }
+        String dimDir = lowerPath.substring("shaders/".length(), slash);
+        return dimDir.startsWith("world") && !"world0".equals(dimDir);
     }
 
     public static List<SpvStageArtifact> compilePackToSpv(
@@ -742,9 +753,9 @@ public final class AnvilShaderpackLoader {
         Objects.requireNonNull(api, "api");
         Objects.requireNonNull(source, "source");
 
-        int outCap = Math.max(8192, source.blobUtf8().length * 2 + 8192);
-        int uniformsCap = 128;
-        int namesCap = 4096;
+        int outCap = Math.max(262144, source.blobUtf8().length * 2 + 16384);
+        int uniformsCap = 512;
+        int namesCap = 16384;
         byte[] blob = source.blobUtf8();
         List<FileEntrySlice> files = source.files();
         NativeScratch scratch = SCRATCH.get();
@@ -923,7 +934,7 @@ public final class AnvilShaderpackLoader {
         JavaPass2State pass2 = new JavaPass2State(stageKind, faultMode, flags, true, doAdapt);
         if (doAdapt) {
             int ver = targetGlslVersion == 0 ? DEFAULT_TARGET_GLSL_VERSION : targetGlslVersion;
-            emitAdaptedHeaderV4(out, ver, stageKind, flags, pass1.fragOutputsMask, pass1.looseUniforms);
+            emitAdaptedHeaderV4(out, ver, stageKind, flags, pass1);
         }
 
         activeStack.push(entryFileIndex);
@@ -1000,7 +1011,7 @@ public final class AnvilShaderpackLoader {
         JavaPass2State pass2 = new JavaPass2State(stageKind, faultMode, flags, false, doAdapt);
         if (doAdapt) {
             int ver = targetGlslVersion == 0 ? DEFAULT_TARGET_GLSL_VERSION : targetGlslVersion;
-            emitAdaptedHeaderV3(out, ver, stageKind, pass1.fragOutputsMask, pass1.looseUniforms);
+            emitAdaptedHeaderV3(out, ver, stageKind, pass1);
         }
 
         activeStack.push(entryFileIndex);
@@ -1348,13 +1359,56 @@ public final class AnvilShaderpackLoader {
         }
     }
 
+    private static int findDrawbufferLocationJava(JavaPass1State pass1, int slot) {
+        int cnt = Math.min(pass1.drawbuffersCount, 8);
+        for (int idx = 0; idx < cnt; idx++) {
+            if (pass1.renderTargets[idx] == slot) {
+                return idx;
+            }
+        }
+        return -1;
+    }
+
+    private static void emitFragOutputsJava(
+        StringBuilder out,
+        JavaPass1State pass1,
+        boolean pulledTerrain,
+        boolean forceDefaultZero
+    ) {
+        int effMask = (forceDefaultZero && pass1.fragOutputsMask == 0) ? 1 : pass1.fragOutputsMask;
+        if (pulledTerrain) {
+            for (int k = 0; k < 8; k++) {
+                if ((effMask & (1 << k)) != 0) {
+                    out.append("vec4 anvil_fragData").append(k).append(" = vec4(0.0);\n");
+                }
+            }
+            return;
+        }
+        int seqLoc = 0;
+        for (int k = 0; k < 8; k++) {
+            if ((effMask & (1 << k)) != 0) {
+                if (pass1.drawbuffersCount > 0) {
+                    int loc = findDrawbufferLocationJava(pass1, k);
+                    if (loc >= 0) {
+                        out.append("layout(location = ").append(loc).append(") out vec4 anvil_fragData").append(k).append(";\n");
+                    } else {
+                        out.append("vec4 anvil_fragData").append(k).append(" = vec4(0.0);\n");
+                    }
+                } else {
+                    out.append("layout(location = ").append(seqLoc).append(") out vec4 anvil_fragData").append(k).append(";\n");
+                    seqLoc++;
+                }
+            }
+        }
+    }
+
     private static void emitAdaptedHeaderV3(
         StringBuilder out,
         int targetVersion,
         int stageKind,
-        int fragOutputsMask,
-        Map<String, UniformField> looseUniforms
+        JavaPass1State pass1
     ) {
+        Map<String, UniformField> looseUniforms = pass1.looseUniforms;
         out.append("#version ").append(targetVersion).append('\n');
         out.append("layout(std140, binding = 0) uniform AnvilIrisBuiltins {\n");
         out.append("    mat4 anvil_ModelViewMatrix;\n");
@@ -1365,12 +1419,19 @@ public final class AnvilShaderpackLoader {
         out.append("    vec3 anvil_CameraPosition;\n");
         out.append("    float anvil_FrameTimeCounter;\n");
         out.append("};\n");
+        out.append("const mat4 anvil_TextureMatrix[8] = mat4[8](mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0));\n");
         out.append("#define gl_ModelViewMatrix anvil_ModelViewMatrix\n");
         out.append("#define gl_ProjectionMatrix anvil_ProjectionMatrix\n");
         out.append("#define gl_ModelViewProjectionMatrix anvil_ModelViewProjectionMatrix\n");
+        out.append("#define gl_ModelViewMatrixInverse inverse(anvil_ModelViewMatrix)\n");
+        out.append("#define gl_ProjectionMatrixInverse inverse(anvil_ProjectionMatrix)\n");
+        out.append("#define gl_ModelViewProjectionMatrixInverse inverse(anvil_ProjectionMatrix * anvil_ModelViewMatrix)\n");
         out.append("#define gl_NormalMatrix anvil_NormalMatrix\n");
+        out.append("#define gl_TextureMatrix anvil_TextureMatrix\n");
         out.append("vec4 anvil_shadow2D(sampler2DShadow s, vec3 c) { return vec4(texture(s, c)); }\n");
         out.append("vec4 anvil_shadow2DLod(sampler2DShadow s, vec3 c, float l) { return vec4(textureLod(s, c, l)); }\n");
+        out.append("vec4 anvil_shadow2DProj(sampler2DShadow s, vec4 c) { return vec4(textureProj(s, c)); }\n");
+        out.append("vec4 anvil_shadow2DProjLod(sampler2DShadow s, vec4 c, float l) { return vec4(textureProjLod(s, c, l)); }\n");
 
         if (stageKind == ShaderLayouts.ANVIL_SHADER_STAGE_VERTEX) {
             out.append("layout(location = 0) in vec4 anvil_in_Position;\n");
@@ -1383,14 +1444,14 @@ public final class AnvilShaderpackLoader {
             out.append("#define gl_Normal anvil_in_Normal\n");
             out.append("#define gl_MultiTexCoord0 anvil_in_TexCoord0\n");
             out.append("#define gl_MultiTexCoord1 anvil_in_TexCoord1\n");
+            out.append("#define gl_MultiTexCoord2 vec4(0.0, 0.0, 0.0, 1.0)\n");
+            out.append("#define gl_MultiTexCoord3 vec4(0.0, 0.0, 0.0, 1.0)\n");
+            out.append("#define gl_SecondaryColor vec4(0.0, 0.0, 0.0, 1.0)\n");
+            out.append("#define gl_FogCoord 0.0\n");
             out.append("#define ftransform() (anvil_ModelViewProjectionMatrix * anvil_in_Position)\n");
         } else {
             out.append("#define gl_Color vec4(1.0, 1.0, 1.0, 1.0)\n");
-            for (int k = 0; k < 8; k++) {
-                if ((fragOutputsMask & (1 << k)) != 0) {
-                    out.append("layout(location = ").append(k).append(") out vec4 anvil_fragData").append(k).append(";\n");
-                }
-            }
+            emitFragOutputsJava(out, pass1, false, false);
         }
 
         if (!looseUniforms.isEmpty()) {
@@ -1407,9 +1468,9 @@ public final class AnvilShaderpackLoader {
         int targetVersion,
         int stageKind,
         int flags,
-        int fragOutputsMask,
-        Map<String, UniformField> looseUniforms
+        JavaPass1State pass1
     ) {
+        Map<String, UniformField> looseUniforms = pass1.looseUniforms;
         out.append("#version ").append(targetVersion).append('\n');
         out.append("layout(std140, binding = 0) uniform AnvilIrisBuiltins {\n");
         out.append("    mat4 anvil_ModelViewMatrix;\n");
@@ -1425,17 +1486,26 @@ public final class AnvilShaderpackLoader {
         out.append("    vec3 anvil_SunPosition;\n");
         out.append("    float anvil_ShadowBias;\n");
         out.append("};\n");
+        out.append("const mat4 anvil_TextureMatrix[8] = mat4[8](mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0));\n");
         out.append("#define gl_ModelViewMatrix anvil_ModelViewMatrix\n");
         out.append("#define gl_ProjectionMatrix anvil_ProjectionMatrix\n");
         out.append("#define gl_ModelViewProjectionMatrix anvil_ModelViewProjectionMatrix\n");
+        out.append("#define gl_ModelViewMatrixInverse anvil_GbufferModelViewInverse\n");
+        out.append("#define gl_ProjectionMatrixInverse anvil_GbufferProjectionInverse\n");
+        out.append("#define gl_ModelViewProjectionMatrixInverse inverse(anvil_ProjectionMatrix * anvil_ModelViewMatrix)\n");
         out.append("#define gl_NormalMatrix anvil_NormalMatrix\n");
+        out.append("#define gl_TextureMatrix anvil_TextureMatrix\n");
 
         if ((flags & ShaderLayouts.ANVIL_SHADER_V4_FLAG_LOWER_SHADOW_SAMPLER) != 0) {
             out.append("vec4 anvil_shadow2D(sampler2D s, vec3 c) { return vec4(c.z >= texture(s, c.xy).r - anvil_ShadowBias ? 1.0 : 0.0); }\n");
             out.append("vec4 anvil_shadow2DLod(sampler2D s, vec3 c, float l) { return vec4(c.z >= textureLod(s, c.xy, l).r - anvil_ShadowBias ? 1.0 : 0.0); }\n");
+            out.append("vec4 anvil_shadow2DProj(sampler2D s, vec4 c) { vec3 p = c.xyz / max(c.w, 1e-6); return anvil_shadow2D(s, p); }\n");
+            out.append("vec4 anvil_shadow2DProjLod(sampler2D s, vec4 c, float l) { vec3 p = c.xyz / max(c.w, 1e-6); return anvil_shadow2DLod(s, p, l); }\n");
         } else {
             out.append("vec4 anvil_shadow2D(sampler2DShadow s, vec3 c) { return vec4(texture(s, c)); }\n");
             out.append("vec4 anvil_shadow2DLod(sampler2DShadow s, vec3 c, float l) { return vec4(textureLod(s, c, l)); }\n");
+            out.append("vec4 anvil_shadow2DProj(sampler2DShadow s, vec4 c) { return vec4(textureProj(s, c)); }\n");
+            out.append("vec4 anvil_shadow2DProjLod(sampler2DShadow s, vec4 c, float l) { return vec4(textureProjLod(s, c, l)); }\n");
         }
 
         if (stageKind == ShaderLayouts.ANVIL_SHADER_STAGE_VERTEX) {
@@ -1509,16 +1579,19 @@ public final class AnvilShaderpackLoader {
             }
         } else {
             out.append("#define gl_Color vec4(1.0, 1.0, 1.0, 1.0)\n");
-            int effMask = fragOutputsMask == 0 ? 1 : fragOutputsMask;
-            for (int k = 0; k < 8; k++) {
-                if ((effMask & (1 << k)) != 0) {
-                    if ((flags & ShaderLayouts.ANVIL_SHADER_V4_FLAG_PULLED_TERRAIN_PASS) != 0) {
-                        out.append("vec4 anvil_fragData").append(k).append(" = vec4(0.0);\n");
-                    } else {
-                        out.append("layout(location = ").append(k).append(") out vec4 anvil_fragData").append(k).append(";\n");
-                    }
-                }
-            }
+            emitFragOutputsJava(
+                out,
+                pass1,
+                (flags & ShaderLayouts.ANVIL_SHADER_V4_FLAG_PULLED_TERRAIN_PASS) != 0,
+                true
+            );
+        }
+
+        if (stageKind == ShaderLayouts.ANVIL_SHADER_STAGE_VERTEX) {
+            out.append("#define gl_MultiTexCoord2 vec4(0.0, 0.0, 0.0, 1.0)\n");
+            out.append("#define gl_MultiTexCoord3 vec4(0.0, 0.0, 0.0, 1.0)\n");
+            out.append("#define gl_SecondaryColor vec4(0.0, 0.0, 0.0, 1.0)\n");
+            out.append("#define gl_FogCoord 0.0\n");
         }
 
         if (!looseUniforms.isEmpty()) {

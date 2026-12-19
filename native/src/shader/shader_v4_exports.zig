@@ -312,6 +312,192 @@ test "shader_v4 reflects std140 uniforms and sampler masks, lowers shadow2D and 
     try std.testing.expect(layout.unsupported_feature_flags != 0);
 }
 
+test "shader_v4 handles SEUS conditionals, 160 uniforms, legacy varyings, shadow2DProj, and sequential DRAWBUFFERS" {
+    const alloc = std.testing.allocator;
+
+    const p_cfg = "shaders/lib/cfg.glsl";
+    const d_cfg =
+        "#define ENABLE_ACTIVE 1\r\n" ++
+        "#define QUALITY 3\r\n" ++
+        "#define TEMP_OFF 1\r\n" ++
+        "#undef TEMP_OFF\r\n";
+
+    var big_inc: std.ArrayList(u8) = .empty;
+    defer big_inc.deinit(alloc);
+    for (0..160) |idx| {
+        var ubuf: [64]u8 = undefined;
+        const uline = try std.fmt.bufPrint(&ubuf, "uniform float u_seus_{d};\n", .{idx});
+        try big_inc.appendSlice(alloc, uline);
+    }
+    const pad_line = "float seus_pad_helper(float x) { return x * 1.0001 + 0.0002; }\n";
+    while (big_inc.items.len < 205 * 1024) {
+        try big_inc.appendSlice(alloc, pad_line);
+    }
+
+    const p_inc = "shaders/lib/big.glsl";
+    const d_inc = big_inc.items;
+
+    const p_vsh = "shaders/composite.vsh";
+    const d_vsh =
+        "#version 120\r\n" ++
+        "#include \"/lib/cfg.glsl\"\r\n" ++
+        "attribute vec4 mc_Entity, at_tangent;\r\n" ++
+        "varying vec4 texcoord, lmcoord;\r\n" ++
+        "void main() {\r\n" ++
+        "    texcoord = gl_TextureMatrix[0] * gl_MultiTexCoord0 + mc_Entity * 0.0 + at_tangent * 0.0;\r\n" ++
+        "    lmcoord = gl_MultiTexCoord1 + gl_MultiTexCoord2 * 0.0 + gl_MultiTexCoord3 * 0.0;\r\n" ++
+        "    gl_TexCoord[0] = texcoord;\r\n" ++
+        "    gl_Position = gl_ProjectionMatrixInverse * gl_ModelViewMatrixInverse * ftransform();\r\n" ++
+        "}\r\n";
+
+    const p_fsh = "shaders/composite.fsh";
+    const d_fsh =
+        "#version 120\r\n" ++
+        "#include \"/lib/cfg.glsl\"\r\n" ++
+        "#include \"/lib/big.glsl\"\r\n" ++
+        "#if 0\r\n" ++
+        "#include \"/lib/nonexistent_dead.glsl\"\r\n" ++
+        "void deadPtgi() { imageStore(img0, ivec2(0), vec4(1.0)); }\r\n" ++
+        "#endif\r\n" ++
+        "#ifdef ENABLE_PTGI_COMPUTE\r\n" ++
+        "#include \"/lib/missing_ptgi_compute.glsl\"\r\n" ++
+        "layout(local_size_x = 8) in;\r\n" ++
+        "#endif\r\n" ++
+        "#ifdef TEMP_OFF\r\n" ++
+        "void deadUndef() { EmitVertex(); }\r\n" ++
+        "#endif\r\n" ++
+        "#if defined(ENABLE_ACTIVE) && (QUALITY >= 2 && QUALITY < 5)\r\n" ++
+        "uniform sampler2DShadow shadowtex0;\r\n" ++
+        "#else\r\n" ++
+        "#include \"/lib/also_missing.glsl\"\r\n" ++
+        "#endif\r\n" ++
+        "varying vec4 texcoord, lmcoord;\r\n" ++
+        "\x2f\x2a DRAWBUFFERS:035 \x2a\x2f\r\n" ++
+        "void main() {\r\n" ++
+        "    float s = shadow2DProj(shadowtex0, vec4(gl_TexCoord[0].xy, 0.5, 1.0)).r;\r\n" ++
+        "    float sl = shadow2DProjLod(shadowtex0, vec4(texcoord.xy, 0.5, 1.0), 0.0).r;\r\n" ++
+        "    vec4 c = vec4(s + sl + u_seus_0 + u_seus_159, 0.0, 0.0, 1.0) + lmcoord * 0.0;\r\n" ++
+        "    gl_FragData[0] = c;\r\n" ++
+        "    gl_FragData[3] = c;\r\n" ++
+        "    gl_FragData[5] = c;\r\n" ++
+        "}\r\n";
+
+    var blob: std.ArrayList(u8) = .empty;
+    defer blob.deinit(alloc);
+
+    var entries: [4]shader_exports.ShaderFileEntry = undefined;
+    const items = [_]struct { p: []const u8, d: []const u8 }{
+        .{ .p = p_cfg, .d = d_cfg },
+        .{ .p = p_inc, .d = d_inc },
+        .{ .p = p_vsh, .d = d_vsh },
+        .{ .p = p_fsh, .d = d_fsh },
+    };
+    for (items, 0..) |it, i| {
+        const p_off: u32 = @intCast(blob.items.len);
+        try blob.appendSlice(alloc, it.p);
+        const d_off: u32 = @intCast(blob.items.len);
+        try blob.appendSlice(alloc, it.d);
+        entries[i] = .{
+            .path_offset = p_off,
+            .path_len = @intCast(it.p.len),
+            .data_offset = d_off,
+            .data_len = @intCast(it.d.len),
+        };
+    }
+
+    const out_glsl = try alloc.alloc(u8, 512 * 1024);
+    defer alloc.free(out_glsl);
+    const uniforms = try alloc.alloc(ShaderUniformVar, 512);
+    defer alloc.free(uniforms);
+    const names_buf = try alloc.alloc(u8, 16384);
+    defer alloc.free(names_buf);
+
+    var out_len: u32 = 0;
+    var directives: shader_exports.ShaderDirectives = undefined;
+    var layout: ShaderProgramLayoutV4 = undefined;
+    var stats: shader_exports.ShaderStats = undefined;
+
+    const fsh_cfg: shader_exports.ShaderPreprocessConfig = .{
+        .entry_file_index = 3,
+        .stage_kind = @intFromEnum(shader_exports.ShaderStageKind.fragment),
+        .max_include_depth = 32,
+        .target_glsl_version = 450,
+        .flags = shader_exports.ANVIL_SHADER_FLAG_ADAPT_LEGACY_GLSL | ANVIL_SHADER_V4_FLAG_LOWER_SHADOW_SAMPLER,
+        .fault_mode = @intFromEnum(shader_exports.ShaderFaultMode.none),
+    };
+
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        anvil_shader_preprocess_glsl_v4(
+            blob.items.ptr,
+            @intCast(blob.items.len),
+            &entries,
+            entries.len,
+            &fsh_cfg,
+            out_glsl.ptr,
+            @intCast(out_glsl.len),
+            &out_len,
+            &directives,
+            &layout,
+            uniforms.ptr,
+            @intCast(uniforms.len),
+            names_buf.ptr,
+            @intCast(names_buf.len),
+            &stats,
+        ),
+    );
+
+    const fsh_src = out_glsl[0..out_len];
+    try std.testing.expectEqual(@as(u32, 160), layout.uniform_var_count);
+    try std.testing.expectEqual(@as(u32, 0), layout.unsupported_feature_flags);
+    try std.testing.expect(std.mem.indexOf(u8, fsh_src, "layout(location = 0) out vec4 anvil_fragData0;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fsh_src, "layout(location = 1) out vec4 anvil_fragData3;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fsh_src, "layout(location = 2) out vec4 anvil_fragData5;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fsh_src, "anvil_shadow2DProj") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fsh_src, "anvil_shadow2DProjLod") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fsh_src, "layout(location = 0) in vec4 texcoord;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fsh_src, "layout(location = 1) in vec4 lmcoord;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fsh_src, "anvil_TexCoord[8]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, fsh_src, "deadPtgi") == null);
+    try std.testing.expect(std.mem.indexOf(u8, fsh_src, "deadUndef") == null);
+    try std.testing.expect(out_len > 200 * 1024);
+
+    const vsh_cfg: shader_exports.ShaderPreprocessConfig = .{
+        .entry_file_index = 2,
+        .stage_kind = @intFromEnum(shader_exports.ShaderStageKind.vertex),
+        .max_include_depth = 32,
+        .target_glsl_version = 450,
+        .flags = shader_exports.ANVIL_SHADER_FLAG_ADAPT_LEGACY_GLSL | ANVIL_SHADER_V4_FLAG_LOWER_SHADOW_SAMPLER,
+        .fault_mode = @intFromEnum(shader_exports.ShaderFaultMode.none),
+    };
+    try std.testing.expectEqual(
+        @intFromEnum(abi.ErrorCode.ok),
+        anvil_shader_preprocess_glsl_v4(
+            blob.items.ptr,
+            @intCast(blob.items.len),
+            &entries,
+            entries.len,
+            &vsh_cfg,
+            out_glsl.ptr,
+            @intCast(out_glsl.len),
+            &out_len,
+            &directives,
+            &layout,
+            uniforms.ptr,
+            @intCast(uniforms.len),
+            names_buf.ptr,
+            @intCast(names_buf.len),
+            &stats,
+        ),
+    );
+    const vsh_src = out_glsl[0..out_len];
+    try std.testing.expect(std.mem.indexOf(u8, vsh_src, "layout(location = 5) in vec4 mc_Entity;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, vsh_src, "layout(location = 6) in vec4 at_tangent;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, vsh_src, "layout(location = 0) out vec4 texcoord;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, vsh_src, "layout(location = 1) out vec4 lmcoord;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, vsh_src, "anvil_TexCoord[8]") != null);
+}
+
 test {
     std.testing.refAllDecls(@This());
 }

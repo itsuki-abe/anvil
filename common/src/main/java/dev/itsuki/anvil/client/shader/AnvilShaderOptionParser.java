@@ -141,6 +141,10 @@ public final class AnvilShaderOptionParser {
 
     public static ParsedPackOptions parse(AnvilShaderpackSource source) {
         Objects.requireNonNull(source, "source");
+        ParsedPackOptions cached = source.cachedOptions();
+        if (cached != null) {
+            return cached;
+        }
         Map<String, String> props = AnvilShaderpackLoader.parsePropertiesJava(source.propertiesUtf8());
 
         Set<String> sliders = parseTokenSet(props.get("sliders"));
@@ -188,7 +192,7 @@ public final class AnvilShaderOptionParser {
             scanGlslOptions(content, sliders, options, formatConstants);
         }
 
-        return new ParsedPackOptions(
+        ParsedPackOptions result = new ParsedPackOptions(
             Collections.unmodifiableMap(options),
             Collections.unmodifiableList(rootScreen),
             Collections.unmodifiableMap(subScreens),
@@ -198,6 +202,8 @@ public final class AnvilShaderOptionParser {
             Collections.unmodifiableMap(langJa),
             Collections.unmodifiableMap(formatConstants)
         );
+        source.setCachedOptions(result);
+        return result;
     }
 
     public static Map<String, String> parseLangFile(byte[] utf8) {

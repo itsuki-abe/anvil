@@ -287,7 +287,7 @@ public final class AnvilShaderPipelineController {
                 return currentStatus;
             }
 
-            int unsupported = compiled.combinedUnsupportedFeatureFlags();
+            int unsupported = combinedActivePostPassUnsupportedFlags(source, compiled);
             if (unsupported != 0) {
                 activeCompiledPack = null;
                 activePackSource = null;
@@ -415,6 +415,49 @@ public final class AnvilShaderPipelineController {
                 LOGGER.warn("Shaderpack {} failed during GPU execution; falling back to Vanilla", pack.packName(), ex);
             }
         }
+    }
+
+    private static int combinedActivePostPassUnsupportedFlags(AnvilShaderpackSource source, AnvilCompiledShaderpack pack) {
+        int mask = 0;
+        mask |= unsupportedFlagsForStem(source, pack, "shaders/final");
+        mask |= unsupportedFlagsForStem(source, pack, "shaders/begin");
+        mask |= unsupportedFlagsForStem(source, pack, "shaders/prepare");
+        mask |= unsupportedFlagsForStem(source, pack, "shaders/deferred");
+        mask |= unsupportedFlagsForStem(source, pack, "shaders/composite");
+        for (int i = 1; i <= 7; i++) {
+            mask |= unsupportedFlagsForStem(source, pack, "shaders/begin" + i);
+            mask |= unsupportedFlagsForStem(source, pack, "shaders/prepare" + i);
+        }
+        for (int i = 1; i <= 15; i++) {
+            mask |= unsupportedFlagsForStem(source, pack, "shaders/deferred" + i);
+            mask |= unsupportedFlagsForStem(source, pack, "shaders/composite" + i);
+        }
+        return mask;
+    }
+
+    private static int unsupportedFlagsForStem(AnvilShaderpackSource source, AnvilCompiledShaderpack pack, String stem) {
+        if (!hasPair(pack, stem)) {
+            return 0;
+        }
+        int mask = 0;
+        PreprocessedStage vsh = pack.stages().get(stem + ".vsh");
+        PreprocessedStage fsh = pack.stages().get(stem + ".fsh");
+        if (vsh != null && vsh.layoutV4() != null) {
+            mask |= vsh.layoutV4().unsupportedFeatureFlags();
+        }
+        if (fsh != null && fsh.layoutV4() != null) {
+            mask |= fsh.layoutV4().unsupportedFeatureFlags();
+        }
+        if (source.findFileIndex(stem + ".gsh") >= 0) {
+            mask |= ShaderLayouts.ANVIL_SHADER_UNSUPPORTED_GEOMETRY;
+        }
+        if (source.findFileIndex(stem + ".tcs") >= 0 || source.findFileIndex(stem + ".tes") >= 0) {
+            mask |= ShaderLayouts.ANVIL_SHADER_UNSUPPORTED_TESSELLATION;
+        }
+        if (source.findFileIndex(stem + ".csh") >= 0) {
+            mask |= ShaderLayouts.ANVIL_SHADER_UNSUPPORTED_COMPUTE;
+        }
+        return mask;
     }
 
     private static boolean hasExecutablePostPass(AnvilCompiledShaderpack pack) {
