@@ -20,18 +20,6 @@ public final class AnvilDynamicFpsController {
         return DYNAMIC_FPS_LOADED;
     }
 
-    private static int configuredMinimizedFps() {
-        return Math.max(1, AnvilConfigHolder.get().minimizedFps());
-    }
-
-    private static int configuredUnfocusedFps() {
-        return Math.max(1, AnvilConfigHolder.get().unfocusedFps());
-    }
-
-    private static int configuredHoveredFps() {
-        return Math.max(1, AnvilConfigHolder.get().hoveredFps());
-    }
-
     public static boolean isBypassed() {
         return DYNAMIC_FPS_LOADED
             || System.getProperty("fabric.client.gametest") != null
@@ -46,16 +34,6 @@ public final class AnvilDynamicFpsController {
         boolean iconified,
         boolean focused
     ) {
-        return resolveFramerateLimit(userFramerateLimit, vanillaLimit, iconified, focused, false);
-    }
-
-    public static int resolveFramerateLimit(
-        int userFramerateLimit,
-        int vanillaLimit,
-        boolean iconified,
-        boolean focused,
-        boolean hovered
-    ) {
         if (isBypassed()) {
             return vanillaLimit;
         }
@@ -65,7 +43,7 @@ public final class AnvilDynamicFpsController {
             vanillaLimit,
             iconified,
             focused,
-            hovered,
+            false,
             true,
             false,
             false,

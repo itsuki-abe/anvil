@@ -3,6 +3,9 @@ client.gui.FogRendererMixin
 client.gui.HudOverlayMixin
 client.gui.LeavesBlockMixin
 client.gui.LevelRendererCloudsMixin
+client.gui.LevelRendererDeferChunkMixin
+client.gui.LevelRendererTranslucentResortMixin
+client.gui.SectionRenderDispatcherThreadCapMixin
 client.gui.SoundEngineVolumeMixin
 client.gui.VideoSettingsScreenMixin
 client.gui.WeatherEffectRendererMixin

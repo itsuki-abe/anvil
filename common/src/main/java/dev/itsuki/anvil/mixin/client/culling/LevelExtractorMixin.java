@@ -284,6 +284,17 @@ public abstract class LevelExtractorMixin implements AnvilLevelExtractorCullAcce
                     continue;
                 }
 
+                int maxCullDist = dev.itsuki.anvil.config.AnvilConfigHolder.get().entityCullingMaxDistance();
+                if (maxCullDist > 0) {
+                    double dx = entity.getX() - camX;
+                    double dy = entity.getY() - camY;
+                    double dz = entity.getZ() - camZ;
+                    double maxDistSq = (double) maxCullDist * (double) maxCullDist;
+                    if ((dx * dx + dy * dy + dz * dz) > maxDistSq) {
+                        continue;
+                    }
+                }
+
                 AABB box = rendererAcc.anvil$invokeGetBoundingBoxForCulling(entity, partialTick);
                 double minX = box.minX;
                 double minY = box.minY;
