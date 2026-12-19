@@ -1,3 +1,5 @@
 ShaderManagerMixin
 GlslCompilerMixin
 LevelRendererShaderMixin
+OptionsShaderKeysMixin
+MinecraftShaderKeyTickMixin

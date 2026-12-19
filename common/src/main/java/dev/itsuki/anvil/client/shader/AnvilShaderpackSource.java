@@ -33,19 +33,25 @@ public final class AnvilShaderpackSource {
     private final byte[] propertiesUtf8;
     private final List<FileEntrySlice> files;
     private final byte[] blobUtf8;
+    private final Map<String, byte[]> langFiles;
+    private final Map<String, byte[]> textureFiles;
 
     private AnvilShaderpackSource(
         String packName,
         Path sourcePath,
         byte[] propertiesUtf8,
         List<FileEntrySlice> files,
-        byte[] blobUtf8
+        byte[] blobUtf8,
+        Map<String, byte[]> langFiles,
+        Map<String, byte[]> textureFiles
     ) {
         this.packName = packName;
         this.sourcePath = sourcePath;
         this.propertiesUtf8 = propertiesUtf8;
         this.files = files;
         this.blobUtf8 = blobUtf8;
+        this.langFiles = langFiles;
+        this.textureFiles = textureFiles;
     }
 
     public static AnvilShaderpackSource fromMap(String packName, Path sourcePath, Map<String, byte[]> entries) {
@@ -54,6 +60,8 @@ public final class AnvilShaderpackSource {
 
         byte[] props = null;
         List<Map.Entry<String, byte[]>> shaderFiles = new ArrayList<>();
+        Map<String, byte[]> langMap = new LinkedHashMap<>();
+        Map<String, byte[]> texMap = new LinkedHashMap<>();
         for (Map.Entry<String, byte[]> entry : entries.entrySet()) {
             String norm = normalizeEntryPath(entry.getKey());
             if (norm.isEmpty()) {
@@ -61,6 +69,14 @@ public final class AnvilShaderpackSource {
             }
             if ("shaders/shaders.properties".equals(norm) || "shaders.properties".equals(norm)) {
                 props = entry.getValue();
+                continue;
+            }
+            if (isLangFile(norm)) {
+                langMap.put(norm.toLowerCase(Locale.ROOT), entry.getValue().clone());
+                continue;
+            }
+            if (isTextureFile(norm)) {
+                texMap.put(norm, entry.getValue().clone());
                 continue;
             }
             if (isShaderTextFile(norm)) {
@@ -86,7 +102,53 @@ public final class AnvilShaderpackSource {
             sourcePath,
             props != null ? props.clone() : new byte[0],
             Collections.unmodifiableList(slices),
-            blob.toByteArray()
+            blob.toByteArray(),
+            Collections.unmodifiableMap(langMap),
+            Collections.unmodifiableMap(texMap)
+        );
+    }
+
+    public static AnvilShaderpackSource withReplacedFiles(
+        AnvilShaderpackSource base,
+        Map<String, byte[]> replacedShaderFiles
+    ) {
+        Objects.requireNonNull(base, "base");
+        Objects.requireNonNull(replacedShaderFiles, "replacedShaderFiles");
+
+        List<Map.Entry<String, byte[]>> shaderFiles = new ArrayList<>(base.files.size());
+        for (int i = 0; i < base.files.size(); i++) {
+            FileEntrySlice f = base.files.get(i);
+            byte[] replacement = replacedShaderFiles.get(f.path());
+            if (replacement != null) {
+                shaderFiles.add(Map.entry(f.path(), replacement));
+            } else {
+                byte[] orig = new byte[f.dataLen()];
+                System.arraycopy(base.blobUtf8, f.dataOffset(), orig, 0, f.dataLen());
+                shaderFiles.add(Map.entry(f.path(), orig));
+            }
+        }
+        shaderFiles.sort(Comparator.comparing(Map.Entry::getKey));
+
+        ByteArrayOutputStream blob = new ByteArrayOutputStream();
+        List<FileEntrySlice> slices = new ArrayList<>(shaderFiles.size());
+        for (Map.Entry<String, byte[]> entry : shaderFiles) {
+            byte[] pathBytes = entry.getKey().getBytes(StandardCharsets.UTF_8);
+            byte[] dataBytes = entry.getValue();
+            int pOff = blob.size();
+            blob.writeBytes(pathBytes);
+            int dOff = blob.size();
+            blob.writeBytes(dataBytes);
+            slices.add(new FileEntrySlice(entry.getKey(), pOff, pathBytes.length, dOff, dataBytes.length));
+        }
+
+        return new AnvilShaderpackSource(
+            base.packName,
+            base.sourcePath,
+            base.propertiesUtf8.clone(),
+            Collections.unmodifiableList(slices),
+            blob.toByteArray(),
+            base.langFiles,
+            base.textureFiles
         );
     }
 
@@ -114,6 +176,8 @@ public final class AnvilShaderpackSource {
                 String norm = normalizeEntryPath(ze.getName());
                 if ("shaders/shaders.properties".equals(norm)
                     || "shaders.properties".equals(norm)
+                    || isLangFile(norm)
+                    || isTextureFile(norm)
                     || isShaderTextFile(norm)) {
                     try (InputStream in = zf.getInputStream(ze)) {
                         entries.put(norm, in.readAllBytes());
@@ -133,6 +197,8 @@ public final class AnvilShaderpackSource {
                 String norm = normalizeEntryPath(rel);
                 if ("shaders/shaders.properties".equals(norm)
                     || "shaders.properties".equals(norm)
+                    || isLangFile(norm)
+                    || isTextureFile(norm)
                     || isShaderTextFile(norm)) {
                     entries.put(norm, Files.readAllBytes(file));
                 }
@@ -154,6 +220,16 @@ public final class AnvilShaderpackSource {
             s = s.substring(shadersIdx);
         }
         return s;
+    }
+
+    private static boolean isLangFile(String path) {
+        String lower = path.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".lang") && lower.contains("lang/");
+    }
+
+    private static boolean isTextureFile(String path) {
+        String lower = path.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".png");
     }
 
     private static boolean isShaderTextFile(String path) {
@@ -186,6 +262,37 @@ public final class AnvilShaderpackSource {
 
     public byte[] blobUtf8() {
         return blobUtf8;
+    }
+
+    public Map<String, byte[]> langFiles() {
+        return langFiles;
+    }
+
+    public Map<String, byte[]> textureFiles() {
+        return textureFiles;
+    }
+
+    public byte[] findTextureBytes(String rawPath) {
+        if (rawPath == null || rawPath.isBlank()) {
+            return null;
+        }
+        String norm = normalizeEntryPath(rawPath);
+        byte[] direct = textureFiles.get(norm);
+        if (direct != null) {
+            return direct;
+        }
+        direct = textureFiles.get("shaders/" + norm);
+        if (direct != null) {
+            return direct;
+        }
+        String lower = norm.toLowerCase(Locale.ROOT);
+        for (Map.Entry<String, byte[]> e : textureFiles.entrySet()) {
+            String keyLower = e.getKey().toLowerCase(Locale.ROOT);
+            if (keyLower.equals(lower) || keyLower.equals("shaders/" + lower) || keyLower.endsWith("/" + lower)) {
+                return e.getValue();
+            }
+        }
+        return null;
     }
 
     public int findFileIndex(String candidatePath) {
