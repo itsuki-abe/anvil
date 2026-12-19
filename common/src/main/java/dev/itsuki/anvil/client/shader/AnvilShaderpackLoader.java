@@ -1067,6 +1067,7 @@ public final class AnvilShaderpackLoader {
         int sampledDepthtexMask;
         int sampledShadowtexMask;
         int unsupportedFeatureFlags;
+        final StringBuilder hoistedExtensions = new StringBuilder();
         final Map<String, UniformField> looseUniforms = new LinkedHashMap<>();
         final Map<String, Integer> varyings = new LinkedHashMap<>();
 
@@ -1265,6 +1266,51 @@ public final class AnvilShaderpackLoader {
         }
     }
 
+    private static final Set<String> CORE_IN_450_EXTENSIONS = Set.of(
+        "GL_ARB_shader_texture_lod",
+        "GL_EXT_gpu_shader4",
+        "GL_ARB_gpu_shader5",
+        "GL_ARB_explicit_attrib_location",
+        "GL_ARB_shading_language_420pack",
+        "GL_ARB_uniform_buffer_object",
+        "GL_ARB_draw_buffers",
+        "GL_ARB_texture_rg",
+        "GL_ARB_texture_float",
+        "GL_ARB_framebuffer_object",
+        "GL_ARB_shading_language_packing",
+        "GL_ARB_arrays_of_arrays",
+        "GL_ARB_derivative_control",
+        "GL_ARB_shader_image_load_store",
+        "GL_ARB_shader_storage_buffer_object"
+    );
+
+    private static void recordHoistedExtension(String rest, JavaPass1State state) {
+        String s = trimHorizontal(rest);
+        if (s.isEmpty()) {
+            return;
+        }
+        int nameEnd = 0;
+        while (nameEnd < s.length()) {
+            char ch = s.charAt(nameEnd);
+            if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_') {
+                nameEnd++;
+            } else {
+                break;
+            }
+        }
+        String extName = s.substring(0, nameEnd);
+        if (extName.isEmpty() || CORE_IN_450_EXTENSIONS.contains(extName)) {
+            return;
+        }
+        if (state.hoistedExtensions.indexOf(extName) >= 0) {
+            return;
+        }
+        if (state.hoistedExtensions.length() + 11 + s.length() + 1 > 2048) {
+            return;
+        }
+        state.hoistedExtensions.append("#extension ").append(s).append('\n');
+    }
+
     private static void parseExtensionDirective(String rest, JavaPass1State state) {
         String s = trimHorizontal(rest);
         if (s.contains("geometry_shader")) {
@@ -1279,6 +1325,7 @@ public final class AnvilShaderpackLoader {
         if (s.contains("ray_tracing") || s.contains("ray_query") || s.contains("mesh_shader")) {
             state.unsupportedFeatureFlags |= ShaderLayouts.ANVIL_SHADER_UNSUPPORTED_EXT;
         }
+        recordHoistedExtension(s, state);
     }
 
     private static void scanUnsupportedTokens(String trimmed, JavaPass1State state) {
@@ -1331,7 +1378,7 @@ public final class AnvilShaderpackLoader {
                     activeStack.pop();
                     continue;
                 }
-                if (startsWithKeyword(afterHash, "version")) {
+                if (startsWithKeyword(afterHash, "version") || startsWithKeyword(afterHash, "extension")) {
                     if (!state.doAdapt) {
                         out.append(rawLine).append('\n');
                     }
@@ -1419,6 +1466,9 @@ public final class AnvilShaderpackLoader {
     ) {
         Map<String, UniformField> looseUniforms = pass1.looseUniforms;
         out.append("#version ").append(targetVersion).append('\n');
+        if (!pass1.hoistedExtensions.isEmpty()) {
+            out.append(pass1.hoistedExtensions);
+        }
         out.append("struct anvil_FogParameters {\n");
         out.append("    vec4 color;\n");
         out.append("    float density;\n");
@@ -1491,6 +1541,9 @@ public final class AnvilShaderpackLoader {
     ) {
         Map<String, UniformField> looseUniforms = pass1.looseUniforms;
         out.append("#version ").append(targetVersion).append('\n');
+        if (!pass1.hoistedExtensions.isEmpty()) {
+            out.append(pass1.hoistedExtensions);
+        }
         out.append("struct anvil_FogParameters {\n");
         out.append("    vec4 color;\n");
         out.append("    float density;\n");
@@ -1534,7 +1587,6 @@ public final class AnvilShaderpackLoader {
             out.append("vec4 anvil_shadow2D(sampler2DShadow s, vec3 c) { return vec4(texture(s, c)); }\n");
             out.append("vec4 anvil_shadow2DLod(sampler2DShadow s, vec3 c, float l) { return vec4(textureLod(s, c, l)); }\n");
             out.append("vec4 anvil_shadow2DGrad(sampler2DShadow s, vec3 c, vec2 dx, vec2 dy) { return vec4(textureGrad(s, c, dx, dy)); }\n");
-        out.append("vec4 anvil_shadow2DGrad(sampler2DShadow s, vec3 c, vec2 dx, vec2 dy) { return vec4(textureGrad(s, c, dx, dy)); }\n");
             out.append("vec4 anvil_shadow2DProj(sampler2DShadow s, vec4 c) { return vec4(textureProj(s, c)); }\n");
             out.append("vec4 anvil_shadow2DProjLod(sampler2DShadow s, vec4 c, float l) { return vec4(textureProjLod(s, c, l)); }\n");
         }
@@ -1958,13 +2010,14 @@ public final class AnvilShaderpackLoader {
         String body = trimHorizontal(trimmed.substring(0, trimmed.length() - 1));
         StringBuilder quals = new StringBuilder();
         String cursor = body;
+        String expectedDir = state.stageKind == ShaderLayouts.ANVIL_SHADER_STAGE_VERTEX ? "out" : "in";
         while (true) {
             int sp = findFirstWhitespace(cursor);
             if (sp < 0) {
                 return false;
             }
             String word = cursor.substring(0, sp);
-            if ("varying".equals(word)) {
+            if ("varying".equals(word) || (state.v4Mode && expectedDir.equals(word))) {
                 cursor = trimHorizontal(cursor.substring(sp + 1));
                 break;
             }
@@ -1984,19 +2037,43 @@ public final class AnvilShaderpackLoader {
             return false;
         }
         String type = cursor.substring(0, sp);
-        String decl = trimHorizontal(cursor.substring(sp + 1));
-        int br = decl.indexOf('[');
-        String varName = br >= 0 ? trimHorizontal(decl.substring(0, br)) : decl;
+        String decls = trimHorizontal(cursor.substring(sp + 1));
         int slots = locationSlotsForType(type);
-        int loc = assignVaryingLocation(varName, slots, state);
         String dir = state.stageKind == ShaderLayouts.ANVIL_SHADER_STAGE_VERTEX ? "out" : "in";
         boolean lowerShadow = state.v4Mode && ((state.flags & ShaderLayouts.ANVIL_SHADER_V4_FLAG_LOWER_SHADOW_SAMPLER) != 0);
 
-        out.append("layout(location = ").append(loc).append(") ");
-        if (!quals.isEmpty()) {
-            out.append(quals).append(' ');
+        int start = 0;
+        int bracketDepth = 0;
+        int parenDepth = 0;
+        for (int i = 0; i <= decls.length(); i++) {
+            char ch = i < decls.length() ? decls.charAt(i) : ',';
+            if (ch == '[') {
+                bracketDepth++;
+            } else if (ch == ']') {
+                bracketDepth--;
+            } else if (ch == '(') {
+                parenDepth++;
+            } else if (ch == ')') {
+                parenDepth--;
+            } else if (ch == ',' && bracketDepth == 0 && parenDepth == 0) {
+                String decl = trimHorizontal(decls.substring(start, i));
+                int eq = decl.indexOf('=');
+                if (eq >= 0) {
+                    decl = trimHorizontal(decl.substring(0, eq));
+                }
+                if (!decl.isEmpty()) {
+                    int br = decl.indexOf('[');
+                    String varName = br >= 0 ? trimHorizontal(decl.substring(0, br)) : decl;
+                    int loc = assignVaryingLocation(varName, slots, state);
+                    out.append("layout(location = ").append(loc).append(") ");
+                    if (!quals.isEmpty()) {
+                        out.append(quals).append(' ');
+                    }
+                    out.append(dir).append(' ').append(type).append(' ').append(rewriteExpressions(decl, lowerShadow)).append(";\n");
+                }
+                start = i + 1;
+            }
         }
-        out.append(dir).append(' ').append(type).append(' ').append(rewriteExpressions(decl, lowerShadow)).append(";\n");
         return true;
     }
 
@@ -2026,7 +2103,7 @@ public final class AnvilShaderpackLoader {
                 return;
             }
             String word = cursor.substring(0, sp);
-            if ("varying".equals(word)) {
+            if ("varying".equals(word) || "in".equals(word) || "out".equals(word)) {
                 cursor = trimHorizontal(cursor.substring(sp + 1));
                 break;
             }

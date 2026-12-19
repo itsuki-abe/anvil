@@ -12,6 +12,7 @@ import dev.itsuki.anvil.client.shader.AnvilShaderOptionParser.ParsedPackOptions;
 import dev.itsuki.anvil.client.shader.AnvilShaderOptionParser.ShaderOption;
 import dev.itsuki.anvil.config.AnvilConfig;
 import dev.itsuki.anvil.config.AnvilConfigHolder;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
@@ -20,6 +21,8 @@ import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.lwjgl.system.MemoryUtil;
+import org.lwjgl.util.shaderc.Shaderc;
 
 class ShaderOptionAndPipelineTest {
     private static final String SLASH = String.valueOf((char) 47);
@@ -237,5 +240,117 @@ class ShaderOptionAndPipelineTest {
         AnvilConfigHolder.setCurrentForTest(AnvilConfig.defaults().toBuilder().shadersEnabled(false).selectedShaderpack("").build());
         System.setProperty(AnvilShaderPipelineController.SHADERPACK_PROPERTY, "override.zip");
         assertTrue(AnvilShaderPipelineController.hasWorkForFrame());
+    }
+
+    @Test
+    void javaFallbackParityStripsCoreExtAssignsBareVaryingsAndCompilesWithShaderc() {
+        String vsh = String.join(
+            "\n",
+            "#version 330 compatibility",
+            "#extension GL_ARB_shader_texture_lod : enable",
+            "out vec2 vUv, vAux;",
+            "flat out int vMatId;",
+            "void main() {",
+            "    vUv = gl_MultiTexCoord0.xy;",
+            "    vAux = vec2(0.0);",
+            "    vMatId = 1;",
+            "    gl_Position = ftransform();",
+            "}"
+        );
+        String fsh = String.join(
+            "\n",
+            "#version 330 compatibility",
+            "#extension GL_ARB_shader_texture_lod : enable",
+            "uniform sampler2DShadow shadowtex0;",
+            "uniform sampler2D colortex0;",
+            "in vec2 vUv, vAux;",
+            "flat in int vMatId;",
+            "void main() {",
+            "    float sh = shadow2DGradARB(shadowtex0, vec3(vUv, 0.5), vec2(0.001, 0.0), vec2(0.0, 0.001)).r;",
+            "    vec4 col = texture2DGradARB(colortex0, vUv + vAux, vec2(0.001, 0.0), vec2(0.0, 0.001));",
+            "    gl_FragData[0] = vec4(col.rgb * sh + gl_Fog.color.rgb * float(vMatId) * 0.0, 1.0);",
+            "}"
+        );
+
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        files.put("shaders/gbuffers_terrain.vsh", vsh.getBytes(StandardCharsets.UTF_8));
+        files.put("shaders/gbuffers_terrain.fsh", fsh.getBytes(StandardCharsets.UTF_8));
+        AnvilShaderpackSource source = AnvilShaderpackSource.fromMap("java_fallback_parity.zip", null, files);
+        int vsIdx = source.findFileIndex("shaders/gbuffers_terrain.vsh");
+        int fsIdx = source.findFileIndex("shaders/gbuffers_terrain.fsh");
+        assertTrue(vsIdx >= 0 && fsIdx >= 0);
+
+        int flags = ShaderLayouts.ANVIL_SHADER_FLAG_ADAPT_LEGACY_GLSL;
+        AnvilShaderpackLoader.PreprocessOutcomeV4 vsOut = AnvilShaderpackLoader.preprocessGlslV4Java(
+            source,
+            vsIdx,
+            ShaderLayouts.ANVIL_SHADER_STAGE_VERTEX,
+            16,
+            450,
+            flags,
+            ShaderLayouts.ANVIL_SHADER_FAULT_NONE
+        );
+        AnvilShaderpackLoader.PreprocessOutcomeV4 fsOut = AnvilShaderpackLoader.preprocessGlslV4Java(
+            source,
+            fsIdx,
+            ShaderLayouts.ANVIL_SHADER_STAGE_FRAGMENT,
+            16,
+            450,
+            flags,
+            ShaderLayouts.ANVIL_SHADER_FAULT_NONE
+        );
+
+        assertFalse(vsOut.glslSource().contains("GL_ARB_shader_texture_lod"));
+        assertFalse(fsOut.glslSource().contains("GL_ARB_shader_texture_lod"));
+        assertEquals(1, countOccurrences(fsOut.glslSource(), "vec4 anvil_shadow2DGrad(sampler2DShadow s, vec3 c, vec2 dx, vec2 dy)"));
+        assertTrue(vsOut.glslSource().contains("out vec2 vUv;"));
+        assertTrue(vsOut.glslSource().contains("out vec2 vAux;"));
+        assertTrue(vsOut.glslSource().contains("flat out int vMatId;"));
+        assertTrue(fsOut.glslSource().contains("in vec2 vUv;"));
+        assertTrue(fsOut.glslSource().contains("in vec2 vAux;"));
+        assertTrue(fsOut.glslSource().contains("flat in int vMatId;"));
+
+        long compiler = Shaderc.shaderc_compiler_initialize();
+        long options = Shaderc.shaderc_compile_options_initialize();
+        try {
+            Shaderc.shaderc_compile_options_set_target_env(options, Shaderc.shaderc_target_env_vulkan, Shaderc.shaderc_env_version_vulkan_1_2);
+            Shaderc.shaderc_compile_options_set_auto_bind_uniforms(options, true);
+            Shaderc.shaderc_compile_options_set_auto_map_locations(options, false);
+            assertShadercOk(compiler, options, vsOut.glslSource(), Shaderc.shaderc_vertex_shader, "parity.vsh");
+            assertShadercOk(compiler, options, fsOut.glslSource(), Shaderc.shaderc_fragment_shader, "parity.fsh");
+        } finally {
+            Shaderc.shaderc_compile_options_release(options);
+            Shaderc.shaderc_compiler_release(compiler);
+        }
+    }
+
+    private static int countOccurrences(String haystack, String needle) {
+        int count = 0;
+        int idx = 0;
+        while ((idx = haystack.indexOf(needle, idx)) >= 0) {
+            count++;
+            idx += needle.length();
+        }
+        return count;
+    }
+
+    private static void assertShadercOk(long compiler, long options, String glsl, int kind, String filename) {
+        ByteBuffer srcBuf = MemoryUtil.memUTF8(glsl, false);
+        ByteBuffer nameBuf = MemoryUtil.memUTF8(filename, true);
+        ByteBuffer entryBuf = MemoryUtil.memUTF8("main", true);
+        long res = Shaderc.shaderc_compile_into_spv(compiler, srcBuf, kind, nameBuf, entryBuf, options);
+        try {
+            int status = Shaderc.shaderc_result_get_compilation_status(res);
+            assertEquals(
+                Shaderc.shaderc_compilation_status_success,
+                status,
+                () -> filename + " failed: " + Shaderc.shaderc_result_get_error_message(res)
+            );
+        } finally {
+            Shaderc.shaderc_result_release(res);
+            MemoryUtil.memFree(entryBuf);
+            MemoryUtil.memFree(nameBuf);
+            MemoryUtil.memFree(srcBuf);
+        }
     }
 }
