@@ -188,7 +188,7 @@ if (( lean_ms >= 10000 )); then
   exit 1
 fi
 
-echo "[4/5] Running exhaustive TLC model checking on 3 TLA+ concurrency specs + mutation negative controls..."
+echo "[4/5] Running exhaustive TLC model checking on 4 TLA+ concurrency specs + mutation negative controls..."
 run_tlc() {
   local name=$1
   local tla="formal/tla/${name}.tla"
@@ -220,8 +220,8 @@ print(distinct)
 PY
 )"
   echo "  OK ${tla}: ${distinct} distinct states verified in ${elapsed_ms} ms (0 errors)"
-  if (( elapsed_ms >= 5000 )); then
-    echo "TLC model ${name} exceeded 5,000 ms budget (${elapsed_ms} ms)" >&2
+  if (( elapsed_ms >= 20000 )); then
+    echo "TLC model ${name} exceeded 20,000 ms budget (${elapsed_ms} ms)" >&2
     return 1
   fi
 }

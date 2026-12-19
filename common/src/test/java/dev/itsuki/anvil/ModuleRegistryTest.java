@@ -450,4 +450,68 @@ class ModuleRegistryTest {
             assertNull(disabled.discoverDynamicMixins(loader, null, true));
         }
     }
+
+    @Test
+    void allRealPhase6ManifestEntriesResolveOwnerAndRespectGating() throws Exception {
+        ModuleRegistry defaultReg = new ModuleRegistry();
+        defaultReg.evaluateEarly(id -> false, k -> null);
+
+        ModuleRegistry disabledReg = new ModuleRegistry();
+        disabledReg.evaluateEarly(id -> false, Map.of("anvil.disable", "true")::get);
+
+        ClassLoader cl = ModuleRegistry.class.getClassLoader();
+        List<String> clientManifests = List.of("gui_config", "shader", "render_ebe", "model_memory");
+        for (String slice : clientManifests) {
+            Path path = Path.of("src/main/resources/META-INF/anvil-client-mixins/" + slice + ".txt");
+            assertTrue(Files.exists(path), "Missing manifest: " + path);
+            for (String raw : Files.readAllLines(path, StandardCharsets.UTF_8)) {
+                String entry = raw.trim();
+                if (entry.isEmpty()) {
+                    continue;
+                }
+                String rel = entry.indexOf('.') < 0 ? "client." + slice + "." + entry : entry;
+                String fqn = ModuleRegistry.MIXIN_PACKAGE_PREFIX + rel;
+                if ("gui_config".equals(slice)) {
+                    assertNull(ModuleRegistry.resolveMixinOwner(fqn), fqn);
+                } else {
+                    AnvilModuleId expected = switch (slice) {
+                        case "shader" -> AnvilModuleId.SHADER_PIPELINE;
+                        case "render_ebe" -> AnvilModuleId.CLIENT_CULLING;
+                        case "model_memory" -> AnvilModuleId.OFFHEAP_CORE;
+                        default -> throw new AssertionError(slice);
+                    };
+                    assertEquals(expected, ModuleRegistry.resolveMixinOwner(fqn), fqn);
+                }
+                assertTrue(defaultReg.shouldApplyMixin(fqn, true), "Expected client apply: " + fqn);
+                assertFalse(defaultReg.shouldApplyMixin(fqn, false), "Expected server skip: " + fqn);
+                assertFalse(disabledReg.shouldApplyMixin(fqn, true), "Expected disabled skip: " + fqn);
+            }
+        }
+
+        List<String> commonManifests = List.of("offheap", "server_tick", "worldgen_pipeline");
+        for (String slice : commonManifests) {
+            Path path = Path.of("src/main/resources/META-INF/anvil-mixins/" + slice + ".txt");
+            assertTrue(Files.exists(path), "Missing manifest: " + path);
+            for (String raw : Files.readAllLines(path, StandardCharsets.UTF_8)) {
+                String entry = raw.trim();
+                if (entry.isEmpty()) {
+                    continue;
+                }
+                String rel = entry.indexOf('.') < 0 ? slice + "." + entry : entry;
+                String fqn = ModuleRegistry.MIXIN_PACKAGE_PREFIX + rel;
+                AnvilModuleId expected = switch (slice) {
+                    case "offheap" -> AnvilModuleId.OFFHEAP_CORE;
+                    case "server_tick" -> AnvilModuleId.ENTITY_SPATIAL;
+                    case "worldgen_pipeline" -> AnvilModuleId.WORLDGEN_IO;
+                    default -> throw new AssertionError(slice);
+                };
+                assertEquals(expected, ModuleRegistry.resolveMixinOwner(fqn), fqn);
+                assertTrue(defaultReg.shouldApplyMixin(fqn, false), "Expected server apply: " + fqn);
+                assertTrue(defaultReg.shouldApplyMixin(fqn, true), "Expected client apply: " + fqn);
+                assertFalse(disabledReg.shouldApplyMixin(fqn, false), "Expected disabled skip: " + fqn);
+                assertFalse(disabledReg.shouldApplyMixin(fqn, true), "Expected disabled skip: " + fqn);
+            }
+        }
+        assertTrue(cl != null);
+    }
 }

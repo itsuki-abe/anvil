@@ -1,5 +1,6 @@
 package dev.itsuki.anvil.client.gui;
 
+import dev.itsuki.anvil.client.shader.AnvilShaderPipelineController;
 import dev.itsuki.anvil.config.AnvilConfigHolder;
 import java.util.function.Function;
 import net.minecraft.client.Minecraft;
@@ -7,7 +8,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.options.VideoSettingsScreen;
 
 public final class AnvilGuiBridge {
-    private static volatile Function<Screen, Screen> shaderScreenFactory;
+    private static volatile Function<Screen, Screen> shaderScreenFactory = AnvilShaderPipelineController::createShaderPacksScreen;
     private static final ThreadLocal<Boolean> FORCE_VANILLA_VIDEO = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     private AnvilGuiBridge() {}
@@ -22,7 +23,10 @@ public final class AnvilGuiBridge {
 
     public static boolean openShaderPacksScreen(Minecraft minecraft, Screen parent) {
         Function<Screen, Screen> factory = shaderScreenFactory;
-        if (factory == null || minecraft == null) {
+        if (factory == null) {
+            factory = AnvilShaderPipelineController::createShaderPacksScreen;
+        }
+        if (minecraft == null) {
             return false;
         }
         Screen target = factory.apply(parent);

@@ -137,7 +137,7 @@ public final class ModuleRegistry {
         if (rel.startsWith("network.")) {
             return AnvilModuleId.NETWORK_CODEC;
         }
-        if (rel.startsWith("spatial.") || rel.startsWith("spatialv2.") || rel.startsWith("server_tick.")) {
+        if (rel.startsWith("spatial.") || rel.startsWith("spatialv2.") || rel.startsWith("server_tick.") || rel.startsWith("server.tick.")) {
             return AnvilModuleId.ENTITY_SPATIAL;
         }
         if (rel.startsWith("client.chunkrender.") || rel.startsWith("chunkrender.")) {
@@ -146,7 +146,7 @@ public final class ModuleRegistry {
         if (rel.startsWith("client.culling.") || rel.startsWith("culling.")) {
             return AnvilModuleId.CLIENT_CULLING;
         }
-        if (rel.startsWith("client.render_ebe.") || rel.startsWith("render_ebe.")) {
+        if (rel.startsWith("client.render_ebe.") || rel.startsWith("render_ebe.") || rel.startsWith("client.ebe.") || rel.startsWith("ebe.")) {
             return AnvilModuleId.CLIENT_CULLING;
         }
         if (rel.startsWith("client.batch.") || rel.startsWith("batch.")) {
@@ -155,7 +155,7 @@ public final class ModuleRegistry {
         if (rel.startsWith("client.shader.") || rel.startsWith("shader.")) {
             return AnvilModuleId.SHADER_PIPELINE;
         }
-        if (rel.startsWith("client.gui_config.") || rel.startsWith("gui_config.")) {
+        if (rel.startsWith("client.gui_config.") || rel.startsWith("gui_config.") || rel.startsWith("client.gui.") || rel.startsWith("gui.")) {
             return null;
         }
         if (rel.indexOf('.') < 0) {
@@ -382,13 +382,13 @@ public final class ModuleRegistry {
                         || descriptors.get(AnvilModuleId.CLIENT_CULLING).state().allowsMixinInjection()
                 );
             }
-            if (rel.startsWith("client.render_ebe.") || rel.startsWith("render_ebe.")) {
+            if (rel.startsWith("client.render_ebe.") || rel.startsWith("render_ebe.") || rel.startsWith("client.ebe.") || rel.startsWith("ebe.")) {
                 return clientSide && (
                     descriptors.get(AnvilModuleId.CHUNK_RENDER).state().allowsMixinInjection()
                         || descriptors.get(AnvilModuleId.CLIENT_CULLING).state().allowsMixinInjection()
                 );
             }
-            if (rel.startsWith("client.gui_config.") || rel.startsWith("gui_config.")) {
+            if (rel.startsWith("client.gui_config.") || rel.startsWith("gui_config.") || rel.startsWith("client.gui.") || rel.startsWith("gui.")) {
                 return clientSide && !this.globallyDisabled;
             }
             if (rel.startsWith("client.model_memory.") || rel.startsWith("model_memory.")) {

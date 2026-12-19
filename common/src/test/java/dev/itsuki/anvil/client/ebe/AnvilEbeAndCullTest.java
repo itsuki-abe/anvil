@@ -13,6 +13,7 @@ import net.minecraft.client.model.geom.builders.UVPair;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.data.AtlasIds;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.item.DyeColor;
 import net.minecraft.world.level.block.state.properties.ChestType;
@@ -227,6 +228,33 @@ class AnvilEbeAndCullTest {
                 float vv = UVPair.unpackV(packed);
                 assertTrue(u >= su0 - 1e-6F && u <= su1 + 1e-6F);
                 assertTrue(vv >= sv0 - 1e-6F && vv <= sv1 + 1e-6F);
+            }
+        }
+    }
+
+    @Test
+    void ebeAtlasIdAndNonBooleanGameTestProperty() {
+        assertEquals(Identifier.withDefaultNamespace("blocks"), AtlasIds.BLOCKS);
+        String prevTest = System.getProperty("fabric.client.gametest");
+        String prevForce = System.getProperty("anvil.ebe.forceInGameTest");
+        try {
+            System.setProperty("fabric.client.gametest", "1");
+            System.clearProperty("anvil.ebe.forceInGameTest");
+            assertFalse(AnvilEbeController.isActive());
+            System.setProperty("fabric.client.gametest", "");
+            assertFalse(AnvilEbeController.isActive());
+            System.setProperty("anvil.ebe.forceInGameTest", "true");
+            assertTrue(AnvilEbeController.isActive());
+        } finally {
+            if (prevTest == null) {
+                System.clearProperty("fabric.client.gametest");
+            } else {
+                System.setProperty("fabric.client.gametest", prevTest);
+            }
+            if (prevForce == null) {
+                System.clearProperty("anvil.ebe.forceInGameTest");
+            } else {
+                System.setProperty("anvil.ebe.forceInGameTest", prevForce);
             }
         }
     }

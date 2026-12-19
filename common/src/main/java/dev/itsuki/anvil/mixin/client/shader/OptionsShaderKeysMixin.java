@@ -18,7 +18,7 @@ public abstract class OptionsShaderKeysMixin {
     @Final
     public KeyMapping[] keyMappings;
 
-    @Inject(method = "<init>", at = @At("TAIL"))
+    @Inject(method = "<init>", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/Options;load()V"))
     private void anvil$registerShaderKeyMappings(CallbackInfo ci) {
         this.keyMappings = AnvilShaderKeyHandler.appendKeyMappings(this.keyMappings);
     }

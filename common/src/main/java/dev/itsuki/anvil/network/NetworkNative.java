@@ -298,7 +298,18 @@ public final class NetworkNative {
         int dstCap,
         ThreadScratch scratch
     ) {
-        boolean recordStats = this.statsEnabled;
+        return zlibCompressRaw(deflaterPtr, srcSeg, srcLen, dstSeg, dstCap, scratch, this.statsEnabled);
+    }
+
+    public int zlibCompressRaw(
+        MemorySegment deflaterPtr,
+        MemorySegment srcSeg,
+        int srcLen,
+        MemorySegment dstSeg,
+        int dstCap,
+        ThreadScratch scratch,
+        boolean recordStats
+    ) {
         MemorySegment statsArg = recordStats ? scratch.zeroedStatsSegment() : MemorySegment.NULL;
         try {
             int rc = (int) zlibCompress.invokeExact(

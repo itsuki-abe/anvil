@@ -13,6 +13,7 @@ import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
+import net.minecraft.data.AtlasIds;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.level.CardinalLighting;
 import net.minecraft.world.level.LightLayer;
@@ -96,7 +97,7 @@ public final class AnvilEbeBakedMeshEmitter {
         if (mc == null || mc.getAtlasManager() == null) {
             return false;
         }
-        TextureAtlas blocksAtlas = mc.getAtlasManager().getAtlasOrThrow(TextureAtlas.LOCATION_BLOCKS);
+        TextureAtlas blocksAtlas = mc.getAtlasManager().getAtlasOrThrow(AtlasIds.BLOCKS);
         if (blocksAtlas == null) {
             return false;
         }

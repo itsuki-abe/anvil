@@ -54,6 +54,7 @@ loom {
         named('clientGameTest') {
             vmArg('--enable-native-access=ALL-UNNAMED')
             runDir('runs/clientGameTest')
+            property('fabric.client.gametest', 'true')
             def requestedBackend = System.getProperty('anvil.client.graphicsBackend', 'vulkan')
             programArgs('--graphicsBackend', requestedBackend)
             property('anvil.client.graphicsBackend', requestedBackend)

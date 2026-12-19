@@ -146,6 +146,9 @@ public abstract class SectionCompilerEbeMixin {
 
     @Unique
     private static int anvil$emitCandidates(CompileState state, SectionBufferBuilder solidBuilder) {
+        if (!AnvilEbeController.isActive()) {
+            return 0;
+        }
         int count = 0;
         for (BlockEntity be : state.staticCandidates) {
             if (AnvilEbeController.isCurrentlyStatic(be) && !AnvilEbeController.isInDynamicHandoff(be.getBlockPos())) {

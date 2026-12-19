@@ -35,7 +35,7 @@ public final class AnvilEbeController {
         if (!AnvilConfigHolder.get().enhancedBlockEntities()) {
             return false;
         }
-        if (Boolean.getBoolean(GAMETEST_PROPERTY) && !Boolean.getBoolean(FORCE_GAMETEST_PROPERTY)) {
+        if (System.getProperty(GAMETEST_PROPERTY) != null && !Boolean.getBoolean(FORCE_GAMETEST_PROPERTY)) {
             return false;
         }
         return !PlatformBridge.current().isModLoaded(EBE_MOD_ID);
