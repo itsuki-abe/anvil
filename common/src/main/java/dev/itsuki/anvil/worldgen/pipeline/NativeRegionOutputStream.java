@@ -4,7 +4,6 @@ import dev.itsuki.anvil.AnvilBootstrap;
 import dev.itsuki.anvil.config.AnvilConfigHolder;
 import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.module.ModuleRegistry;
-import dev.itsuki.anvil.nativebridge.AnvilNative;
 import dev.itsuki.anvil.network.NetworkLayouts;
 import dev.itsuki.anvil.network.NetworkNative;
 import java.io.BufferedOutputStream;
@@ -13,16 +12,34 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.SymbolLookup;
 import java.lang.foreign.ValueLayout;
+import java.lang.ref.Cleaner;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.zip.DeflaterOutputStream;
 
 public final class NativeRegionOutputStream extends OutputStream {
     private static final int INITIAL_BUFFER_BYTES = 8192;
     private static final LongAdder CHUNKS_COMPRESSED = new LongAdder();
-    private static final Object ENGINE_LOCK = new Object();
-    private static volatile long regionEngineAddress;
+    private static final Cleaner DEFLATER_CLEANER = Cleaner.create();
+
+    private static final class ThreadDeflater {
+        final NetworkNative api;
+        final long engineAddress;
+        final long deflaterAddress;
+
+        ThreadDeflater(NetworkNative api, long engineAddress, long deflaterAddress) {
+            this.api = api;
+            this.engineAddress = engineAddress;
+            this.deflaterAddress = deflaterAddress;
+            DEFLATER_CLEANER.register(this, () -> {
+                if (deflaterAddress != 0L) {
+                    api.destroyDeflater(MemorySegment.ofAddress(deflaterAddress));
+                }
+            });
+        }
+    }
+
+    private static final ThreadLocal<ThreadDeflater> THREAD_DEFLATER = new ThreadLocal<>();
 
     private final OutputStream delegate;
     private final ByteArrayOutputStream buffer = new ByteArrayOutputStream(INITIAL_BUFFER_BYTES);
@@ -32,28 +49,19 @@ public final class NativeRegionOutputStream extends OutputStream {
         this.delegate = delegate;
     }
 
-    private static long regionEngineHandle() {
-        long addr = regionEngineAddress;
-        if (addr != 0L) {
-            return addr;
+    private static MemorySegment acquireDeflater(NetworkNative api, long engineAddress) {
+        ThreadDeflater cached = THREAD_DEFLATER.get();
+        if (cached != null && cached.api == api && cached.engineAddress == engineAddress && cached.deflaterAddress != 0L) {
+            return MemorySegment.ofAddress(cached.deflaterAddress);
         }
-        synchronized (ENGINE_LOCK) {
-            if (regionEngineAddress != 0L) {
-                return regionEngineAddress;
-            }
-            SymbolLookup lookup = AnvilBootstrap.symbolLookup();
-            if (lookup == null) {
-                return 0L;
-            }
-            try {
-                AnvilNative core = AnvilNative.bind(lookup);
-                MemorySegment engine = core.createEngine(0L);
-                regionEngineAddress = engine.address();
-                return regionEngineAddress;
-            } catch (RuntimeException ignored) {
-                return 0L;
-            }
+        MemorySegment deflater = api.createDeflater(
+            MemorySegment.ofAddress(engineAddress),
+            NetworkLayouts.ANVIL_NET_FAULT_NONE
+        );
+        if (deflater != null && deflater.address() != 0L) {
+            THREAD_DEFLATER.set(new ThreadDeflater(api, engineAddress, deflater.address()));
         }
+        return deflater;
     }
 
     public static OutputStream wrap(OutputStream delegate) {
@@ -61,7 +69,7 @@ public final class NativeRegionOutputStream extends OutputStream {
             return new BufferedOutputStream(new DeflaterOutputStream(delegate));
         }
         NetworkNative api = NetworkNative.global();
-        long engineAddress = regionEngineHandle();
+        long engineAddress = AnvilBootstrap.engineHandle();
         if (api == null || engineAddress == 0L || !ModuleRegistry.isModuleActive(AnvilModuleId.NETWORK_CODEC)) {
             return new BufferedOutputStream(new DeflaterOutputStream(delegate));
         }
@@ -90,44 +98,38 @@ public final class NativeRegionOutputStream extends OutputStream {
         closed = true;
         byte[] raw = buffer.toByteArray();
         NetworkNative api = NetworkNative.global();
-        long engineAddress = regionEngineHandle();
+        long engineAddress = AnvilBootstrap.engineHandle();
         if (api != null
             && engineAddress != 0L
             && raw.length <= NetworkLayouts.ANVIL_NET_MAX_UNCOMPRESSED_LEN) {
             int maxCompressed = NetworkNative.maxCompressedBound(raw.length);
-            MemorySegment deflater = MemorySegment.NULL;
             try (Arena arena = Arena.ofConfined()) {
-                deflater = api.createDeflater(
-                    MemorySegment.ofAddress(engineAddress),
-                    NetworkLayouts.ANVIL_NET_FAULT_NONE
-                );
-                MemorySegment srcSeg = arena.allocate(Math.max(1, raw.length), 8L);
-                if (raw.length > 0) {
-                    MemorySegment.copy(raw, 0, srcSeg, ValueLayout.JAVA_BYTE, 0L, raw.length);
-                }
-                MemorySegment dstSeg = arena.allocate(Math.max(1, maxCompressed), 8L);
-                int written = api.zlibCompressRaw(
-                    deflater,
-                    srcSeg,
-                    raw.length,
-                    dstSeg,
-                    maxCompressed,
-                    NetworkNative.threadScratch(),
-                    false
-                );
-                byte[] outBytes = new byte[written];
-                if (written > 0) {
-                    MemorySegment.copy(dstSeg, ValueLayout.JAVA_BYTE, 0L, outBytes, 0, written);
-                }
-                delegate.write(outBytes, 0, written);
-                CHUNKS_COMPRESSED.increment();
-                delegate.close();
-                return;
-            } catch (RuntimeException ignored) {
-            } finally {
+                MemorySegment deflater = acquireDeflater(api, engineAddress);
                 if (deflater != null && deflater.address() != 0L) {
-                    api.destroyDeflater(deflater);
+                    MemorySegment srcSeg = arena.allocate(Math.max(1, raw.length), 8L);
+                    if (raw.length > 0) {
+                        MemorySegment.copy(raw, 0, srcSeg, ValueLayout.JAVA_BYTE, 0L, raw.length);
+                    }
+                    MemorySegment dstSeg = arena.allocate(Math.max(1, maxCompressed), 8L);
+                    int written = api.zlibCompressRaw(
+                        deflater,
+                        srcSeg,
+                        raw.length,
+                        dstSeg,
+                        maxCompressed,
+                        NetworkNative.threadScratch(),
+                        false
+                    );
+                    byte[] outBytes = new byte[written];
+                    if (written > 0) {
+                        MemorySegment.copy(dstSeg, ValueLayout.JAVA_BYTE, 0L, outBytes, 0, written);
+                    }
+                    delegate.write(outBytes, 0, written);
+                    CHUNKS_COMPRESSED.increment();
+                    delegate.close();
+                    return;
                 }
+            } catch (RuntimeException ignored) {
             }
         }
         try (DeflaterOutputStream fallback = new DeflaterOutputStream(delegate)) {

@@ -50,8 +50,6 @@ class AnvilConfigTest {
             .shadersEnabled(false)
             .selectedShaderpack("ComplementaryReimagined.zip")
             .maxShadowDistance(192)
-            .entityShadowsInShader(false)
-            .blockEntityShadowsInShader(false)
             .optimizeHoppers(false)
             .optimizeMobAiAndPoi(false)
             .optimizeScheduledTicks(false)

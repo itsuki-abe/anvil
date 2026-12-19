@@ -31,7 +31,7 @@ public final class AnvilUnfocusedAudioController {
         if (!dynamicFpsEnabled || focused) {
             return 1.0F;
         }
-        int clamped = Math.max(0, Math.min(100, unfocusedVolumePercent));
+        int clamped = Math.clamp(unfocusedVolumePercent, 0, 100);
         return clamped / 100.0F;
     }
 }

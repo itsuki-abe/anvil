@@ -513,5 +513,38 @@ class ModuleRegistryTest {
             }
         }
         assertTrue(cl != null);
+        List<String> serverDiscovered = defaultReg.discoverDynamicMixins(cl, ModuleRegistry.class, false);
+        List<String> clientDiscovered = defaultReg.discoverDynamicMixins(cl, ModuleRegistry.class, true);
+        assertEquals(45, serverDiscovered.size(), "Expected all 45 server dynamic mixins discovered");
+        assertEquals(120, clientDiscovered.size(), "Expected all 120 client dynamic mixins discovered");
+    }
+
+    @Test
+    void modConflictYieldingSkipsCollidingMixins() {
+        ModuleRegistry sodium = new ModuleRegistry();
+        sodium.evaluateEarly("sodium"::equals, k -> null);
+        assertFalse(sodium.shouldApplyMixin(ModuleRegistry.MIXIN_PACKAGE_PREFIX + "client.gui.LevelRendererDeferChunkMixin", true));
+        assertFalse(sodium.shouldApplyMixin(ModuleRegistry.MIXIN_PACKAGE_PREFIX + "client.gui.LeavesBlockMixin", true));
+        assertFalse(sodium.shouldApplyMixin(ModuleRegistry.MIXIN_PACKAGE_PREFIX + "client.ebe.SectionCompilerEbeMixin", true));
+        assertTrue(sodium.shouldApplyMixin(ModuleRegistry.MIXIN_PACKAGE_PREFIX + "client.gui.VideoSettingsScreenMixin", true));
+
+        ModuleRegistry moreCulling = new ModuleRegistry();
+        moreCulling.evaluateEarly("moreculling"::equals, k -> null);
+        assertFalse(moreCulling.shouldApplyMixin(ModuleRegistry.MIXIN_PACKAGE_PREFIX + "client.ebe.AbstractSignRendererMixin", true));
+        assertFalse(moreCulling.shouldApplyMixin(ModuleRegistry.MIXIN_PACKAGE_PREFIX + "client.ebe.EntityRendererMixin", true));
+        assertFalse(moreCulling.shouldApplyMixin(ModuleRegistry.MIXIN_PACKAGE_PREFIX + "client.ebe.BeaconRendererMixin", true));
+
+        ModuleRegistry particleCore = new ModuleRegistry();
+        particleCore.evaluateEarly("particle_core"::equals, k -> null);
+        assertFalse(particleCore.shouldApplyMixin(ModuleRegistry.MIXIN_PACKAGE_PREFIX + "client.ebe.ParticleEngineMixin", true));
+        assertFalse(particleCore.shouldApplyMixin(ModuleRegistry.MIXIN_PACKAGE_PREFIX + "client.ebe.QuadParticleGroupMixin", true));
+
+        ModuleRegistry clumps = new ModuleRegistry();
+        clumps.evaluateEarly("clumps"::equals, k -> null);
+        assertFalse(clumps.shouldApplyMixin(ModuleRegistry.MIXIN_PACKAGE_PREFIX + "server.tick.ExperienceOrbMixin", false));
+
+        ModuleRegistry noisium = new ModuleRegistry();
+        noisium.evaluateEarly("noisium"::equals, k -> null);
+        assertFalse(noisium.shouldApplyMixin(ModuleRegistry.MIXIN_PACKAGE_PREFIX + "worldgen.pipeline.ChunkTerrainBuilderMixin", false));
     }
 }

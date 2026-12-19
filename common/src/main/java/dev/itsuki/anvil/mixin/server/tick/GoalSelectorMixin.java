@@ -61,6 +61,11 @@ public abstract class GoalSelectorMixin {
         this.anvil$snapshotDirty = true;
     }
 
+    @Inject(method = "removeGoal", at = @At("RETURN"))
+    private void anvil$onRemoveGoal(Goal goal, CallbackInfo ci) {
+        this.anvil$snapshotDirty = true;
+    }
+
     @Inject(method = "removeAllGoals", at = @At("TAIL"))
     private void anvil$onRemoveAllGoals(Predicate<Goal> predicate, CallbackInfo ci) {
         this.anvil$snapshotDirty = true;
@@ -93,10 +98,12 @@ public abstract class GoalSelectorMixin {
             }
         }
 
+        Goal.Flag[] allFlags = Goal.Flag.values();
         for (int f = 0; f < this.anvil$lockedFlagArray.length; f++) {
             WrappedGoal locked = this.anvil$lockedFlagArray[f];
             if (locked != null && !locked.isRunning()) {
                 this.anvil$lockedFlagArray[f] = null;
+                this.lockedFlags.remove(allFlags[f]);
             }
         }
 
@@ -123,6 +130,7 @@ public abstract class GoalSelectorMixin {
                     NO_GOAL.stop();
                 }
                 this.anvil$lockedFlagArray[ord] = wrapped;
+                this.lockedFlags.put(flag, wrapped);
             }
             wrapped.start();
         }

@@ -1,6 +1,7 @@
 package dev.itsuki.anvil.worldgen.pipeline;
 
 import dev.itsuki.anvil.nativebridge.AnvilLayouts;
+import dev.itsuki.anvil.AnvilBootstrap;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -33,6 +34,26 @@ public final class AquiferNative {
         Linker linker = Linker.nativeLinker();
         this.findNearest3 = downcall(linker, lookup, "anvil_aquifer_find_nearest3_v4", AquiferLayouts.FN_AQUIFER_FIND_NEAREST3_V4);
         this.computeBatch = downcall(linker, lookup, "anvil_aquifer_compute_batch_v4", AquiferLayouts.FN_AQUIFER_COMPUTE_BATCH_V4);
+    }
+
+    private static final class GlobalHolder {
+        static final AquiferNative INSTANCE = init();
+
+        private static AquiferNative init() {
+            SymbolLookup lookup = AnvilBootstrap.symbolLookup();
+            if (lookup == null) {
+                return null;
+            }
+            try {
+                return bind(lookup);
+            } catch (RuntimeException | LinkageError ignored) {
+                return null;
+            }
+        }
+    }
+
+    public static AquiferNative global() {
+        return GlobalHolder.INSTANCE;
     }
 
     public static AquiferNative bind(SymbolLookup lookup) {

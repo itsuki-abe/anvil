@@ -238,15 +238,15 @@ public final class AnvilOptionEntry {
         if (intMax <= intMin) {
             return 0.0D;
         }
-        int clamped = Math.max(intMin, Math.min(intMax, getInt(ctx)));
+        int clamped = Math.clamp(getInt(ctx), intMin, intMax);
         return (double) (clamped - intMin) / (double) (intMax - intMin);
     }
 
     public void setIntFromNormalized(Context ctx, double norm) {
-        double clampedNorm = Math.max(0.0D, Math.min(1.0D, norm));
+        double clampedNorm = Math.clamp(norm, 0.0D, 1.0D);
         double raw = intMin + clampedNorm * (intMax - intMin);
         int snapped = intMin + (int) Math.round((raw - intMin) / intStep) * intStep;
-        int finalVal = Math.max(intMin, Math.min(intMax, snapped));
+        int finalVal = Math.clamp(snapped, intMin, intMax);
         intSetter.accept(ctx, finalVal);
         ctx.markDirty(chunkRebuild);
     }
@@ -264,17 +264,17 @@ public final class AnvilOptionEntry {
         if (doubleMax <= doubleMin) {
             return 0.0D;
         }
-        double clamped = Math.max(doubleMin, Math.min(doubleMax, getDouble(ctx)));
+        double clamped = Math.clamp(getDouble(ctx), doubleMin, doubleMax);
         return (clamped - doubleMin) / (doubleMax - doubleMin);
     }
 
     public void setDoubleFromNormalized(Context ctx, double norm) {
-        double clampedNorm = Math.max(0.0D, Math.min(1.0D, norm));
+        double clampedNorm = Math.clamp(norm, 0.0D, 1.0D);
         double raw = doubleMin + clampedNorm * (doubleMax - doubleMin);
         double snapped = doubleStep > 0.0D
             ? doubleMin + Math.round((raw - doubleMin) / doubleStep) * doubleStep
             : raw;
-        double finalVal = Math.max(doubleMin, Math.min(doubleMax, snapped));
+        double finalVal = Math.clamp(snapped, doubleMin, doubleMax);
         doubleSetter.accept(ctx, finalVal);
         ctx.markDirty(chunkRebuild);
     }

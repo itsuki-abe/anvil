@@ -51,6 +51,10 @@ public final class ExplosionLayouts {
         ValueLayout.ADDRESS
     );
 
+    static {
+        verifyLayouts();
+    }
+
     private ExplosionLayouts() {}
 
     public static void verifyLayouts() {

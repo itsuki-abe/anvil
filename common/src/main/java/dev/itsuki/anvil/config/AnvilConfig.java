@@ -63,8 +63,6 @@ public final class AnvilConfig {
     private final boolean shadersEnabled;
     private final String selectedShaderpack;
     private final int maxShadowDistance;
-    private final boolean entityShadowsInShader;
-    private final boolean blockEntityShadowsInShader;
 
     private final boolean optimizeHoppers;
     private final boolean optimizeMobAiAndPoi;
@@ -83,41 +81,39 @@ public final class AnvilConfig {
         this.showFpsOverlay = b.showFpsOverlay;
         this.showCoordinatesOverlay = b.showCoordinatesOverlay;
         this.renderClouds = b.renderClouds;
-        this.cloudHeightOffset = clamp(b.cloudHeightOffset, -64, 128);
+        this.cloudHeightOffset = Math.clamp(b.cloudHeightOffset, -64, 128);
         this.renderWeather = b.renderWeather;
         this.renderVignette = b.renderVignette;
         this.leavesQuality = b.leavesQuality != null ? b.leavesQuality : LeavesQuality.DEFAULT;
         this.cullInteriorLeaves = b.cullInteriorLeaves;
 
-        this.chunkUpdateThreads = clamp(b.chunkUpdateThreads, 0, 32);
+        this.chunkUpdateThreads = Math.clamp(b.chunkUpdateThreads, 0, 32);
         this.deferChunkUpdates = b.deferChunkUpdates != null ? b.deferChunkUpdates : DeferMode.NEVER;
         this.useBlockFaceCulling = b.useBlockFaceCulling;
         this.useFogOcclusion = b.useFogOcclusion;
         this.useEntityCulling = b.useEntityCulling;
-        this.entityCullingMaxDistance = clamp(b.entityCullingMaxDistance, 16, 512);
+        this.entityCullingMaxDistance = Math.clamp(b.entityCullingMaxDistance, 16, 512);
         this.animateOnlyVisibleTextures = b.animateOnlyVisibleTextures;
         this.translucentFaceSorting = b.translucentFaceSorting;
-        this.translucentSortCameraDelta = clamp(b.translucentSortCameraDelta, 0.0F, 2.0F);
+        this.translucentSortCameraDelta = Float.isFinite(b.translucentSortCameraDelta) ? Math.clamp(b.translucentSortCameraDelta, 0.0F, 2.0F) : 0.0F;
         this.enhancedBlockEntities = b.enhancedBlockEntities;
         this.cullParticles = b.cullParticles;
-        this.particlePercent = clamp(b.particlePercent, 0, 100);
-        this.signTextCullDistance = clamp(b.signTextCullDistance, 8, 256);
-        this.itemFrameCullDistance = clamp(b.itemFrameCullDistance, 8, 256);
+        this.particlePercent = Math.clamp(b.particlePercent, 0, 100);
+        this.signTextCullDistance = Math.clamp(b.signTextCullDistance, 8, 256);
+        this.itemFrameCullDistance = Math.clamp(b.itemFrameCullDistance, 8, 256);
         this.cacheLightmap = b.cacheLightmap;
         this.skipIdleDebugRenderers = b.skipIdleDebugRenderers;
 
         this.dynamicFpsEnabled = b.dynamicFpsEnabled;
-        this.unfocusedFps = clamp(b.unfocusedFps, 1, 260);
-        this.minimizedFps = clamp(b.minimizedFps, 1, 60);
-        this.hoveredFps = clamp(b.hoveredFps, 1, 260);
-        this.unfocusedVolumePercent = clamp(b.unfocusedVolumePercent, 0, 100);
+        this.unfocusedFps = Math.clamp(b.unfocusedFps, 1, 260);
+        this.minimizedFps = Math.clamp(b.minimizedFps, 1, 60);
+        this.hoveredFps = Math.clamp(b.hoveredFps, 1, 260);
+        this.unfocusedVolumePercent = Math.clamp(b.unfocusedVolumePercent, 0, 100);
         this.fastQuitEnabled = b.fastQuitEnabled;
 
         this.shadersEnabled = b.shadersEnabled;
         this.selectedShaderpack = b.selectedShaderpack != null ? b.selectedShaderpack : "";
-        this.maxShadowDistance = clamp(b.maxShadowDistance, 16, 512);
-        this.entityShadowsInShader = b.entityShadowsInShader;
-        this.blockEntityShadowsInShader = b.blockEntityShadowsInShader;
+        this.maxShadowDistance = Math.clamp(b.maxShadowDistance, 16, 512);
 
         this.optimizeHoppers = b.optimizeHoppers;
         this.optimizeMobAiAndPoi = b.optimizeMobAiAndPoi;
@@ -128,9 +124,9 @@ public final class AnvilConfig {
         this.nativeRegionCompression = b.nativeRegionCompression;
         this.clumpXpOrbs = b.clumpXpOrbs;
         this.entityActivationRangeEnabled = b.entityActivationRangeEnabled;
-        this.monsterActivationRange = clamp(b.monsterActivationRange, 8, 128);
-        this.animalActivationRange = clamp(b.animalActivationRange, 8, 128);
-        this.miscActivationRange = clamp(b.miscActivationRange, 4, 128);
+        this.monsterActivationRange = Math.clamp(b.monsterActivationRange, 8, 128);
+        this.animalActivationRange = Math.clamp(b.animalActivationRange, 8, 128);
+        this.miscActivationRange = Math.clamp(b.miscActivationRange, 4, 128);
     }
 
     public static AnvilConfig defaults() {
@@ -200,8 +196,6 @@ public final class AnvilConfig {
         b.shadersEnabled = readBoolean(obj, "shadersEnabled", b.shadersEnabled);
         b.selectedShaderpack = readString(obj, "selectedShaderpack", b.selectedShaderpack);
         b.maxShadowDistance = readInt(obj, "maxShadowDistance", b.maxShadowDistance);
-        b.entityShadowsInShader = readBoolean(obj, "entityShadowsInShader", b.entityShadowsInShader);
-        b.blockEntityShadowsInShader = readBoolean(obj, "blockEntityShadowsInShader", b.blockEntityShadowsInShader);
 
         b.optimizeHoppers = readBoolean(obj, "optimizeHoppers", b.optimizeHoppers);
         b.optimizeMobAiAndPoi = readBoolean(obj, "optimizeMobAiAndPoi", b.optimizeMobAiAndPoi);
@@ -219,22 +213,7 @@ public final class AnvilConfig {
         return b.build();
     }
 
-    public static int clamp(int value, int min, int max) {
-        if (value < min) {
-            return min;
-        }
-        return Math.min(value, max);
-    }
 
-    public static float clamp(float value, float min, float max) {
-        if (!Float.isFinite(value)) {
-            return min;
-        }
-        if (value < min) {
-            return min;
-        }
-        return Math.min(value, max);
-    }
 
     private static boolean readBoolean(JsonObject obj, String key, boolean fallback) {
         JsonElement el = obj.get(key);
@@ -421,13 +400,7 @@ public final class AnvilConfig {
         return maxShadowDistance;
     }
 
-    public boolean entityShadowsInShader() {
-        return entityShadowsInShader;
-    }
 
-    public boolean blockEntityShadowsInShader() {
-        return blockEntityShadowsInShader;
-    }
 
     public boolean optimizeHoppers() {
         return optimizeHoppers;
@@ -518,8 +491,6 @@ public final class AnvilConfig {
             && shadersEnabled == that.shadersEnabled
             && Objects.equals(selectedShaderpack, that.selectedShaderpack)
             && maxShadowDistance == that.maxShadowDistance
-            && entityShadowsInShader == that.entityShadowsInShader
-            && blockEntityShadowsInShader == that.blockEntityShadowsInShader
             && optimizeHoppers == that.optimizeHoppers
             && optimizeMobAiAndPoi == that.optimizeMobAiAndPoi
             && optimizeScheduledTicks == that.optimizeScheduledTicks
@@ -570,8 +541,6 @@ public final class AnvilConfig {
             shadersEnabled,
             selectedShaderpack,
             maxShadowDistance,
-            entityShadowsInShader,
-            blockEntityShadowsInShader,
             optimizeHoppers,
             optimizeMobAiAndPoi,
             optimizeScheduledTicks,
@@ -624,8 +593,6 @@ public final class AnvilConfig {
         private boolean shadersEnabled = true;
         private String selectedShaderpack = "";
         private int maxShadowDistance = 128;
-        private boolean entityShadowsInShader = true;
-        private boolean blockEntityShadowsInShader = true;
 
         private boolean optimizeHoppers = true;
         private boolean optimizeMobAiAndPoi = true;
@@ -679,8 +646,6 @@ public final class AnvilConfig {
             this.shadersEnabled = src.shadersEnabled;
             this.selectedShaderpack = src.selectedShaderpack;
             this.maxShadowDistance = src.maxShadowDistance;
-            this.entityShadowsInShader = src.entityShadowsInShader;
-            this.blockEntityShadowsInShader = src.blockEntityShadowsInShader;
 
             this.optimizeHoppers = src.optimizeHoppers;
             this.optimizeMobAiAndPoi = src.optimizeMobAiAndPoi;
@@ -861,15 +826,7 @@ public final class AnvilConfig {
             return this;
         }
 
-        public Builder entityShadowsInShader(boolean v) {
-            this.entityShadowsInShader = v;
-            return this;
-        }
 
-        public Builder blockEntityShadowsInShader(boolean v) {
-            this.blockEntityShadowsInShader = v;
-            return this;
-        }
 
         public Builder optimizeHoppers(boolean v) {
             this.optimizeHoppers = v;

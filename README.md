@@ -54,7 +54,7 @@ At startup, `NativeLoader` hashes the embedded binary with SHA-256 and extracts 
 
 ## Configure modules and conflict yield
 
-`AnvilMixinPlugin` checks environment side, loaded mod IDs, and JVM properties before Mixin injection. Dedicated servers load only the six static Mixins and forty-three dynamic server Mixins while keeping all seventy-five dynamic client Mixins unloaded. When another installed mod owns a domain, Anvil sets that module to `YIELDED_CONFLICT` and skips its Mixins. When `CHUNK_RENDER` yields to `sodium` or `embeddium`, `AnvilAnimatedSpriteTracker` and `AnvilShaderPipelineController` also yield their hooks while `CompiledSectionMeshMixin` synthesizes Vanilla layer slice metadata if `CLIENT_CULLING` remains active. When `dynamic_fps` or `fastquit` is loaded, `AnvilDynamicFpsController` or `AnvilFastQuitManager` yields its hooks.
+`AnvilMixinPlugin` checks environment side, loaded mod IDs, and JVM properties before Mixin injection. Dedicated servers load only the six static Mixins and forty-five dynamic server Mixins while keeping all seventy-five dynamic client Mixins unloaded. When another installed mod owns a domain, Anvil sets that module to `YIELDED_CONFLICT` and skips its Mixins. When `CHUNK_RENDER` yields to `sodium` or `embeddium`, `AnvilAnimatedSpriteTracker` and `AnvilShaderPipelineController` also yield their hooks while `CompiledSectionMeshMixin` synthesizes Vanilla layer slice metadata if `CLIENT_CULLING` remains active. When `dynamic_fps` or `fastquit` is loaded, `AnvilDynamicFpsController` or `AnvilFastQuitManager` yields its hooks.
 
 | Module | Server state | GPU client state | Yield mod IDs | Accelerated subsystem |
 | --- | --- | --- | --- | --- |

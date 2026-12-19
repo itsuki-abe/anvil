@@ -211,13 +211,13 @@ class AnvilEbeAndCullTest {
 
     @Test
     void moreCullingDistanceBoundaries() {
-        assertFalse(AnvilMoreCulling.shouldCullSignText(64.0D * 64.0D, 64));
-        assertTrue(AnvilMoreCulling.shouldCullSignText(64.0D * 64.0D + 0.01D, 64));
-        assertTrue(AnvilMoreCulling.shouldCullSignText(0.0D, 0));
+        assertFalse(AnvilMoreCulling.shouldCullByDistance(64.0D * 64.0D, 64));
+        assertTrue(AnvilMoreCulling.shouldCullByDistance(64.0D * 64.0D + 0.01D, 64));
+        assertTrue(AnvilMoreCulling.shouldCullByDistance(0.0D, 0));
 
-        assertFalse(AnvilMoreCulling.shouldCullItemFrame(32.0D * 32.0D, 32));
-        assertTrue(AnvilMoreCulling.shouldCullItemFrame(32.0D * 32.0D + 0.01D, 32));
-        assertTrue(AnvilMoreCulling.shouldCullItemFrame(0.0D, -1));
+        assertFalse(AnvilMoreCulling.shouldCullByDistance(32.0D * 32.0D, 32));
+        assertTrue(AnvilMoreCulling.shouldCullByDistance(32.0D * 32.0D + 0.01D, 32));
+        assertTrue(AnvilMoreCulling.shouldCullByDistance(0.0D, -1));
     }
 
     private static void assertUvsInside(List<BakedQuad> quads, float su0, float sv0, float su1, float sv1) {

@@ -1,5 +1,7 @@
 package dev.itsuki.anvil.client.chunkrender;
 
+import dev.itsuki.anvil.client.ebe.AnvilEbeController;
+
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.PulledFormats;
@@ -257,6 +259,12 @@ public final class AnvilTerrainMesher {
                                 if (state.hasBlockEntity()) {
                                     BlockEntity be = centerCopy.getBlockEntity(scratchPos.set(wx, wy, wz));
                                     if (be != null) {
+                                        if (AnvilEbeController.isActive()
+                                            && AnvilEbeController.isStaticCandidate(be)
+                                            && AnvilEbeController.isCurrentlyStatic(be)
+                                            && !AnvilEbeController.isInDynamicHandoff(be.getBlockPos())) {
+                                            return null;
+                                        }
                                         results.blockEntities.add(be);
                                     }
                                 }

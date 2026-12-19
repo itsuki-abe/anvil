@@ -8,15 +8,7 @@ public final class AnvilMoreCulling {
 
     private AnvilMoreCulling() {}
 
-    public static boolean shouldCullSignText(double distSq, int maxDistance) {
-        if (maxDistance <= 0) {
-            return true;
-        }
-        double limitSq = (double) maxDistance * (double) maxDistance;
-        return distSq > limitSq;
-    }
-
-    public static boolean shouldCullItemFrame(double distSq, int maxDistance) {
+    public static boolean shouldCullByDistance(double distSq, int maxDistance) {
         if (maxDistance <= 0) {
             return true;
         }

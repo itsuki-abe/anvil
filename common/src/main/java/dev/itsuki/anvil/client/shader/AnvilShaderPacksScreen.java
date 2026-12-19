@@ -117,28 +117,8 @@ public final class AnvilShaderPacksScreen extends Screen {
             }
         );
 
-        int toggleRowY = controlsY + 24;
-        this.addRenderableWidget(
-            Button.builder(
-                Component.literal("Entity Shadows: " + (cfg.entityShadowsInShader() ? "ON" : "OFF")),
-                b -> {
-                    AnvilConfigHolder.updateAndSave(c -> c.toBuilder().entityShadowsInShader(!c.entityShadowsInShader()).build());
-                    this.rebuildWidgets();
-                }
-            ).bounds(centerX - 155, toggleRowY, 150, 20).build()
-        );
 
-        this.addRenderableWidget(
-            Button.builder(
-                Component.literal("Block Entity Shadows: " + (cfg.blockEntityShadowsInShader() ? "ON" : "OFF")),
-                b -> {
-                    AnvilConfigHolder.updateAndSave(c -> c.toBuilder().blockEntityShadowsInShader(!c.blockEntityShadowsInShader()).build());
-                    this.rebuildWidgets();
-                }
-            ).bounds(centerX + 5, toggleRowY, 150, 20).build()
-        );
-
-        int actionY = toggleRowY + 26;
+        int actionY = controlsY + 26;
         this.addRenderableWidget(
             Button.builder(Component.literal("Open Folder"), b -> openShaderpacksFolder())
                 .bounds(centerX - 155, actionY, 98, 20)

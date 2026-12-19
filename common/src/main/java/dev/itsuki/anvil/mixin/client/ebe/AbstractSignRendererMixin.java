@@ -28,7 +28,7 @@ public abstract class AbstractSignRendererMixin<S extends SignRenderState> {
     ) {
         int maxDist = AnvilConfigHolder.get().signTextCullDistance();
         double distSq = cameraPos.distanceToSqr(Vec3.atCenterOf(blockEntity.getBlockPos()));
-        if (AnvilMoreCulling.shouldCullSignText(distSq, maxDist)) {
+        if (AnvilMoreCulling.shouldCullByDistance(distSq, maxDist)) {
             state.frontText = null;
             state.backText = null;
         }

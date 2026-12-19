@@ -76,6 +76,7 @@ public final class ModuleRegistry {
     private volatile boolean forceFallbackOverride;
     private volatile int dispatchFallbackOverrideMask;
     private volatile int syncEpoch;
+    private volatile Predicate<String> modLoadedPredicate = modId -> false;
 
     public ModuleRegistry() {
         for (AnvilModuleId id : AnvilModuleId.values()) {
@@ -302,6 +303,7 @@ public final class ModuleRegistry {
         Objects.requireNonNull(isModLoaded, "isModLoaded");
         Objects.requireNonNull(propertyLookup, "propertyLookup");
 
+        this.modLoadedPredicate = isModLoaded;
         boolean globalDisabled = isTrue(propertyLookup.apply("anvil.disable"));
         this.globallyDisabled = globalDisabled;
 
@@ -381,6 +383,43 @@ public final class ModuleRegistry {
                     descriptors.get(AnvilModuleId.CHUNK_RENDER).state().allowsMixinInjection()
                         || descriptors.get(AnvilModuleId.CLIENT_CULLING).state().allowsMixinInjection()
                 );
+            }
+            if (rel.equals("client.gui.LevelRendererDeferChunkMixin")
+                || rel.equals("client.gui.LevelRendererTranslucentResortMixin")
+                || rel.equals("client.gui.SectionRenderDispatcherThreadCapMixin")
+                || rel.equals("client.gui.LeavesBlockMixin")) {
+                return clientSide
+                    && !this.globallyDisabled
+                    && descriptors.get(AnvilModuleId.CHUNK_RENDER).state().allowsMixinInjection()
+                    && !this.modLoadedPredicate.test("sodium")
+                    && !this.modLoadedPredicate.test("embeddium");
+            }
+            if (rel.equals("client.ebe.SectionCompilerEbeMixin")) {
+                return clientSide
+                    && descriptors.get(AnvilModuleId.CHUNK_RENDER).state().allowsMixinInjection()
+                    && !this.modLoadedPredicate.test("sodium")
+                    && !this.modLoadedPredicate.test("embeddium");
+            }
+            if (rel.equals("client.ebe.AbstractSignRendererMixin")
+                || rel.equals("client.ebe.EntityRendererMixin")
+                || rel.equals("client.ebe.BeaconRendererMixin")) {
+                return clientSide
+                    && descriptors.get(AnvilModuleId.CLIENT_CULLING).state().allowsMixinInjection()
+                    && !this.modLoadedPredicate.test("moreculling");
+            }
+            if (rel.equals("client.ebe.ParticleEngineMixin")
+                || rel.equals("client.ebe.QuadParticleGroupMixin")) {
+                return clientSide
+                    && descriptors.get(AnvilModuleId.CLIENT_CULLING).state().allowsMixinInjection()
+                    && !this.modLoadedPredicate.test("particle_core");
+            }
+            if (rel.equals("server.tick.ExperienceOrbMixin")) {
+                return descriptors.get(AnvilModuleId.ENTITY_SPATIAL).state().allowsMixinInjection()
+                    && !this.modLoadedPredicate.test("clumps");
+            }
+            if (rel.equals("worldgen.pipeline.ChunkTerrainBuilderMixin")) {
+                return descriptors.get(AnvilModuleId.WORLDGEN_IO).state().allowsMixinInjection()
+                    && !this.modLoadedPredicate.test("noisium");
             }
             if (rel.startsWith("client.render_ebe.") || rel.startsWith("render_ebe.") || rel.startsWith("client.ebe.") || rel.startsWith("ebe.")) {
                 return clientSide && (

@@ -27,7 +27,6 @@ import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.util.ShaderCompileException;
 import dev.itsuki.anvil.client.shader.AnvilCompiledShaderpack.PreprocessedStage;
-import dev.itsuki.anvil.client.shader.AnvilShaderOptionParser.ParsedPackOptions;
 import dev.itsuki.anvil.client.shader.AnvilShaderProgramLayoutV4Snapshot.ReflectedUniformVar;
 import dev.itsuki.anvil.client.shader.AnvilShaderpackLoader.PreprocessOutcomeV4;
 import dev.itsuki.anvil.config.AnvilConfigHolder;
@@ -48,7 +47,6 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.atomic.LongAdder;
-import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
@@ -599,13 +597,22 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
                     1,
                     1
                 );
-                GpuTextureView view = device.createTextureView(tex);
-                int[] pixels = img.getPixelsABGR();
-                ByteBuffer buf = ByteBuffer.allocateDirect(pixels.length * 4).order(ByteOrder.nativeOrder());
-                buf.asIntBuffer().put(pixels);
-                encoder.writeToTexture(tex, buf, 0, 0, 0, tw, th, 0);
-                customTextures.put(samplerName, tex);
-                customTextureViews.put(samplerName, view);
+                GpuTextureView view = null;
+                try {
+                    view = device.createTextureView(tex);
+                    int[] pixels = img.getPixelsABGR();
+                    ByteBuffer buf = ByteBuffer.allocateDirect(pixels.length * 4).order(ByteOrder.nativeOrder());
+                    buf.asIntBuffer().put(pixels);
+                    encoder.writeToTexture(tex, buf, 0, 0, 0, tw, th, 0);
+                    customTextures.put(samplerName, tex);
+                    customTextureViews.put(samplerName, view);
+                } catch (RuntimeException ex) {
+                    if (view != null) {
+                        view.close();
+                    }
+                    tex.close();
+                    throw ex;
+                }
             } catch (IOException | RuntimeException ignored) {
             }
         }

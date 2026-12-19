@@ -1,5 +1,6 @@
 package dev.itsuki.anvil.worldgen.pipeline;
 
+import dev.itsuki.anvil.mixin.worldgen.pipeline.LevelChunkSectionPipelineAccessor;
 import java.util.concurrent.atomic.LongAdder;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.block.state.BlockState;
@@ -54,45 +55,39 @@ public final class DirectPaletteSectionWriter {
         LevelChunkSection section = chunk.getSection(chunk.getSectionIndex(y));
         int ry = SectionPos.sectionRelative(y);
         PalettedContainer<BlockState> states = section.getStates();
-        if (states.get(x, ry, z) == state) {
+        BlockState previous = states.getAndSetUnchecked(x, ry, z, state);
+        if (previous == state) {
             DIRECT_WRITES.increment();
             return;
         }
-        section.setBlockState(x, ry, z, state, false);
-        DIRECT_WRITES.increment();
-    }
-
-    public static SectionCounters populateSectionDirect(LevelChunkSection section, BlockState[] flat4096) {
-        if (flat4096.length != 4096) {
-            throw new IllegalArgumentException("Expected 4096 block states, got " + flat4096.length);
-        }
-        PalettedContainer<BlockState> states = section.getStates();
-        SectionCounters counters = new SectionCounters();
-        int idx = 0;
-        for (int y = 0; y < 16; y++) {
-            for (int z = 0; z < 16; z++) {
-                for (int x = 0; x < 16; x++) {
-                    BlockState next = flat4096[idx++];
-                    states.getAndSetUnchecked(x, y, z, next);
-                    if (!next.isAir()) {
-                        counters.nonEmptyBlockCount++;
-                        if (next.isRandomlyTicking()) {
-                            counters.tickingBlockCount++;
-                        }
-                        FluidState fs = next.getFluidState();
-                        if (!fs.isEmpty()) {
-                            counters.fluidCount++;
-                            if (fs.isRandomlyTicking()) {
-                                counters.tickingFluidCount++;
-                            }
-                        }
-                    }
+        LevelChunkSectionPipelineAccessor acc = (LevelChunkSectionPipelineAccessor) section;
+        if (!previous.isAir()) {
+            acc.anvil$setNonEmptyBlockCount((short) (acc.anvil$getNonEmptyBlockCount() - 1));
+            if (previous.isRandomlyTicking()) {
+                acc.anvil$setTickingBlockCount((short) (acc.anvil$getTickingBlockCount() - 1));
+            }
+            FluidState prevFluid = previous.getFluidState();
+            if (!prevFluid.isEmpty()) {
+                acc.anvil$setFluidCount((short) (acc.anvil$getFluidCount() - 1));
+                if (prevFluid.isRandomlyTicking()) {
+                    acc.anvil$setTickingFluidCount((short) (acc.anvil$getTickingFluidCount() - 1));
                 }
             }
         }
-        section.recalcBlockCounts();
-        DIRECT_WRITES.add(4096L);
-        return counters;
+        if (!state.isAir()) {
+            acc.anvil$setNonEmptyBlockCount((short) (acc.anvil$getNonEmptyBlockCount() + 1));
+            if (state.isRandomlyTicking()) {
+                acc.anvil$setTickingBlockCount((short) (acc.anvil$getTickingBlockCount() + 1));
+            }
+            FluidState nextFluid = state.getFluidState();
+            if (!nextFluid.isEmpty()) {
+                acc.anvil$setFluidCount((short) (acc.anvil$getFluidCount() + 1));
+                if (nextFluid.isRandomlyTicking()) {
+                    acc.anvil$setTickingFluidCount((short) (acc.anvil$getTickingFluidCount() + 1));
+                }
+            }
+        }
+        DIRECT_WRITES.increment();
     }
 
     public static long directWritesCount() {

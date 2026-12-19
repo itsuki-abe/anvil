@@ -32,7 +32,7 @@ public abstract class EntityRendererMixin<T extends Entity> {
             double dy = entity.getY() - camY;
             double dz = entity.getZ() - camZ;
             double distSq = dx * dx + dy * dy + dz * dz;
-            if (AnvilMoreCulling.shouldCullItemFrame(distSq, AnvilConfigHolder.get().itemFrameCullDistance())) {
+            if (AnvilMoreCulling.shouldCullByDistance(distSq, AnvilConfigHolder.get().itemFrameCullDistance())) {
                 cir.setReturnValue(false);
             }
         }

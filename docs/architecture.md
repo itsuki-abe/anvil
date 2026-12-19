@@ -29,8 +29,8 @@ Four checks verify struct sizes, alignments, byte offsets, and Mixin bytecode bi
 
 1. Zig `comptime` `@sizeOf`, `@alignOf`, and `@offsetOf` assertions in `native/src/abi.zig` and each module `exports.zig` verify every `extern struct` at compile time.
 2. `scripts/verify-c-abi.c` includes all fourteen `scripts/abi_checks/verify_*.h` headers. It compiles with `zig cc` and links `libanvil` to verify ABI version `4` and all fifty-two exported symbols.
-3. Ten Java layout classes from `AnvilLayouts` through `ShaderLayouts` run `verifyLayouts()` before `Linker.nativeLinker().downcallHandle` binds native entrypoints.
-4. `scripts/verify-mixin-targets.py` validates all `126` compiled Mixin classes across `124` `@Mixin` targets and `406` bindings against both Fabric `26.4` and NeoForge `26.4.0.25-beta` bytecode after passing five self-test controls.
+3. Twelve Java layout classes (`AnvilLayouts`, `WorldgenLayouts`, `LightRedstoneLayouts`, `AssetLayouts`, `NetworkLayouts`, `SpatialV2Layouts`, `ChunkRenderLayouts`, `CullingLayouts`, `BatchLayouts`, `ShaderLayouts`, `ExplosionLayouts`, and `AquiferLayouts`) run `verifyLayouts()` before `Linker.nativeLinker().downcallHandle` binds native entrypoints.
+4. `scripts/verify-mixin-targets.py` validates all `128` compiled Mixin classes across `126` `@Mixin` targets and `431` bindings against both Fabric `26.4` and NeoForge `26.4.0.25-beta` bytecode after passing five self-test controls.
 
 Inside `native/src/spatial/broadphase.zig`, `Engine` tracks native allocations under an optional byte budget and holds an atomic `ref_count`. Every `AnvilWorld`, light BFS context (`anvil_light_create_context`), and `AnvilNetDeflater` retains a reference to `Engine` until destroyed. Client kernels execute statelessly over caller-owned `MemorySegment` slabs so GPU resource teardown never races with native allocators.
 
@@ -118,12 +118,12 @@ Inside `native/src/spatial/avx2_batch.zig` and `native/src/batch/quad_packer.zig
 
 ## Module conflict resolution and dynamic Mixin discovery
 
-`ModuleRegistry` evaluates all ten `AnvilModuleId` entries and `118` manifest Mixin entries during `AnvilMixinPlugin.onLoad`:
+`ModuleRegistry` evaluates all ten `AnvilModuleId` entries and `120` manifest Mixin entries during `AnvilMixinPlugin.onLoad`:
 
 1. `-Danvil.disable=true` or `-Danvil.module.<id>=false` sets the module state to `DISABLED_CONFIG`.
 2. Dedicated servers leave all four `clientOnly` modules in `FALLBACK_JAVA` and check both `MixinEnvironment.Side.CLIENT` and `AnvilBootstrap.isClientEnvironment()` so zero `net.minecraft.client.*` Mixins load on servers.
 3. Installed mods listed in `AnvilModuleId.conflictingModIds()` set the owning module state to `YIELDED_CONFLICT`. Server and shared modules yield `OFFHEAP_CORE` to `ferritecore` and `modernfix`, `ENTITY_SPATIAL` to `lithium`, `WORLDGEN_IO` to `c2me`, `LIGHTING_REDSTONE` to `scalablelux`, `starlight`, `alternate-current`, and `alternate_current`, and `NETWORK_CODEC` to `krypton`. Client modules yield `CHUNK_RENDER` to `sodium` and `embeddium`, `CLIENT_CULLING` to `entityculling` and `moreculling`, `BATCH_IMMEDIATE` to `immediatelyfast`, and `SHADER_PIPELINE` to `iris`, `oculus`, and `optifine`. `LevelMixin` stays active whenever either `ENTITY_SPATIAL` or `LIGHTING_REDSTONE` is active, and `CompiledSectionMeshMixin` stays active whenever either `CHUNK_RENDER` or `CLIENT_CULLING` is active.
-4. `ModuleRegistry.discoverDynamicMixins` combines the six static Mixins in `anvil.mixins.json` with forty-three dynamic server Mixins from `META-INF/anvil-mixins/*.txt` and, on GPU clients, seventy-five dynamic client Mixins from `META-INF/anvil-client-mixins/*.txt`.
+4. `ModuleRegistry.discoverDynamicMixins` combines the six static Mixins in `anvil.mixins.json` with forty-five dynamic server Mixins from `META-INF/anvil-mixins/*.txt` and, on GPU clients, seventy-five dynamic client Mixins from `META-INF/anvil-client-mixins/*.txt`.
 5. `AnvilBootstrap.initializeRuntime` loads `libanvil`, verifies C-ABI v4, creates the shared `AnvilEngine`, and activates six native modules on servers or all ten native modules on GPU clients.
 
 ## Formal verification (Lean 4.19.0 + TLA+ v1.7.4)
@@ -132,7 +132,7 @@ Gate `[1/7]` (`scripts/verify-formal.sh`) enforces machine-checked mathematical 
 
 - **Lean 4 proofs and differential JSON test vectors (`formal/lean/`)**: Ninety-nine machine-checked theorems and lemmas (`0` `sorry`, `0` `axiom`, `-DwarningAsError=true`) across `BucketCulling.lean` (`32`), `SpatialPacking.lean` (`17`), `DiscreteKernels.lean` (`40`), and `Phase6Kernels.lean` (`10`) prove 7+1 directional terrain face bucket back-face soundness, `AnvilBucketDrawEmitter` gap-merge coverage and disjointness, 64-bit signed `SectionPos` interval safety, `AnvilCompactNeighborTable` mixed-radix bijection, 32-bit two's-complement `AnvilTrackedBoundsList.computeTileMask` overlap soundness, `div255` magic multiplication exactness, `Varint21` bijection and error classification, `std140` alignment and non-overlap after the 480-byte Iris header, queue-order-independent block-light lattice convergence, 16-bucket Redstone wire fixed-point uniqueness, and sky-light column occlusion monotonicity. Each module emits fresh JSON test vectors consumed by `FormalSpecsParityTest` against live `AnvilBucketDrawEmitter`, `AnvilCompactNeighborTable`, `AnvilTrackedBoundsList`, and `libanvil` FFM entrypoints.
 - **TLA+ exhaustive model checking and mutation controls (`formal/tla/`)**: TLC v1.7.4 exhaustively verifies `160,604` distinct reachable states across `MdiDrawCacheEpochs.tla` (`89,028` states), `SectionGraphCapture.tla` (`44,528` states), `WorldArenaLifecycle.tla` (`22,512` states), and `ConfigAndCacheEpochs.tla` (`4,536` states) with zero deadlock or invariant violations, then verifies five negative-control mutations (`free_alloc_no_epoch_bump`, `free_alloc_no_slice_invalidate`, `install_stale_viewarea_gen`, `skip_mutation_epoch_recheck`, and `skip_cache_invalidate_on_mutate`).
-- **Proof and invariant retention guard (`formal/guard.sh`)**: Compares git tree objects on pull requests (`base..HEAD`) across Lean theorems/lemmas, TLA+ `.cfg` invariants/properties and `.tla` non-trivial operator definitions, `FormalSpecsParityTest.java` verifiers and FFM symbols, `scripts/verify-formal.sh`, `scripts/verify-all.sh`, and `.github/workflows/*.yml`, backed by twenty-one self-test bypass assertions.
+- **Proof and invariant retention guard (`formal/guard.sh`)**: Compares git tree objects on pull requests (`base..HEAD`) across Lean theorems/lemmas, TLA+ `.cfg` invariants/properties and `.tla` non-trivial operator definitions, `FormalSpecsParityTest.java` verifiers and FFM symbols, `scripts/verify-formal.sh`, `scripts/verify-all.sh`, and `.github/workflows/*.yml`, backed by twenty-two self-test bypass assertions.
 
 ## Differential parity verification and negative fault controls
 
