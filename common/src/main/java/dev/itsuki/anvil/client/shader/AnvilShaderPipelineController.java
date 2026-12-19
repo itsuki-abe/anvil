@@ -258,7 +258,7 @@ public final class AnvilShaderPipelineController {
                 return currentStatus;
             }
             closeRendererLocked();
-            Path cfgPath = AnvilShaderOptionParser.optionConfigPath(gameDirectory, AnvilNativePackLoader.BUILTIN_NATIVE_4K_DISPLAY);
+            Path cfgPath = AnvilShaderOptionParser.optionConfigPath(gameDirectory, AnvilNativePackLoader.BUILTIN_NATIVE_4K_ID);
             Map<String, String> overrides = AnvilShaderOptionParser.loadOverrides(cfgPath);
             CompiledShaderGraph graph;
             try {
@@ -402,8 +402,18 @@ public final class AnvilShaderPipelineController {
             String slug = stem.substring(stem.lastIndexOf('/') + 1);
             ResolutionScale passScale = toResolutionScale(passScales.get(slug));
             List<AnvilMrtSplitter.MrtSlice> slices = AnvilMrtSplitter.split(vsh.glslSource(), fsh.glslSource(), rawTargets);
+            java.util.LinkedHashSet<Integer> groupFlipSet = new java.util.LinkedHashSet<>();
             for (AnvilMrtSplitter.MrtSlice slice : slices) {
+                for (int t : slice.targetSlots()) {
+                    groupFlipSet.add(t);
+                }
+            }
+            int[] groupFlipSlots = groupFlipSet.stream().mapToInt(Integer::intValue).toArray();
+            for (int i = 0; i < slices.size(); i++) {
+                AnvilMrtSplitter.MrtSlice slice = slices.get(i);
                 String passName = slices.size() == 1 ? slug : slug + "_mrt" + slice.sliceIndex();
+                boolean deferFlip = i < slices.size() - 1;
+                int[] flipAfter = deferFlip ? new int[0] : groupFlipSlots;
                 postPasses.add(new PostPassDesc(
                     passName,
                     slice.vertexGlsl(),
@@ -414,7 +424,9 @@ public final class AnvilShaderPipelineController {
                     List.of(),
                     false,
                     true,
-                    passScale
+                    passScale,
+                    deferFlip,
+                    flipAfter
                 ));
             }
         }

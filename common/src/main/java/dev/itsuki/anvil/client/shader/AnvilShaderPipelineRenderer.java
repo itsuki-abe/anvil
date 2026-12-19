@@ -120,8 +120,22 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
         Set<String> samplerUniforms,
         boolean usesPackUniforms,
         int[] targetSlots,
-        boolean usesBuiltins
+        boolean usesBuiltins,
+        boolean deferBankFlip,
+        int[] flipSlotsAfterPass
     ) implements AutoCloseable {
+        CompiledPassProgram(
+            String name,
+            RenderPassLayout passLayout,
+            CompiledRenderPipeline pipeline,
+            AnvilShaderProgramLayoutV4Snapshot packLayout,
+            Set<String> samplerUniforms,
+            boolean usesPackUniforms,
+            int[] targetSlots,
+            boolean usesBuiltins
+        ) {
+            this(name, passLayout, pipeline, packLayout, samplerUniforms, usesPackUniforms, targetSlots, usesBuiltins, false, targetSlots);
+        }
         CompiledPassProgram(
             String name,
             RenderPassLayout passLayout,
@@ -131,7 +145,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
             boolean usesPackUniforms,
             int[] targetSlots
         ) {
-            this(name, passLayout, pipeline, packLayout, samplerUniforms, usesPackUniforms, targetSlots, true);
+            this(name, passLayout, pipeline, packLayout, samplerUniforms, usesPackUniforms, targetSlots, true, false, targetSlots);
         }
         @Override
         public void close() {
@@ -813,7 +827,9 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
             Set.copyOf(samplers),
             false,
             targetSlots,
-            usesBuiltins
+            usesBuiltins,
+            pass.deferBankFlip(),
+            pass.flipSlotsAfterPass()
         );
     }
 
@@ -1742,11 +1758,16 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
                 );
                 pass.draw(3, 1, 0, 0);
             }
-            for (int targetSlot : cp.targetSlots()) {
-                if (colorBankB[targetSlot] != null) {
-                    readBank[targetSlot] = 1 - readBank[targetSlot];
-                } else {
-                    readBank[targetSlot] = 0;
+            if (!cp.deferBankFlip()) {
+                int[] flipTargets = cp.flipSlotsAfterPass() != null && cp.flipSlotsAfterPass().length > 0
+                    ? cp.flipSlotsAfterPass()
+                    : cp.targetSlots();
+                for (int targetSlot : flipTargets) {
+                    if (colorBankB[targetSlot] != null) {
+                        readBank[targetSlot] = 1 - readBank[targetSlot];
+                    } else {
+                        readBank[targetSlot] = 0;
+                    }
                 }
             }
             sliceIdx++;

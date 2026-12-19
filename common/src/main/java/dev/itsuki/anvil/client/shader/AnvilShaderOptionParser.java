@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import dev.itsuki.anvil.client.shader.nativepack.AnvilNativePackLoader;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -236,7 +237,14 @@ public final class AnvilShaderOptionParser {
 
     public static Path optionConfigPath(Path gameDir, String packName) {
         Path base = gameDir != null ? gameDir : Path.of(".");
-        return base.resolve("shaderpacks").resolve(packName + ".txt");
+        String fileBase;
+        if (AnvilNativePackLoader.BUILTIN_NATIVE_4K_ID.equals(packName)
+            || AnvilNativePackLoader.BUILTIN_NATIVE_4K_DISPLAY.equals(packName)) {
+            fileBase = "anvil_native_4k";
+        } else {
+            fileBase = packName == null ? "default" : packName.replaceAll("[<>:\"/\\\\|?*]", "_");
+        }
+        return base.resolve("shaderpacks").resolve(fileBase + ".txt");
     }
 
     public static Map<String, String> loadOverrides(Path txtPath) {

@@ -51,31 +51,44 @@ public record CompiledShaderGraph(
                 needed.add(t.slot());
             }
         }
+        Set<Integer> groupReadSlots = new HashSet<>();
+        Set<Integer> groupWriteSlots = new HashSet<>();
         for (PostPassDesc pass : postPasses) {
-            Set<Integer> readSlots = new HashSet<>();
             for (String s : pass.inputSamplers()) {
                 Integer mapped = nameToSlot.get(s);
                 if (mapped != null) {
-                    readSlots.add(mapped);
+                    groupReadSlots.add(mapped);
                 } else if (s.startsWith("colortex")) {
                     try {
-                        readSlots.add(Integer.parseUnsignedInt(s.substring("colortex".length())));
+                        groupReadSlots.add(Integer.parseUnsignedInt(s.substring("colortex".length())));
                     } catch (NumberFormatException ignored) {
                     }
                 } else if ("gcolor".equals(s)) {
-                    readSlots.add(0);
+                    groupReadSlots.add(0);
                 } else if ("gdepth".equals(s)) {
-                    readSlots.add(1);
+                    groupReadSlots.add(1);
                 } else if ("gnormal".equals(s)) {
-                    readSlots.add(2);
+                    groupReadSlots.add(2);
                 } else if ("composite".equals(s)) {
-                    readSlots.add(3);
+                    groupReadSlots.add(3);
                 }
             }
             for (int outSlot : pass.outputTargetSlots()) {
-                if (readSlots.contains(outSlot)) {
-                    needed.add(outSlot);
+                groupWriteSlots.add(outSlot);
+            }
+            if (!pass.deferBankFlip()) {
+                for (int outSlot : groupWriteSlots) {
+                    if (groupReadSlots.contains(outSlot)) {
+                        needed.add(outSlot);
+                    }
                 }
+                groupReadSlots.clear();
+                groupWriteSlots.clear();
+            }
+        }
+        for (int outSlot : groupWriteSlots) {
+            if (groupReadSlots.contains(outSlot)) {
+                needed.add(outSlot);
             }
         }
         return needed;
