@@ -96,7 +96,7 @@ class AnvilConfigTest {
         assertEquals(128, cfg.cloudHeightOffset());
         assertEquals(AnvilConfig.LeavesQuality.DEFAULT, cfg.leavesQuality());
         assertEquals(0, cfg.chunkUpdateThreads());
-        assertEquals(AnvilConfig.DeferMode.NEVER, cfg.deferChunkUpdates());
+        assertEquals(AnvilConfig.DeferMode.ALWAYS, cfg.deferChunkUpdates());
         assertEquals(16, cfg.entityCullingMaxDistance());
         assertEquals(2.0F, cfg.translucentSortCameraDelta());
         assertEquals(100, cfg.particlePercent());

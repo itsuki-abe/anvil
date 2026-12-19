@@ -5,6 +5,7 @@ client.gui.LeavesBlockMixin
 client.gui.LevelRendererCloudsMixin
 client.gui.LevelRendererDeferChunkMixin
 client.gui.LevelRendererTranslucentResortMixin
+client.gui.OptionsRenderDistanceMixin
 client.gui.SectionRenderDispatcherThreadCapMixin
 client.gui.SoundEngineVolumeMixin
 client.gui.VideoSettingsScreenMixin
