@@ -1,2 +1,4 @@
 offheap.StateHolderMixin
 offheap.StateDefinitionMixin
+offheap.StateHolderValuesDedupMixin
+offheap.BlockStateCacheDedupMixin

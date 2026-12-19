@@ -116,6 +116,8 @@ int32_t anvil_world_query_aabb(
 #include "anvil_mesher_v4.h"
 #include "anvil_occlusion_v4.h"
 #include "anvil_shader_v4.h"
+#include "anvil_explosion_v4.h"
+#include "anvil_aquifer_v4.h"
 
 #ifdef __cplusplus
 }

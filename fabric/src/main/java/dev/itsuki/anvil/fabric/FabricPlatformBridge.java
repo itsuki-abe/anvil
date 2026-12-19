@@ -22,6 +22,11 @@ public final class FabricPlatformBridge implements PlatformBridge {
     }
 
     @Override
+    public Path gameDir() {
+        return FabricLoader.getInstance().getGameDir();
+    }
+
+    @Override
     public boolean isClientEnvironment() {
         return FabricLoader.getInstance().getEnvironmentType() == EnvType.CLIENT;
     }

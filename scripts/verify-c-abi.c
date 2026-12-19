@@ -15,9 +15,11 @@
 #include "abi_checks/verify_mesher_v4.h"
 #include "abi_checks/verify_occlusion_v4.h"
 #include "abi_checks/verify_shader_v4.h"
+#include "abi_checks/verify_explosion_v4.h"
+#include "abi_checks/verify_aquifer_v4.h"
 
-static void verify_all_49_exported_symbols_linked(void) {
-    const uintptr_t exported_symbols[49] = {
+static void verify_all_52_exported_symbols_linked(void) {
+    const uintptr_t exported_symbols[52] = {
         (uintptr_t)&anvil_abi_version,
         (uintptr_t)&anvil_target_info,
         (uintptr_t)&anvil_engine_create,
@@ -66,9 +68,12 @@ static void verify_all_49_exported_symbols_linked(void) {
         (uintptr_t)&anvil_mesh_compile_section_quads,
         (uintptr_t)&anvil_section_graph_scratch_bytes,
         (uintptr_t)&anvil_traverse_section_graph,
-        (uintptr_t)&anvil_shader_preprocess_glsl_v4
+        (uintptr_t)&anvil_shader_preprocess_glsl_v4,
+        (uintptr_t)&anvil_explosion_raycast_batch_v4,
+        (uintptr_t)&anvil_aquifer_find_nearest3_v4,
+        (uintptr_t)&anvil_aquifer_compute_batch_v4
     };
-    for (size_t i = 0; i < 49; ++i) {
+    for (size_t i = 0; i < 52; ++i) {
         assert(exported_symbols[i] != 0u);
     }
 }
@@ -119,7 +124,7 @@ int main(void) {
 
     assert(ANVIL_ABI_VERSION == 4u);
     assert(anvil_abi_version() == ANVIL_ABI_VERSION);
-    verify_all_49_exported_symbols_linked();
+    verify_all_52_exported_symbols_linked();
     verify_worldgen_abi();
     verify_lightredstone_abi();
     verify_asset_abi();
@@ -132,6 +137,8 @@ int main(void) {
     verify_mesher_v4_abi();
     verify_occlusion_v4_abi();
     verify_shader_v4_abi();
+    verify_explosion_v4_abi();
+    verify_aquifer_v4_abi();
     assert(anvil_target_info() != 0);
 
     AnvilEngineConfig ecfg = { ANVIL_ABI_VERSION, 0, 0 };

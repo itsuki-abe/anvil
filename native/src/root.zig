@@ -13,6 +13,7 @@ pub const shader_exports = @import("shader/exports.zig");
 pub const mesher_v4_exports = @import("chunkrender/mesher_v4_exports.zig");
 pub const occlusion_v4_exports = @import("culling/occlusion_v4_exports.zig");
 pub const shader_v4_exports = @import("shader/shader_v4_exports.zig");
+pub const explosion_exports = @import("explosion/exports.zig");
 
 test {
     _ = avx2_kernels;
@@ -29,4 +30,5 @@ test {
     _ = mesher_v4_exports;
     _ = occlusion_v4_exports;
     _ = shader_v4_exports;
+    _ = explosion_exports;
 }

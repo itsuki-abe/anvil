@@ -120,6 +120,9 @@ YAML
     sed -i 's/NoFreedSliceRendered == x = 0/NoFreedSliceRendered == TRUE/' formal/tla/Example.tla
     expect_guard 1 'tla_nontrivial_def NoFreedSliceRendered'
 
+    sed -i 's|NoFreedSliceRendered == x = 0|NoFreedSliceRendered == TRUE \\/ x = 0|' formal/tla/Example.tla
+    expect_guard 1 'tla_nontrivial_def NoFreedSliceRendered'
+
     sed -i '/NoFreedSliceRendered ==/d' formal/tla/Example.tla
     expect_guard 1 'tla_def NoFreedSliceRendered'
 
@@ -243,7 +246,7 @@ obligations() {
           print "tla_def", cur_def
           trimmed = cur_body
           gsub(/[[:space:]]+/, "", trimmed)
-          if (trimmed != "" && trimmed != "TRUE") {
+          if (trimmed != "" && trimmed != "TRUE" && index(trimmed, "TRUE\\/") != 1 && (length(trimmed) < 6 || substr(trimmed, length(trimmed) - 5) != "\\/TRUE")) {
             print "tla_nontrivial_def", cur_def
           }
           cur_def = ""

@@ -993,6 +993,14 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
                         && (rMinX[i] != camSecMinX || rMinY[i] != camSecMinY || rMinZ[i] != camSecMinZ)) {
                         continue;
                     }
+                    boolean isCamSec = (rMinX[i] == camSecMinX && rMinY[i] == camSecMinY && rMinZ[i] == camSecMinZ);
+                    if (!isCamSec && dev.itsuki.anvil.client.gui.AnvilFogOcclusionState.isOutsideFog(
+                        camX, camY, camZ,
+                        rMinX[i], rMinY[i], rMinZ[i],
+                        rMinX[i] + 16.0D, rMinY[i] + 16.0D, rMinZ[i] + 16.0D
+                    )) {
+                        continue;
+                    }
                     SectionRenderDispatcher.RenderSection s = rSecs[i];
                     visibleOut.add(s);
                     visCached[visOutCount++] = s;
@@ -1038,6 +1046,14 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
                         if (!(((p5x * (p5x < 0.0F ? rx0 : rx1)) + (p5y * (p5y < 0.0F ? ry0 : ry1))) + (p5z * (p5z < 0.0F ? rz0 : rz1)) >= p5w)) {
                             continue;
                         }
+                    }
+                    boolean isCamSec = (rMinX[i] == camSecMinX && rMinY[i] == camSecMinY && rMinZ[i] == camSecMinZ);
+                    if (!isCamSec && dev.itsuki.anvil.client.gui.AnvilFogOcclusionState.isOutsideFog(
+                        camX, camY, camZ,
+                        rMinX[i], rMinY[i], rMinZ[i],
+                        rMinX[i] + 16.0D, rMinY[i] + 16.0D, rMinZ[i] + 16.0D
+                    )) {
+                        continue;
                     }
                     SectionRenderDispatcher.RenderSection s = rSecs[i];
                     visibleOut.add(s);

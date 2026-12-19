@@ -20,3 +20,5 @@ common/src/main/resources/natives/
 .DS_Store
 **/runs/
 **/logs/
+common/config/
+config/

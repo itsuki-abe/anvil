@@ -24,18 +24,23 @@ public final class ModuleRegistry {
     private static final List<String> SLICE_MANIFESTS = List.of(
         "offheap",
         "worldgen",
+        "worldgen_pipeline",
         "lightredstone",
         "asset",
         "network",
         "spatialv2",
-        "spatial"
+        "spatial",
+        "server_tick"
     );
 
     private static final List<String> CLIENT_SLICE_MANIFESTS = List.of(
         "chunkrender",
         "culling",
+        "render_ebe",
         "batch",
-        "shader"
+        "shader",
+        "model_memory",
+        "gui_config"
     );
 
     private static final List<String> CANDIDATE_MIXINS = List.of(
@@ -62,6 +67,7 @@ public final class ModuleRegistry {
 
     private final EnumMap<AnvilModuleId, AnvilModuleDescriptor> descriptors = new EnumMap<>(AnvilModuleId.class);
     private boolean earlyEvaluated;
+    private volatile boolean globallyDisabled;
     private volatile boolean runtimeActivated;
     private volatile int activeNativeMask;
     private volatile int dispatchNativeMask;
@@ -70,6 +76,7 @@ public final class ModuleRegistry {
     private volatile boolean forceFallbackOverride;
     private volatile int dispatchFallbackOverrideMask;
     private volatile int syncEpoch;
+    private volatile Predicate<String> modLoadedPredicate = modId -> false;
 
     public ModuleRegistry() {
         for (AnvilModuleId id : AnvilModuleId.values()) {
@@ -83,6 +90,10 @@ public final class ModuleRegistry {
 
     public static boolean isModuleActive(AnvilModuleId id) {
         return GLOBAL.isModuleActiveForDispatch(id);
+    }
+
+    public boolean isGloballyDisabled() {
+        return globallyDisabled;
     }
 
     public boolean isModuleActiveForDispatch(AnvilModuleId id) {
@@ -112,10 +123,10 @@ public final class ModuleRegistry {
         String rel = mixinClassName.startsWith(MIXIN_PACKAGE_PREFIX)
             ? mixinClassName.substring(MIXIN_PACKAGE_PREFIX.length())
             : mixinClassName;
-        if (rel.startsWith("offheap.")) {
+        if (rel.startsWith("offheap.") || rel.startsWith("client.model_memory.") || rel.startsWith("model_memory.")) {
             return AnvilModuleId.OFFHEAP_CORE;
         }
-        if (rel.startsWith("worldgen.")) {
+        if (rel.startsWith("worldgen.") || rel.startsWith("worldgen_pipeline.")) {
             return AnvilModuleId.WORLDGEN_IO;
         }
         if (rel.startsWith("lightredstone.")) {
@@ -127,7 +138,7 @@ public final class ModuleRegistry {
         if (rel.startsWith("network.")) {
             return AnvilModuleId.NETWORK_CODEC;
         }
-        if (rel.startsWith("spatial.") || rel.startsWith("spatialv2.")) {
+        if (rel.startsWith("spatial.") || rel.startsWith("spatialv2.") || rel.startsWith("server_tick.") || rel.startsWith("server.tick.")) {
             return AnvilModuleId.ENTITY_SPATIAL;
         }
         if (rel.startsWith("client.chunkrender.") || rel.startsWith("chunkrender.")) {
@@ -136,11 +147,17 @@ public final class ModuleRegistry {
         if (rel.startsWith("client.culling.") || rel.startsWith("culling.")) {
             return AnvilModuleId.CLIENT_CULLING;
         }
+        if (rel.startsWith("client.render_ebe.") || rel.startsWith("render_ebe.") || rel.startsWith("client.ebe.") || rel.startsWith("ebe.")) {
+            return AnvilModuleId.CLIENT_CULLING;
+        }
         if (rel.startsWith("client.batch.") || rel.startsWith("batch.")) {
             return AnvilModuleId.BATCH_IMMEDIATE;
         }
         if (rel.startsWith("client.shader.") || rel.startsWith("shader.")) {
             return AnvilModuleId.SHADER_PIPELINE;
+        }
+        if (rel.startsWith("client.gui_config.") || rel.startsWith("gui_config.") || rel.startsWith("client.gui.") || rel.startsWith("gui.")) {
+            return null;
         }
         if (rel.indexOf('.') < 0) {
             if ("AnvilMixinPlugin".equals(rel)) {
@@ -286,7 +303,9 @@ public final class ModuleRegistry {
         Objects.requireNonNull(isModLoaded, "isModLoaded");
         Objects.requireNonNull(propertyLookup, "propertyLookup");
 
+        this.modLoadedPredicate = isModLoaded;
         boolean globalDisabled = isTrue(propertyLookup.apply("anvil.disable"));
+        this.globallyDisabled = globalDisabled;
 
         for (AnvilModuleId id : AnvilModuleId.values()) {
             AnvilModuleDescriptor current = descriptors.get(id);
@@ -364,6 +383,61 @@ public final class ModuleRegistry {
                     descriptors.get(AnvilModuleId.CHUNK_RENDER).state().allowsMixinInjection()
                         || descriptors.get(AnvilModuleId.CLIENT_CULLING).state().allowsMixinInjection()
                 );
+            }
+            if (rel.equals("client.gui.LevelRendererDeferChunkMixin")
+                || rel.equals("client.gui.LevelRendererTranslucentResortMixin")
+                || rel.equals("client.gui.SectionRenderDispatcherThreadCapMixin")
+                || rel.equals("client.gui.LeavesBlockMixin")) {
+                return clientSide
+                    && !this.globallyDisabled
+                    && descriptors.get(AnvilModuleId.CHUNK_RENDER).state().allowsMixinInjection()
+                    && !this.modLoadedPredicate.test("sodium")
+                    && !this.modLoadedPredicate.test("embeddium");
+            }
+            if (rel.equals("client.ebe.SectionCompilerEbeMixin")) {
+                return clientSide
+                    && descriptors.get(AnvilModuleId.CHUNK_RENDER).state().allowsMixinInjection()
+                    && !this.modLoadedPredicate.test("sodium")
+                    && !this.modLoadedPredicate.test("embeddium")
+                    && !this.modLoadedPredicate.test("enhancedblockentities");
+            }
+            if (rel.equals("client.ebe.BlockEntityRenderDispatcherMixin")) {
+                return clientSide
+                    && descriptors.get(AnvilModuleId.CLIENT_CULLING).state().allowsMixinInjection()
+                    && !this.modLoadedPredicate.test("enhancedblockentities");
+            }
+            if (rel.equals("client.ebe.AbstractSignRendererMixin")
+                || rel.equals("client.ebe.EntityRendererMixin")
+                || rel.equals("client.ebe.BeaconRendererMixin")) {
+                return clientSide
+                    && descriptors.get(AnvilModuleId.CLIENT_CULLING).state().allowsMixinInjection()
+                    && !this.modLoadedPredicate.test("moreculling");
+            }
+            if (rel.equals("client.ebe.ParticleEngineMixin")
+                || rel.equals("client.ebe.QuadParticleGroupMixin")) {
+                return clientSide
+                    && descriptors.get(AnvilModuleId.CLIENT_CULLING).state().allowsMixinInjection()
+                    && !this.modLoadedPredicate.test("particle_core");
+            }
+            if (rel.equals("server.tick.ExperienceOrbMixin")) {
+                return descriptors.get(AnvilModuleId.ENTITY_SPATIAL).state().allowsMixinInjection()
+                    && !this.modLoadedPredicate.test("clumps");
+            }
+            if (rel.equals("worldgen.pipeline.ChunkTerrainBuilderMixin")) {
+                return descriptors.get(AnvilModuleId.WORLDGEN_IO).state().allowsMixinInjection()
+                    && !this.modLoadedPredicate.test("noisium");
+            }
+            if (rel.startsWith("client.render_ebe.") || rel.startsWith("render_ebe.") || rel.startsWith("client.ebe.") || rel.startsWith("ebe.")) {
+                return clientSide && (
+                    descriptors.get(AnvilModuleId.CHUNK_RENDER).state().allowsMixinInjection()
+                        || descriptors.get(AnvilModuleId.CLIENT_CULLING).state().allowsMixinInjection()
+                );
+            }
+            if (rel.startsWith("client.gui_config.") || rel.startsWith("gui_config.") || rel.startsWith("client.gui.") || rel.startsWith("gui.")) {
+                return clientSide && !this.globallyDisabled;
+            }
+            if (rel.startsWith("client.model_memory.") || rel.startsWith("model_memory.")) {
+                return clientSide && descriptors.get(AnvilModuleId.OFFHEAP_CORE).state().allowsMixinInjection();
             }
         }
         AnvilModuleId owner = resolveMixinOwner(mixinClassName);

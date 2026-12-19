@@ -442,7 +442,8 @@ public final class AnvilAnimatedSpriteTracker {
     }
 
     static boolean isBlocksSpriteCullingActive(ModuleRegistry registry) {
-        return registry.isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING)
+        return dev.itsuki.anvil.config.AnvilConfigHolder.get().animateOnlyVisibleTextures()
+            && registry.isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING)
             && registry.state(AnvilModuleId.CHUNK_RENDER) != ModuleState.YIELDED_CONFLICT;
     }
 

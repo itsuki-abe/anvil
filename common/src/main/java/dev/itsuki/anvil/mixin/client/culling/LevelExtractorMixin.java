@@ -174,7 +174,8 @@ public abstract class LevelExtractorMixin implements AnvilLevelExtractorCullAcce
         if (activeLevel == null || frustum == null || this.minecraft.level == null) {
             return;
         }
-        if (!ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING)) {
+        if (!dev.itsuki.anvil.config.AnvilConfigHolder.get().useEntityCulling()
+            || !ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING)) {
             return;
         }
 
@@ -281,6 +282,17 @@ public abstract class LevelExtractorMixin implements AnvilLevelExtractorCullAcce
                         candidateCount++;
                     }
                     continue;
+                }
+
+                int maxCullDist = dev.itsuki.anvil.config.AnvilConfigHolder.get().entityCullingMaxDistance();
+                if (maxCullDist > 0) {
+                    double dx = entity.getX() - camX;
+                    double dy = entity.getY() - camY;
+                    double dz = entity.getZ() - camZ;
+                    double maxDistSq = (double) maxCullDist * (double) maxCullDist;
+                    if ((dx * dx + dy * dy + dz * dz) > maxDistSq) {
+                        continue;
+                    }
                 }
 
                 AABB box = rendererAcc.anvil$invokeGetBoundingBoxForCulling(entity, partialTick);

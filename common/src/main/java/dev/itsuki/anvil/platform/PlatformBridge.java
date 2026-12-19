@@ -10,6 +10,10 @@ public interface PlatformBridge {
 
     Path cacheDir();
 
+    default Path gameDir() {
+        return Path.of(".");
+    }
+
     default boolean isClientEnvironment() {
         return false;
     }

@@ -12,6 +12,9 @@
   "entrypoints": {
     "main": [
       "dev.itsuki.anvil.fabric.AnvilFabricMod"
+    ],
+    "modmenu": [
+      "dev.itsuki.anvil.fabric.client.AnvilModMenuIntegration"
     ]
   },
   "mixins": [

@@ -36,25 +36,25 @@ nix develop -c ./gradlew :fabric:build :neoforge:build
 
 The build writes two production JARs that bundle all six native targets and exclude test classes:
 
-- `fabric/build/libs/anvil-fabric-26.4-0.1.0.jar` is `1,669,324` bytes and targets Fabric Loader `0.20.1` or newer with Fabric API `0.169.3+26.4`.
-- `neoforge/build/libs/anvil-neoforge-26.4-0.1.0.jar` is `1,667,122` bytes and targets NeoForge `26.4.0.25-beta` or newer.
+- `fabric/build/libs/anvil-fabric-26.4-0.1.0.jar` is `1,939,909` bytes and targets Fabric Loader `0.20.1` or newer with Fabric API `0.169.3+26.4`.
+- `neoforge/build/libs/anvil-neoforge-26.4-0.1.0.jar` is `1,935,495` bytes and targets NeoForge `26.4.0.25-beta` or newer.
 
 ## Supported platforms
 
 Each mod JAR embeds six release binaries under `natives/<os>-<arch>/`:
 
-- `natives/linux-x86_64/libanvil.so` at `347,912` bytes
-- `natives/linux-aarch64/libanvil.so` at `271,624` bytes
-- `natives/windows-x86_64/anvil.dll` at `411,136` bytes
-- `natives/windows-aarch64/anvil.dll` at `263,168` bytes
-- `natives/macos-x86_64/libanvil.dylib` at `340,397` bytes
-- `natives/macos-aarch64/libanvil.dylib` at `300,160` bytes
+- `natives/linux-x86_64/libanvil.so` at `352,648` bytes
+- `natives/linux-aarch64/libanvil.so` at `275,336` bytes
+- `natives/windows-x86_64/anvil.dll` at `415,744` bytes
+- `natives/windows-aarch64/anvil.dll` at `266,752` bytes
+- `natives/macos-x86_64/libanvil.dylib` at `344,735` bytes
+- `natives/macos-aarch64/libanvil.dylib` at `300,400` bytes
 
-At startup, `NativeLoader` hashes the embedded binary with SHA-256 and extracts it into `<gameDir>/.anvil/natives/<targetId>/<sha256_prefix16>-<libFileName>` with an atomic rename. It then resolves all forty-nine C-ABI v4 symbols through `SymbolLookup.libraryLookup`. On `x86_64` hosts with `AVX2` enabled in `CPUID` and `XGETBV`, `libanvil` dispatches 256-bit kernels containing `1,033` `%ymm` instructions isolated inside seven `avx2_*.zig` modules. Older `x86_64` hosts stay on baseline `SSE2` instructions. On unsupported operating systems, Anvil moves modules to `FALLBACK_JAVA` and runs Vanilla Java code.
+At startup, `NativeLoader` hashes the embedded binary with SHA-256 and extracts it into `<gameDir>/.anvil/natives/<targetId>/<sha256_prefix16>-<libFileName>` with an atomic rename. It then resolves all fifty-two C-ABI v4 symbols through `SymbolLookup.libraryLookup`. On `x86_64` hosts with `AVX2` enabled in `CPUID` and `XGETBV`, `libanvil` dispatches 256-bit kernels containing `1,033` `%ymm` instructions isolated inside seven `avx2_*.zig` modules. Older `x86_64` hosts stay on baseline `SSE2` instructions. On unsupported operating systems, Anvil moves modules to `FALLBACK_JAVA` and runs Vanilla Java code.
 
 ## Configure modules and conflict yield
 
-`AnvilMixinPlugin` checks environment side, loaded mod IDs, and JVM properties before Mixin injection. Dedicated servers load only the six static Mixins and twenty-five dynamic server Mixins while keeping all forty-eight dynamic client Mixins unloaded. When another installed mod owns a domain, Anvil sets that module to `YIELDED_CONFLICT` and skips its Mixins. When `CHUNK_RENDER` yields to `sodium` or `embeddium`, `AnvilAnimatedSpriteTracker` and `AnvilShaderPipelineController` also yield their hooks while `CompiledSectionMeshMixin` synthesizes Vanilla layer slice metadata if `CLIENT_CULLING` remains active. When `dynamic_fps` or `fastquit` is loaded, `AnvilDynamicFpsController` or `AnvilFastQuitManager` yields its hooks.
+`AnvilMixinPlugin` checks environment side, loaded mod IDs, and JVM properties before Mixin injection. Dedicated servers load only the six static Mixins and forty-five dynamic server Mixins while keeping all seventy-five dynamic client Mixins unloaded. When another installed mod owns a domain, Anvil sets that module to `YIELDED_CONFLICT` and skips its Mixins. When `CHUNK_RENDER` yields to `sodium` or `embeddium`, `AnvilAnimatedSpriteTracker` and `AnvilShaderPipelineController` also yield their hooks while `CompiledSectionMeshMixin` synthesizes Vanilla layer slice metadata if `CLIENT_CULLING` remains active. When `dynamic_fps` or `fastquit` is loaded, `AnvilDynamicFpsController` or `AnvilFastQuitManager` yields its hooks.
 
 | Module | Server state | GPU client state | Yield mod IDs | Accelerated subsystem |
 | --- | --- | --- | --- | --- |
@@ -68,6 +68,8 @@ At startup, `NativeLoader` hashes the embedded binary with SHA-256 and extracts 
 | `CLIENT_CULLING` | `FALLBACK_JAVA` | `ACTIVE_NATIVE` | `entityculling`, `moreculling` | Async `SectionOcclusionGraph` BFS and `AVX2` Octree frustum walk, AOVT block sprite upload culler, nine-ray voxel DDA culler, Dynamic FPS, and FastQuit |
 | `BATCH_IMMEDIATE` | `FALLBACK_JAVA` | `ACTIVE_NATIVE` | `immediatelyfast` | `AVX2` `BakedQuad` pose transform and vertex packer plus `NativeImage` RGBA SIMD kernels |
 | `SHADER_PIPELINE` | `FALLBACK_JAVA` | `ACTIVE_NATIVE` | `iris`, `oculus`, `optifine` | GLSL v4 `std140` reflection preprocessor, `shaderc` SPIR-V compiler, `AVX2` shadow cascade culler, and multi-pass RenderPearl shaderpack renderer |
+
+Phase 6 adds persistent JSON configuration at `config/anvil.json`, the tabbed `AnvilVideoSettingsScreen` (wired to ModMenu on Fabric and the NeoForge config screen factory), `AnvilShaderPacksScreen` and `AnvilShaderPackSettingsScreen` linked from `AnvilGuiBridge`, Enhanced Block Entities (`AnvilEbeController` and `AnvilEbeBakedMeshEmitter` stitched to `AtlasIds.BLOCKS`), particle DDA culling, MoreCulling, lightmap caching, FerriteCore/ModernFix-style model deduplication pools and post-bake trimming, Lithium-style server tick optimizations (Clumps, activation range, `LevelChunkTicksMixin`, `PoiManagerMixin`, Hopper empty cache) plus native `ServerExplosion` raycasting (`anvil_explosion_raycast_batch_v4`), and worldgen direct palette writes, native aquifer kernels (`anvil_aquifer_find_nearest3_v4`, `anvil_aquifer_compute_batch_v4`), and region deflate.
 
 Set JVM system properties at launch to override module selection:
 
@@ -87,7 +89,7 @@ nix develop -c ./gradlew :neoforge:runGameTestServer
 nix develop -c ./scripts/verify-client.sh
 ```
 
-`scripts/verify-formal.sh` verifies eighty-nine Lean 4.19.0 theorems and lemmas (`0` `sorry`, `0` `axiom`), exhaustively checks `156,068` distinct reachable states across three TLA+ v1.7.4 concurrency specifications plus four negative-control mutations, runs `formal/guard.sh` self-tests, and executes `FormalSpecsParityTest` against live Java and Zig FFM entrypoints. Server runs on Fabric and NeoForge activate six modules simultaneously and verify fifteen fault-injection negative controls. Headless Wayland Vulkan 1.4 and OpenGL 4.6 `ClientGameTest` runs on Fabric via `:fabric:runClientGameTest` activate all ten modules simultaneously, while NeoForge runs `:neoforge:runGameTestServer` plus dual-loader Mixin bytecode and FFM parity verification. Each Fabric GPU backend verifies `854 x 480` Vanilla screenshots at `0.0000` mean squared error on Intel UHD Graphics 730 and software `llvmpipe`, live multi-pass RenderPearl shaded world rendering at `910.3913` Vulkan and `910.3912` OpenGL mean squared error with `0.0000` frame-to-frame determinism, and fourteen negative controls.
+`scripts/verify-formal.sh` verifies ninety-nine Lean 4.19.0 theorems and lemmas (`0` `sorry`, `0` `axiom`), exhaustively checks `160,604` distinct reachable states across four TLA+ v1.7.4 concurrency specifications plus five negative-control mutations, runs `formal/guard.sh` self-tests, and executes `FormalSpecsParityTest` against live Java and Zig FFM entrypoints. Server runs on Fabric and NeoForge activate six modules simultaneously and verify fifteen fault-injection negative controls. Headless Wayland Vulkan 1.4 and OpenGL 4.6 `ClientGameTest` runs on Fabric via `:fabric:runClientGameTest` activate all ten modules simultaneously, while NeoForge runs `:neoforge:runGameTestServer` plus dual-loader Mixin bytecode and FFM parity verification. Each Fabric GPU backend verifies `854 x 480` Vanilla screenshots at `0.0000` mean squared error on Intel UHD Graphics 730 and software `llvmpipe`, live multi-pass RenderPearl shaded world rendering at `910.3913` Vulkan and `910.3912` OpenGL mean squared error with `0.0000` frame-to-frame determinism, and fourteen negative controls.
 
 | Workload across `7` alternating pairs | Runtime | `FALLBACK_JAVA` median | `ACTIVE_NATIVE` median | Speedup or reduction |
 | --- | --- | --- | --- | --- |

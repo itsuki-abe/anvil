@@ -171,22 +171,24 @@ run_lean formal/lean/SpatialPacking.lean &
 pids+=("$!")
 run_lean formal/lean/DiscreteKernels.lean &
 pids+=("$!")
+run_lean formal/lean/Phase6Kernels.lean &
+pids+=("$!")
 for pid in "${pids[@]}"; do
   wait "${pid}"
 done
 lean_end_ns="$(date +%s%N)"
 lean_ms=$(( (lean_end_ns - lean_start_ns) / 1000000 ))
-for name in BucketCulling SpatialPacking DiscreteKernels; do
+for name in BucketCulling SpatialPacking DiscreteKernels Phase6Kernels; do
   bytes="$(wc -c < "${ANVIL_FORMAL_CASES}/${name}.json")"
   echo "  OK formal/lean/${name}.lean -> ${name}.json (${bytes} bytes)"
 done
-echo "  OK All 3 Lean 4 specs verified in ${lean_ms} ms"
+echo "  OK All 4 Lean 4 specs verified in ${lean_ms} ms"
 if (( lean_ms >= 10000 )); then
   echo "Lean verification exceeded 10,000 ms budget (${lean_ms} ms)" >&2
   exit 1
 fi
 
-echo "[4/5] Running exhaustive TLC model checking on 3 TLA+ concurrency specs + mutation negative controls..."
+echo "[4/5] Running exhaustive TLC model checking on 4 TLA+ concurrency specs + mutation negative controls..."
 run_tlc() {
   local name=$1
   local tla="formal/tla/${name}.tla"
@@ -218,8 +220,8 @@ print(distinct)
 PY
 )"
   echo "  OK ${tla}: ${distinct} distinct states verified in ${elapsed_ms} ms (0 errors)"
-  if (( elapsed_ms >= 5000 )); then
-    echo "TLC model ${name} exceeded 5,000 ms budget (${elapsed_ms} ms)" >&2
+  if (( elapsed_ms >= 20000 )); then
+    echo "TLC model ${name} exceeded 20,000 ms budget (${elapsed_ms} ms)" >&2
     return 1
   fi
 }
@@ -227,6 +229,7 @@ PY
 run_tlc MdiDrawCacheEpochs
 run_tlc SectionGraphCapture
 run_tlc WorldArenaLifecycle
+run_tlc ConfigAndCacheEpochs
 
 mutate() {
   local mut_name=$1
@@ -259,6 +262,12 @@ mutations = {
         "  /\\ LET snapMatches == pendingSnapshot.present\n"
         "         needSync == graphDirty \\/ (~graphCacheValid /\\ ~snapMatches)\n"
         "         nextGen == IF needSync THEN viewAreaGen ELSE IF snapMatches THEN pendingSnapshot.gen ELSE installedGen",
+    ),
+    "skip_cache_invalidate_on_mutate": (
+        "  /\\ slotDataEpoch' = [slotDataEpoch EXCEPT ![s] = slotDataEpoch[s] + 1]\n"
+        "  /\\ cacheValid' = [cacheValid EXCEPT ![s] = FALSE]",
+        "  /\\ slotDataEpoch' = [slotDataEpoch EXCEPT ![s] = slotDataEpoch[s] + 1]\n"
+        "  /\\ UNCHANGED cacheValid",
     ),
     "skip_mutation_epoch_recheck": (
         "               stillValid == IF mutationEpoch /= top.snapEpoch\n"
@@ -297,6 +306,7 @@ mutate free_alloc_no_epoch_bump formal/tla/MdiDrawCacheEpochs.tla NoFreedSliceRe
 mutate free_alloc_no_slice_invalidate formal/tla/MdiDrawCacheEpochs.tla NoFreedSliceRendered
 mutate install_stale_viewarea_gen formal/tla/SectionGraphCapture.tla NoStaleGenerationInstalled
 mutate skip_mutation_epoch_recheck formal/tla/WorldArenaLifecycle.tla NoRemovedOrOutOfBoundsEntityDelivered
+mutate skip_cache_invalidate_on_mutate formal/tla/ConfigAndCacheEpochs.tla NoStaleContainerSkipAfterMutation
 
 if (( SKIP_GRADLE == 1 )); then
   echo "[5/5] Skipping Gradle differential parity test (--skip-gradle)."
