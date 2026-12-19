@@ -1,0 +1,176 @@
+{
+  "schemaVersion": 1,
+  "displayName": "Anvil Native 4K",
+  "defaultPreset": "ULTRA_FPS_4K",
+  "options": [
+    {
+      "key": "SHADOW_ENABLED",
+      "type": "BOOL",
+      "default": "0",
+      "labelEn": "Directional Shadows",
+      "labelJa": "平行光源シャドウ"
+    },
+    {
+      "key": "AO_STRENGTH",
+      "type": "FLOAT",
+      "default": "0.35",
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.05,
+      "slider": true,
+      "labelEn": "Ambient Occlusion",
+      "labelJa": "アンビエントオクルージョン"
+    },
+    {
+      "key": "BLOOM_STRENGTH",
+      "type": "FLOAT",
+      "default": "0.15",
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.05,
+      "slider": true,
+      "labelEn": "Bloom Strength",
+      "labelJa": "ブルーム強度"
+    },
+    {
+      "key": "ATMOSPHERIC_FOG",
+      "type": "FLOAT",
+      "default": "0.45",
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.05,
+      "slider": true,
+      "labelEn": "Atmospheric Fog",
+      "labelJa": "大気フォグ"
+    },
+    {
+      "key": "TONEMAP_CURVE",
+      "type": "ENUM",
+      "default": "ACES",
+      "values": ["LINEAR", "ACES", "FILMIC"],
+      "labelEn": "Tonemap Curve",
+      "labelJa": "トーンマップ"
+    },
+    {
+      "key": "SHARPENING",
+      "type": "FLOAT",
+      "default": "0.30",
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.05,
+      "slider": true,
+      "labelEn": "Edge Sharpening",
+      "labelJa": "シャープネス"
+    }
+  ],
+  "presets": {
+    "ULTRA_FPS_4K": {
+      "SHADOW_ENABLED": "0",
+      "AO_STRENGTH": "0.35",
+      "BLOOM_STRENGTH": "0.15",
+      "ATMOSPHERIC_FOG": "0.45",
+      "TONEMAP_CURVE": "ACES",
+      "SHARPENING": "0.30"
+    },
+    "BALANCED": {
+      "SHADOW_ENABLED": "1",
+      "AO_STRENGTH": "0.60",
+      "BLOOM_STRENGTH": "0.25",
+      "ATMOSPHERIC_FOG": "0.60",
+      "TONEMAP_CURVE": "ACES",
+      "SHARPENING": "0.20"
+    },
+    "CINEMATIC": {
+      "SHADOW_ENABLED": "1",
+      "AO_STRENGTH": "0.85",
+      "BLOOM_STRENGTH": "0.40",
+      "ATMOSPHERIC_FOG": "0.80",
+      "TONEMAP_CURVE": "FILMIC",
+      "SHARPENING": "0.15"
+    }
+  },
+  "targets": [
+    {
+      "slot": 0,
+      "name": "scene_hdr",
+      "format": "RG11B10F",
+      "scale": "FULL",
+      "persistentHistory": false,
+      "clearEachFrame": false
+    },
+    {
+      "slot": 1,
+      "name": "ao_half",
+      "format": "R8",
+      "scale": "HALF",
+      "persistentHistory": false,
+      "clearEachFrame": true
+    },
+    {
+      "slot": 2,
+      "name": "bloom_quarter",
+      "format": "RG11B10F",
+      "scale": "QUARTER",
+      "persistentHistory": false,
+      "clearEachFrame": true
+    }
+  ],
+  "textures": [
+    {
+      "uniform": "noisetex",
+      "kind": "PROCEDURAL_NOISE_256",
+      "width": 256,
+      "height": 256,
+      "linear": true,
+      "repeat": true
+    }
+  ],
+  "shadow": {
+    "enabled": false,
+    "enabledOption": "SHADOW_ENABLED",
+    "resolution": 1024,
+    "distance": 128.0,
+    "sunPathRotation": -35.0,
+    "vertex": "shadow.vsh",
+    "fragment": "shadow.fsh"
+  },
+  "passes": [
+    {
+      "name": "scene_hdr",
+      "vertex": "fullscreen.vsh",
+      "fragment": "scene_hdr.fsh",
+      "outputs": [0],
+      "inputs": ["colortex0", "depthtex0", "shadowtex0", "noisetex"],
+      "scale": "FULL",
+      "clearOnLoad": false
+    },
+    {
+      "name": "ao_half",
+      "vertex": "fullscreen.vsh",
+      "fragment": "ao_half.fsh",
+      "outputs": [1],
+      "inputs": ["depthtex0", "noisetex"],
+      "scale": "HALF",
+      "clearOnLoad": true
+    },
+    {
+      "name": "bloom_quarter",
+      "vertex": "fullscreen.vsh",
+      "fragment": "bloom_quarter.fsh",
+      "outputs": [2],
+      "inputs": ["colortex0"],
+      "scale": "QUARTER",
+      "clearOnLoad": true
+    },
+    {
+      "name": "final",
+      "vertex": "fullscreen.vsh",
+      "fragment": "final.fsh",
+      "outputs": [],
+      "inputs": ["colortex0", "colortex1", "colortex2", "depthtex0"],
+      "writesMainTarget": true,
+      "scale": "FULL",
+      "clearOnLoad": false
+    }
+  ]
+}

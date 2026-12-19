@@ -1,6 +1,9 @@
 package dev.itsuki.anvil.client.shader;
 
 import dev.itsuki.anvil.client.shader.AnvilShaderPipelineController.PipelineStatus;
+import dev.itsuki.anvil.client.shader.nativepack.AnvilNativePackLoader;
+import dev.itsuki.anvil.client.shader.nativepack.AnvilNativePackLoader;
+import dev.itsuki.anvil.client.shader.nativepack.AnvilNativePackLoader;
 import dev.itsuki.anvil.config.AnvilConfig;
 import dev.itsuki.anvil.config.AnvilConfigHolder;
 import java.io.IOException;
@@ -155,9 +158,14 @@ public final class AnvilShaderPacksScreen extends Screen {
     }
 
     private static String formatPackLabel(String entry, String selected, String active, boolean shadersEnabled) {
-        String display = entry.isEmpty()
-            ? Component.translatableWithFallback("anvil.shaders.off", "(Off)").getString()
-            : entry;
+        String display;
+        if (entry.isEmpty()) {
+            display = Component.translatableWithFallback("anvil.shaders.off", "(Off)").getString();
+        } else if (AnvilNativePackLoader.isBuiltinId(entry)) {
+            display = AnvilNativePackLoader.BUILTIN_NATIVE_4K_DISPLAY + " [Native]";
+        } else {
+            display = entry;
+        }
         boolean isSelected = entry.equals(selected);
         boolean isActive = entry.equals(active) && (entry.isEmpty() || shadersEnabled);
         if (isSelected && isActive) {
@@ -315,7 +323,9 @@ public final class AnvilShaderPacksScreen extends Screen {
         if (!Files.isDirectory(dir)) {
             return false;
         }
-        if (Files.isDirectory(dir.resolve("shaders")) || Files.isRegularFile(dir.resolve("shaders.properties"))) {
+        if (Files.isRegularFile(dir.resolve(AnvilNativePackLoader.MANIFEST_NAME))
+            || Files.isDirectory(dir.resolve("shaders"))
+            || Files.isRegularFile(dir.resolve("shaders.properties"))) {
             return true;
         }
         try (Stream<Path> children = Files.list(dir)) {
@@ -332,6 +342,7 @@ public final class AnvilShaderPacksScreen extends Screen {
     private void refreshPackList() {
         availablePacks.clear();
         availablePacks.add("");
+        availablePacks.add(AnvilNativePackLoader.BUILTIN_NATIVE_4K_ID);
         Path dir = shaderpacksDir();
         if (!Files.isDirectory(dir)) {
             return;
@@ -358,6 +369,10 @@ public final class AnvilShaderPacksScreen extends Screen {
             : AnvilConfigHolder.get().selectedShaderpack();
         if (target == null || target.isEmpty()) {
             this.statusText = Component.translatableWithFallback("anvil.shaders.status.select_first", "Select a shaderpack first").getString();
+            return;
+        }
+        if (AnvilNativePackLoader.isBuiltinId(target)) {
+            this.minecraft.gui.setScreen(new AnvilShaderPackSettingsScreen(this, null, target));
             return;
         }
         Path packPath = shaderpacksDir().resolve(target);

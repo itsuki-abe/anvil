@@ -4,6 +4,19 @@ import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.itsuki.anvil.client.shader.AnvilCompiledShaderpack.PreprocessedStage;
 import dev.itsuki.anvil.client.shader.AnvilShaderOptionParser.ParsedPackOptions;
+import dev.itsuki.anvil.client.shader.ir.CompiledShaderGraph;
+import dev.itsuki.anvil.client.shader.ir.ExternalTextureDesc;
+import dev.itsuki.anvil.client.shader.ir.PackFrontendKind;
+import dev.itsuki.anvil.client.shader.ir.PostPassDesc;
+import dev.itsuki.anvil.client.shader.ir.ResolutionScale;
+import dev.itsuki.anvil.client.shader.ir.ShaderOptionSchema;
+import dev.itsuki.anvil.client.shader.ir.ShadowPassDesc;
+import dev.itsuki.anvil.client.shader.ir.TargetDesc;
+import dev.itsuki.anvil.client.shader.ir.TextureFormatSpec;
+import dev.itsuki.anvil.client.shader.nativepack.AnvilNativePackLoader;
+import com.mojang.renderpearl.api.GpuFormat;
+import java.util.ArrayList;
+import java.util.List;
 import dev.itsuki.anvil.config.AnvilConfig;
 import dev.itsuki.anvil.config.AnvilConfigHolder;
 import dev.itsuki.anvil.module.AnvilModuleId;
@@ -37,6 +50,7 @@ public final class AnvilShaderPipelineController {
     private static final Object LOCK = new Object();
     private static volatile AnvilCompiledShaderpack activeCompiledPack;
     private static volatile AnvilShaderpackSource activePackSource;
+    private static volatile CompiledShaderGraph activeGraph;
     private static volatile PipelineStatus currentStatus = PipelineStatus.INACTIVE;
     private static volatile String lastFallbackReason = "";
     private static volatile int shadowFaultMode = ShaderLayouts.ANVIL_SHADER_FAULT_NONE;
@@ -86,7 +100,12 @@ public final class AnvilShaderPipelineController {
             deactivatePack();
             return;
         }
-        Path candidate = resolvePackPath(gameDirectory, cfg.selectedShaderpack().trim());
+        String selected = cfg.selectedShaderpack().trim();
+        if (AnvilNativePackLoader.isBuiltinId(selected)) {
+            activateNativeBuiltin(gameDirectory);
+            return;
+        }
+        Path candidate = resolvePackPath(gameDirectory, selected);
         if (candidate != null) {
             activatePackWithOverrides(candidate, gameDirectory);
         } else {
@@ -115,6 +134,10 @@ public final class AnvilShaderPipelineController {
 
     public static AnvilCompiledShaderpack activePack() {
         return activeCompiledPack;
+    }
+
+    public static CompiledShaderGraph activeGraph() {
+        return activeGraph;
     }
 
     private static boolean isRegistryConflictYielded(ModuleRegistry registry) {
@@ -161,7 +184,7 @@ public final class AnvilShaderPipelineController {
     }
 
     public static boolean hasWorkForFrame() {
-        if (activeCompiledPack != null) {
+        if (activeCompiledPack != null || activeGraph != null) {
             return true;
         }
         if (!configuredPropertyChecked) {
@@ -200,9 +223,14 @@ public final class AnvilShaderPipelineController {
             }
             AnvilConfig cfg = AnvilConfigHolder.get();
             if (cfg.shadersEnabled() && !cfg.selectedShaderpack().isBlank()) {
-                Path candidate = resolvePackPath(gameDirectory, cfg.selectedShaderpack().trim());
-                if (candidate != null) {
-                    activatePackWithOverrides(candidate, gameDirectory);
+                String selected = cfg.selectedShaderpack().trim();
+                if (AnvilNativePackLoader.isBuiltinId(selected)) {
+                    activateNativeBuiltin(gameDirectory);
+                } else {
+                    Path candidate = resolvePackPath(gameDirectory, selected);
+                    if (candidate != null) {
+                        activatePackWithOverrides(candidate, gameDirectory);
+                    }
                 }
             }
         }
@@ -212,8 +240,170 @@ public final class AnvilShaderPipelineController {
         return activatePackWithOverrides(packPath, null);
     }
 
+
+    public static PipelineStatus activateNativeBuiltin(Path gameDirectory) {
+        synchronized (LOCK) {
+            configuredPropertyChecked = true;
+            ModuleRegistry registry = ModuleRegistry.global();
+            if (isRegistryConflictYielded(registry)) {
+                closeRendererLocked();
+                activeCompiledPack = null;
+                activePackSource = null;
+                activeGraph = null;
+                currentStatus = PipelineStatus.YIELDED_CONFLICT;
+                lastFallbackReason = conflictDetail(registry);
+                return currentStatus;
+            }
+            closeRendererLocked();
+            Path cfgPath = AnvilShaderOptionParser.optionConfigPath(gameDirectory, AnvilNativePackLoader.BUILTIN_NATIVE_4K_DISPLAY);
+            Map<String, String> overrides = AnvilShaderOptionParser.loadOverrides(cfgPath);
+            CompiledShaderGraph graph;
+            try {
+                graph = AnvilNativePackLoader.loadBuiltin(null, overrides);
+            } catch (IOException | RuntimeException ex) {
+                activeCompiledPack = null;
+                activePackSource = null;
+                activeGraph = null;
+                currentStatus = PipelineStatus.FALLBACK_UNSUPPORTED;
+                lastFallbackReason = "native pack load failed: " + ex.getMessage();
+                return currentStatus;
+            }
+            return finalizeNativeGraphActivation(graph);
+        }
+    }
+
+    public static PipelineStatus activateNativePack(Path packPath, Path gameDirectory) {
+        Objects.requireNonNull(packPath, "packPath");
+        synchronized (LOCK) {
+            configuredPropertyChecked = true;
+            closeRendererLocked();
+            String packName = packPath.getFileName() != null ? packPath.getFileName().toString() : packPath.toString();
+            Path cfgPath = AnvilShaderOptionParser.optionConfigPath(gameDirectory, packName);
+            Map<String, String> overrides = AnvilShaderOptionParser.loadOverrides(cfgPath);
+            CompiledShaderGraph graph;
+            try {
+                graph = AnvilNativePackLoader.loadFromPath(packPath.toAbsolutePath().normalize(), null, overrides);
+            } catch (IOException | RuntimeException ex) {
+                activeCompiledPack = null;
+                activePackSource = null;
+                activeGraph = null;
+                currentStatus = PipelineStatus.FALLBACK_UNSUPPORTED;
+                lastFallbackReason = "native pack load failed: " + ex.getMessage();
+                return currentStatus;
+            }
+            return finalizeNativeGraphActivation(graph);
+        }
+    }
+
+    private static PipelineStatus finalizeNativeGraphActivation(CompiledShaderGraph graph) {
+        if (RenderSystem.tryGetDevice() != null && RenderSystem.isOnRenderThread()) {
+            try {
+                activeRenderer = AnvilShaderPipelineRenderer.compileFromGraph(graph);
+            } catch (Exception ex) {
+                closeRendererLocked();
+                activeCompiledPack = null;
+                activePackSource = null;
+                activeGraph = null;
+                currentStatus = PipelineStatus.FALLBACK_UNSUPPORTED;
+                lastFallbackReason = "gpu pipeline compile failed: " + ex.getMessage();
+                LOGGER.warn("Native shaderpack {} failed GPU compilation; falling back to Vanilla", graph.packId(), ex);
+                return currentStatus;
+            }
+        }
+        activePackSource = null;
+        activeCompiledPack = null;
+        activeGraph = graph;
+        currentStatus = PipelineStatus.ACTIVE_PACK;
+        lastFallbackReason = "";
+        return currentStatus;
+    }
+
+    public static CompiledShaderGraph lowerLegacyToGraph(AnvilShaderpackSource source, AnvilCompiledShaderpack pack) {
+        GpuFormat[] formats = AnvilShaderPipelineRenderer.resolveColortexFormats(source, pack.properties());
+        List<TargetDesc> targets = new ArrayList<>();
+        for (int i = 0; i < AnvilShaderPipelineRenderer.COLOR_SLOT_COUNT; i++) {
+            targets.add(new TargetDesc(i, "colortex" + i, TextureFormatSpec.fromGpuFormat(formats[i]), ResolutionScale.full(), true));
+        }
+        List<ExternalTextureDesc> ext = List.of(
+            new ExternalTextureDesc("noisetex", "", ExternalTextureDesc.Kind.PROCEDURAL_NOISE_256, 256, 256, true, true)
+        );
+        List<PostPassDesc> postPasses = new ArrayList<>();
+        for (String stem : AnvilShaderPipelineRenderer.discoverPassStems(pack)) {
+            PreprocessedStage vsh = pack.stages().get(stem + ".vsh");
+            PreprocessedStage fsh = pack.stages().get(stem + ".fsh");
+            if (vsh == null || fsh == null) {
+                continue;
+            }
+            int[] rawTargets = AnvilShaderPipelineRenderer.resolveTargetSlots(fsh.directives());
+            int[] clamped = rawTargets.length > PostPassDesc.MAX_MRT_OUTPUTS
+                ? java.util.Arrays.copyOf(rawTargets, PostPassDesc.MAX_MRT_OUTPUTS)
+                : rawTargets;
+            String slug = stem.substring(stem.lastIndexOf('/') + 1);
+            postPasses.add(new PostPassDesc(
+                slug,
+                vsh.glslSource(),
+                fsh.glslSource(),
+                vsh.path(),
+                fsh.path(),
+                clamped,
+                List.of(),
+                false,
+                true,
+                ResolutionScale.full()
+            ));
+        }
+        String finalStem = resolveStageStem(pack, "final");
+        PostPassDesc finalPass = null;
+        if (finalStem != null) {
+            PreprocessedStage vsh = pack.stages().get(finalStem + ".vsh");
+            PreprocessedStage fsh = pack.stages().get(finalStem + ".fsh");
+            if (vsh != null && fsh != null) {
+                finalPass = new PostPassDesc(
+                    "final",
+                    vsh.glslSource(),
+                    fsh.glslSource(),
+                    vsh.path(),
+                    fsh.path(),
+                    new int[0],
+                    List.of(),
+                    true,
+                    false,
+                    ResolutionScale.full()
+                );
+            }
+        }
+        ShadowPassDesc shadow = null;
+        String shadowStem = resolveStageStem(pack, "shadow");
+        if (shadowStem != null) {
+            PreprocessedStage sv = pack.stages().get(shadowStem + ".vsh");
+            PreprocessedStage sf = pack.stages().get(shadowStem + ".fsh");
+            if (sv != null && sf != null) {
+                shadow = new ShadowPassDesc(true, 1024, 128.0f, -35.0f, sv.glslSource(), sf.glslSource(), sv.path(), sf.path());
+            }
+        }
+        ShaderOptionSchema schema = source != null
+            ? ShaderOptionSchema.fromLegacyOptions(AnvilShaderOptionParser.parse(source))
+            : ShaderOptionSchema.empty();
+        return new CompiledShaderGraph(
+            pack.packName(),
+            pack.packName(),
+            PackFrontendKind.LEGACY_OPTIFINE,
+            targets,
+            ext,
+            shadow,
+            postPasses,
+            finalPass,
+            schema,
+            Map.of(),
+            Map.of()
+        );
+    }
+
     public static PipelineStatus activatePackWithOverrides(Path packPath, Path gameDirectory) {
         Objects.requireNonNull(packPath, "packPath");
+        if (AnvilNativePackLoader.isNativePack(packPath)) {
+            return activateNativePack(packPath, gameDirectory);
+        }
         AnvilShaderpackSource source;
         try {
             source = AnvilShaderpackSource.load(packPath.toAbsolutePath().normalize());
@@ -321,6 +511,7 @@ public final class AnvilShaderPipelineController {
 
             activePackSource = source;
             activeCompiledPack = compiled;
+            activeGraph = lowerLegacyToGraph(source, compiled);
             currentStatus = PipelineStatus.ACTIVE_PACK;
             lastFallbackReason = "";
             return currentStatus;
@@ -334,6 +525,7 @@ public final class AnvilShaderPipelineController {
             closeRendererLocked();
             activeCompiledPack = null;
             activePackSource = null;
+            activeGraph = null;
             shadowFaultMode = ShaderLayouts.ANVIL_SHADER_FAULT_NONE;
             currentStatus = isRegistryConflictYielded(ModuleRegistry.global())
                 ? PipelineStatus.YIELDED_CONFLICT
@@ -368,7 +560,7 @@ public final class AnvilShaderPipelineController {
         if (!configuredPropertyChecked) {
             maybeActivateConfiguredProperty(gameDirectory);
         }
-        if (activeCompiledPack == null || mainRenderTarget == null) {
+        if ((activeCompiledPack == null && activeGraph == null) || mainRenderTarget == null) {
             return;
         }
         ModuleRegistry registry = ModuleRegistry.global();
@@ -380,19 +572,28 @@ public final class AnvilShaderPipelineController {
         synchronized (LOCK) {
             AnvilCompiledShaderpack pack = activeCompiledPack;
             AnvilShaderpackSource source = activePackSource;
-            if (pack == null || source == null) {
+            CompiledShaderGraph graph = activeGraph;
+            if (pack == null && graph == null) {
                 return;
             }
             if (activeRenderer == null) {
                 try {
-                    activeRenderer = AnvilShaderPipelineRenderer.compile(source, pack);
+                    if (graph != null && graph.frontendKind() == PackFrontendKind.NATIVE) {
+                        activeRenderer = AnvilShaderPipelineRenderer.compileFromGraph(graph);
+                    } else if (source != null && pack != null) {
+                        activeRenderer = AnvilShaderPipelineRenderer.compile(source, pack);
+                    } else {
+                        return;
+                    }
                 } catch (Exception ex) {
                     closeRendererLocked();
                     activeCompiledPack = null;
                     activePackSource = null;
+                    activeGraph = null;
                     currentStatus = PipelineStatus.FALLBACK_UNSUPPORTED;
                     lastFallbackReason = "gpu pipeline compile failed: " + ex.getMessage();
-                    LOGGER.warn("Shaderpack {} failed deferred GPU pipeline compilation; falling back to Vanilla", pack.packName(), ex);
+                    String failedName = graph != null ? graph.packId() : (pack != null ? pack.packName() : "unknown");
+                    LOGGER.warn("Shaderpack {} failed deferred GPU pipeline compilation; falling back to Vanilla", failedName, ex);
                     return;
                 }
             }

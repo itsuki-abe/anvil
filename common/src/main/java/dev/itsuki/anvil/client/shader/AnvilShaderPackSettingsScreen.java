@@ -3,6 +3,9 @@ package dev.itsuki.anvil.client.shader;
 import dev.itsuki.anvil.client.shader.AnvilShaderOptionParser.OptionKind;
 import dev.itsuki.anvil.client.shader.AnvilShaderOptionParser.ParsedPackOptions;
 import dev.itsuki.anvil.client.shader.AnvilShaderOptionParser.ShaderOption;
+import dev.itsuki.anvil.client.shader.ir.CompiledShaderGraph;
+import dev.itsuki.anvil.client.shader.ir.ShaderOptionSchema;
+import dev.itsuki.anvil.client.shader.nativepack.AnvilNativePackLoader;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -76,9 +79,17 @@ public final class AnvilShaderPackSettingsScreen extends Screen {
         } else {
             ParsedPackOptions loaded;
             try {
-                AnvilShaderpackSource source = AnvilShaderpackSource.load(packPath);
-                loaded = AnvilShaderOptionParser.parse(source);
-            } catch (IOException e) {
+                if (AnvilNativePackLoader.isBuiltinId(packName)) {
+                    CompiledShaderGraph graph = AnvilNativePackLoader.loadBuiltin(null, Map.of());
+                    loaded = fromOptionSchema(graph.optionSchema());
+                } else if (packPath != null && AnvilNativePackLoader.isNativePack(packPath)) {
+                    CompiledShaderGraph graph = AnvilNativePackLoader.loadFromPath(packPath, null, Map.of());
+                    loaded = fromOptionSchema(graph.optionSchema());
+                } else {
+                    AnvilShaderpackSource source = AnvilShaderpackSource.load(packPath);
+                    loaded = AnvilShaderOptionParser.parse(source);
+                }
+            } catch (IOException | RuntimeException e) {
                 loaded = new ParsedPackOptions(Map.of(), List.of(), Map.of(), java.util.Set.of(), Map.of(), Map.of(), Map.of(), Map.of());
                 this.statusText = Component.translatableWithFallback("anvil.shaders.settings.load_failed", "Failed to load pack options: %s", e.getMessage()).getString();
             }
@@ -94,6 +105,47 @@ public final class AnvilShaderPackSettingsScreen extends Screen {
                 AnvilShaderOptionParser.loadOverrides(AnvilShaderOptionParser.optionConfigPath(gameDir, packName))
             );
         }
+    }
+
+    static ParsedPackOptions fromOptionSchema(ShaderOptionSchema schema) {
+        Map<String, ShaderOption> options = new LinkedHashMap<>();
+        List<String> rootEntries = new ArrayList<>();
+        java.util.Set<String> sliders = new java.util.LinkedHashSet<>();
+        for (ShaderOptionSchema.OptionEntry e : schema.options()) {
+            OptionKind kind = switch (e.kind()) {
+                case BOOL -> OptionKind.BOOLEAN;
+                case INT -> OptionKind.INT;
+                case FLOAT -> OptionKind.FLOAT;
+                case ENUM -> OptionKind.STRING_OR_ENUM;
+            };
+            List<String> allowed = e.allowedValues();
+            if (allowed.isEmpty() && (kind == OptionKind.FLOAT || kind == OptionKind.INT) && e.step() > 0.0f) {
+                List<String> gen = new ArrayList<>();
+                for (float v = e.minValue(); v <= e.maxValue() + 1e-4f; v += e.step()) {
+                    if (kind == OptionKind.INT) {
+                        gen.add(Integer.toString(Math.round(v)));
+                    } else {
+                        gen.add(String.format(java.util.Locale.ROOT, "%.2f", v));
+                    }
+                }
+                allowed = gen;
+            }
+            options.put(e.key(), new ShaderOption(e.key(), kind, e.defaultValue(), allowed, e.slider(), true, ""));
+            rootEntries.add(e.key());
+            if (e.slider()) {
+                sliders.add(e.key());
+            }
+        }
+        return new ParsedPackOptions(
+            options,
+            rootEntries,
+            Map.of(),
+            sliders,
+            schema.presets(),
+            schema.labelsEnUs(),
+            schema.labelsJaJp(),
+            Map.of()
+        );
     }
 
     public static Layout computeLayout(int width, int height, boolean showTopBar) {
