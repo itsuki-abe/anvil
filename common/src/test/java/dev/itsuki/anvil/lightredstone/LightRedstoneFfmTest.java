@@ -41,18 +41,32 @@ class LightRedstoneFfmTest {
         assertNotNull(discovered);
         assertTrue(discovered.contains("lightredstone.DataLayerMixin"));
         assertTrue(discovered.contains("lightredstone.LayerLightSectionStorageMixin"));
+        assertTrue(discovered.contains("lightredstone.SkyLightSectionStorageMixin"));
         assertTrue(discovered.contains("lightredstone.LevelChunkSectionMixin"));
         assertTrue(discovered.contains("lightredstone.LightEngineMixin"));
+        assertTrue(discovered.contains("lightredstone.AnvilLightLevelThreadAccessor"));
+        assertTrue(discovered.contains("lightredstone.RedstoneWireBlockAccessor"));
+        assertTrue(discovered.contains("lightredstone.RedstoneWireEvaluatorAccessor"));
+        assertFalse(discovered.contains("lightredstone.RedstoneWireBlockMixin"));
+        assertTrue(discovered.contains("lightredstone.DefaultRedstoneWireEvaluatorMixin"));
 
-        ModuleRegistry yieldedReg = new ModuleRegistry();
-        yieldedReg.evaluateEarly("lithium"::equals, key -> null);
-        assertEquals(ModuleState.YIELDED_CONFLICT, yieldedReg.state(AnvilModuleId.LIGHTING_REDSTONE));
-        List<String> yieldedMixins = yieldedReg.discoverDynamicMixins(
-            LightRedstoneFfmTest.class.getClassLoader(),
-            ModuleRegistry.class
-        );
-        if (yieldedMixins != null) {
-            assertFalse(yieldedMixins.stream().anyMatch(m -> m.startsWith("lightredstone.")));
+        ModuleRegistry lithiumReg = new ModuleRegistry();
+        lithiumReg.evaluateEarly("lithium"::equals, key -> null);
+        lithiumReg.activateRuntime(true, "ok");
+        assertEquals(ModuleState.YIELDED_CONFLICT, lithiumReg.state(AnvilModuleId.ENTITY_SPATIAL));
+        assertEquals(ModuleState.ACTIVE_NATIVE, lithiumReg.state(AnvilModuleId.LIGHTING_REDSTONE));
+
+        for (String conflictMod : List.of("scalablelux", "starlight", "alternate-current", "alternate_current")) {
+            ModuleRegistry yieldedReg = new ModuleRegistry();
+            yieldedReg.evaluateEarly(conflictMod::equals, key -> null);
+            assertEquals(ModuleState.YIELDED_CONFLICT, yieldedReg.state(AnvilModuleId.LIGHTING_REDSTONE));
+            List<String> yieldedMixins = yieldedReg.discoverDynamicMixins(
+                LightRedstoneFfmTest.class.getClassLoader(),
+                ModuleRegistry.class
+            );
+            if (yieldedMixins != null) {
+                assertFalse(yieldedMixins.stream().anyMatch(m -> m.startsWith("lightredstone.")));
+            }
         }
 
         Map<String, String> disabledProps = Map.of("anvil.module.lighting_redstone", "false");
@@ -60,6 +74,7 @@ class LightRedstoneFfmTest {
         disabledReg.evaluateEarly(mod -> false, disabledProps::get);
         assertEquals(ModuleState.DISABLED_CONFIG, disabledReg.state(AnvilModuleId.LIGHTING_REDSTONE));
         assertFalse(disabledReg.shouldApplyMixin("dev.itsuki.anvil.mixin.lightredstone.LightEngineMixin"));
+        assertFalse(disabledReg.shouldApplyMixin("dev.itsuki.anvil.mixin.lightredstone.DefaultRedstoneWireEvaluatorMixin"));
     }
 
     @Test
@@ -210,6 +225,170 @@ class LightRedstoneFfmTest {
         }
     }
 
+    @Test
+    void ffmRedstoneWireNetworkSolverParityDiodeLoopsAndFaultModes(@TempDir Path tempDir) {
+        NativeLoadResult loaded = NativeLoader.load(tempDir, LightRedstoneFfmTest.class.getClassLoader());
+        assertTrue(loaded.available(), loaded::reason);
+        LightRedstoneNative lightNative = LightRedstoneNative.bind(loaded.lookup());
+
+        try (Arena arena = Arena.ofConfined()) {
+            int n = 18;
+            MemorySegment cfg = arena.allocate(LightRedstoneLayouts.REDSTONE_BATCH_CONFIG_LAYOUT);
+            MemorySegment nodes = arena.allocate((long) n * LightRedstoneLayouts.REDSTONE_WIRE_NODE_BYTES, 8L);
+            MemorySegment outPowers = arena.allocate(n, 4L);
+            MemorySegment outChanged = arena.allocate((long) n * Short.BYTES, 4L);
+            MemorySegment outChangedCount = arena.allocate(ValueLayout.JAVA_INT);
+            MemorySegment outStats = arena.allocate(LightRedstoneLayouts.REDSTONE_STATS_LAYOUT);
+
+            nodes.fill((byte) 0);
+            for (int i = 0; i < n; i++) {
+                int ext = (i == 0) ? 15 : 0;
+                int deg = 0;
+                int[] nbrs = new int[2];
+                if (i > 0) {
+                    nbrs[deg++] = i - 1;
+                }
+                if (i + 1 < n) {
+                    nbrs[deg++] = i + 1;
+                }
+                writeWireNode(nodes, i, 0, ext, deg, nbrs);
+            }
+
+            writeRedstoneCfg(cfg, n, LightRedstoneLayouts.ANVIL_REDSTONE_FAULT_NONE);
+            int rc = lightNative.solveWireNetworkRaw(cfg, nodes, outPowers, outChanged, outChangedCount, outStats);
+            assertEquals(LightRedstoneLayouts.ANVIL_OK, rc);
+            assertEquals(15, outChangedCount.get(ValueLayout.JAVA_INT, 0L));
+            for (int i = 0; i < n; i++) {
+                int expected = Math.max(0, 15 - i);
+                assertEquals(expected, Byte.toUnsignedInt(outPowers.get(ValueLayout.JAVA_BYTE, i)));
+            }
+            RedstoneStatsSnapshot stats = LightRedstoneNative.readRedstoneStats(outStats);
+            assertEquals(1L, stats.networksSolved());
+            assertEquals(n, stats.wiresEvaluated());
+            assertEquals(15L, stats.wiresChanged());
+
+            writeRedstoneCfg(cfg, n, LightRedstoneLayouts.ANVIL_REDSTONE_FAULT_DECAY_BY_TWO);
+            assertEquals(
+                LightRedstoneLayouts.ANVIL_OK,
+                lightNative.solveWireNetworkRaw(cfg, nodes, outPowers, outChanged, outChangedCount, outStats)
+            );
+            assertEquals(15, Byte.toUnsignedInt(outPowers.get(ValueLayout.JAVA_BYTE, 0)));
+            assertEquals(13, Byte.toUnsignedInt(outPowers.get(ValueLayout.JAVA_BYTE, 1)));
+            assertEquals(11, Byte.toUnsignedInt(outPowers.get(ValueLayout.JAVA_BYTE, 2)));
+
+            nodes.fill((byte) 0);
+            writeWireNode(nodes, 0, 0, 14, 1, new int[] {1});
+            writeWireNode(nodes, 1, 0, 0, 0, new int[0]);
+            writeRedstoneCfg(cfg, 2, LightRedstoneLayouts.ANVIL_REDSTONE_FAULT_NONE);
+            assertEquals(
+                LightRedstoneLayouts.ANVIL_OK,
+                lightNative.solveWireNetworkRaw(cfg, nodes, outPowers, outChanged, outChangedCount, outStats)
+            );
+            assertEquals(14, Byte.toUnsignedInt(outPowers.get(ValueLayout.JAVA_BYTE, 0)));
+            assertEquals(13, Byte.toUnsignedInt(outPowers.get(ValueLayout.JAVA_BYTE, 1)));
+
+            nodes.fill((byte) 0);
+            writeWireNode(nodes, 0, 0, 0, 1, new int[] {1});
+            writeWireNode(nodes, 1, 0, 14, 0, new int[0]);
+            assertEquals(
+                LightRedstoneLayouts.ANVIL_OK,
+                lightNative.solveWireNetworkRaw(cfg, nodes, outPowers, outChanged, outChangedCount, outStats)
+            );
+            assertEquals(0, Byte.toUnsignedInt(outPowers.get(ValueLayout.JAVA_BYTE, 0)));
+            assertEquals(14, Byte.toUnsignedInt(outPowers.get(ValueLayout.JAVA_BYTE, 1)));
+
+            writeRedstoneCfg(cfg, LightRedstoneLayouts.ANVIL_REDSTONE_MAX_WIRES + 1, LightRedstoneLayouts.ANVIL_REDSTONE_FAULT_NONE);
+            assertEquals(
+                LightRedstoneLayouts.ANVIL_ERR_FALLBACK_REQUIRED,
+                lightNative.solveWireNetworkRaw(cfg, nodes, outPowers, outChanged, outChangedCount, outStats)
+            );
+        }
+    }
+
+    @Test
+    void ffmSkyLightPropagateColumnOpenCloseAndFaultModes(@TempDir Path tempDir) {
+        NativeLoadResult loaded = NativeLoader.load(tempDir, LightRedstoneFfmTest.class.getClassLoader());
+        assertTrue(loaded.available(), loaded::reason);
+
+        AnvilNative coreNative = AnvilNative.bind(loaded.lookup());
+        LightRedstoneNative lightNative = LightRedstoneNative.bind(loaded.lookup());
+        MemorySegment engine = coreNative.createEngine(0L);
+        MemorySegment ctx = lightNative.createContext(engine, 256);
+
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment nibblesLow = arena.allocate(2048L, 8L);
+            MemorySegment nibblesHigh = arena.allocate(2048L, 8L);
+            MemorySegment propsLow = arena.allocate(4096L, 8L);
+            MemorySegment propsHigh = arena.allocate(4096L, 8L);
+            nibblesLow.fill((byte) 0);
+            nibblesHigh.fill((byte) 0);
+            propsLow.fill((byte) 1);
+            propsHigh.fill((byte) 1);
+
+            for (int x = 0; x < 16; x++) {
+                for (int z = 0; z < 16; z++) {
+                    if (x != 8 || z != 8) {
+                        setProp(propsHigh, x, 0, z, 15, 0);
+                    }
+                }
+            }
+
+            long secLow = SectionPos.asLong(0, 0, 0);
+            long secHigh = SectionPos.asLong(0, 1, 0);
+            MemorySegment views = arena.allocate(2L * LightRedstoneLayouts.SECTION_VIEW_BYTES, 8L);
+            writeView(views, 0, secLow, nibblesLow, propsLow, 1);
+            writeView(views, 1, secHigh, nibblesHigh, propsHigh, 1);
+
+            MemorySegment skyNode = arena.allocate(LightRedstoneLayouts.SKY_CHECK_NODE_BYTES, 8L);
+            writeSkyNode(skyNode, 0, BlockPos.asLong(8, 16, 8), 0, 17, 2, 0);
+
+            MemorySegment cfg = arena.allocate(LightRedstoneLayouts.BATCH_CONFIG_LAYOUT);
+            writeCfg(cfg, 2, 1, LightRedstoneLayouts.ANVIL_LIGHT_FAULT_NONE);
+            MemorySegment outWork = arena.allocate(ValueLayout.JAVA_INT);
+            MemorySegment outStats = arena.allocate(LightRedstoneLayouts.LIGHT_STATS_LAYOUT);
+
+            int rc = lightNative.propagateSkyBatchRaw(ctx, cfg, views, skyNode, outWork, outStats);
+            assertEquals(LightRedstoneLayouts.ANVIL_OK, rc);
+            assertTrue(outWork.get(ValueLayout.JAVA_INT, 0L) > 0);
+
+            DataLayer dlLow = toDataLayer(nibblesLow);
+            DataLayer dlHigh = toDataLayer(nibblesHigh);
+            for (int y = 0; y < 16; y++) {
+                assertEquals(15, dlLow.get(8, y, 8));
+                assertEquals(14, dlLow.get(9, y, 8));
+                assertEquals(13, dlLow.get(10, y, 8));
+                assertEquals(15, dlHigh.get(8, y, 8));
+            }
+            assertEquals(0, dlHigh.get(9, 0, 8));
+
+            setProp(propsHigh, 8, 0, 8, 15, 0);
+            writeSkyNode(skyNode, 0, BlockPos.asLong(8, 16, 8), 17, 17, 2, 0);
+            assertEquals(
+                LightRedstoneLayouts.ANVIL_OK,
+                lightNative.propagateSkyBatchRaw(ctx, cfg, views, skyNode, outWork, outStats)
+            );
+            DataLayer dlLowClosed = toDataLayer(nibblesLow);
+            DataLayer dlHighClosed = toDataLayer(nibblesHigh);
+            assertEquals(0, dlHighClosed.get(8, 0, 8));
+            assertEquals(15, dlHighClosed.get(8, 1, 8));
+            assertEquals(0, dlLowClosed.get(8, 15, 8));
+            assertEquals(0, dlLowClosed.get(9, 8, 8));
+
+            nibblesLow.fill((byte) 0);
+            nibblesHigh.fill((byte) 0);
+            setProp(propsHigh, 8, 0, 8, 1, 0);
+            writeSkyNode(skyNode, 0, BlockPos.asLong(8, 16, 8), 0, 17, 2, 0);
+            writeCfg(cfg, 2, 1, LightRedstoneLayouts.ANVIL_LIGHT_FAULT_WRONG_ATTENUATION);
+            assertEquals(
+                LightRedstoneLayouts.ANVIL_OK,
+                lightNative.propagateSkyBatchRaw(ctx, cfg, views, skyNode, outWork, outStats)
+            );
+            assertEquals(13, toDataLayer(nibblesLow).get(9, 8, 8));
+        } finally {
+            lightNative.destroyContext(ctx);
+            coreNative.destroyEngine(engine);
+        }
+    }
 
     @Test
     void inBatchClockEvictionNeverAliasesAlreadyStagedSectionProps(@TempDir Path tempDir) throws Exception {
@@ -222,8 +401,7 @@ class LightRedstoneFfmTest {
 
         try (AnvilBlockLightBridge bridge = new AnvilBlockLightBridge(
             lightNative,
-            engine,
-            Thread.currentThread()
+            engine
         )) {
             byte[] propsA = new byte[4096];
             java.util.Arrays.fill(propsA, (byte) 0x0F);
@@ -334,6 +512,50 @@ class LightRedstoneFfmTest {
         cfg.set(ValueLayout.JAVA_INT, 12L, 0);
         cfg.set(ValueLayout.JAVA_LONG, 16L, 0L);
         cfg.set(ValueLayout.JAVA_LONG, 24L, 0L);
+    }
+
+    private static void writeSkyNode(
+        MemorySegment nodes,
+        int slot,
+        long blockPos,
+        int lowestSourceY,
+        int maxNeighborLowestY,
+        int topSectionY,
+        int bottomSectionY
+    ) {
+        long base = (long) slot * LightRedstoneLayouts.SKY_CHECK_NODE_BYTES;
+        nodes.set(ValueLayout.JAVA_LONG, base, blockPos);
+        nodes.set(ValueLayout.JAVA_INT, base + 8L, lowestSourceY);
+        nodes.set(ValueLayout.JAVA_INT, base + 12L, maxNeighborLowestY);
+        nodes.set(ValueLayout.JAVA_INT, base + 16L, topSectionY);
+        nodes.set(ValueLayout.JAVA_INT, base + 20L, bottomSectionY);
+    }
+
+    private static void writeRedstoneCfg(MemorySegment cfg, int nodeCount, int faultMode) {
+        cfg.set(ValueLayout.JAVA_INT, 0L, nodeCount);
+        cfg.set(ValueLayout.JAVA_INT, 4L, faultMode);
+        cfg.set(ValueLayout.JAVA_INT, 8L, 0);
+        cfg.set(ValueLayout.JAVA_INT, 12L, 0);
+    }
+
+    private static void writeWireNode(
+        MemorySegment nodes,
+        int slot,
+        int currentPower,
+        int extPower,
+        int neighborCount,
+        int[] neighbors
+    ) {
+        long base = (long) slot * LightRedstoneLayouts.REDSTONE_WIRE_NODE_BYTES;
+        nodes.set(ValueLayout.JAVA_BYTE, base, (byte) currentPower);
+        nodes.set(ValueLayout.JAVA_BYTE, base + 1L, (byte) extPower);
+        nodes.set(ValueLayout.JAVA_BYTE, base + 2L, (byte) neighborCount);
+        nodes.set(ValueLayout.JAVA_BYTE, base + 3L, (byte) 0);
+        for (int k = 0; k < 12; k++) {
+            short v = (k < neighborCount) ? (short) neighbors[k] : (short) 0;
+            nodes.set(ValueLayout.JAVA_SHORT, base + 4L + (long) k * Short.BYTES, v);
+        }
+        nodes.set(ValueLayout.JAVA_INT, base + 28L, 0);
     }
 
     private static DataLayer toDataLayer(MemorySegment seg) {

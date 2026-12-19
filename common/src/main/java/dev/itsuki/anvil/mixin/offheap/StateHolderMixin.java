@@ -5,6 +5,7 @@ import dev.itsuki.anvil.offheap.AnvilCompactStateHolder;
 import net.minecraft.world.level.block.state.StateHolder;
 import net.minecraft.world.level.block.state.properties.Property;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -12,6 +13,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(StateHolder.class)
 public abstract class StateHolderMixin<O, S> implements AnvilCompactStateHolder<S> {
+    @Shadow
+    private S[][] neighbors;
+
     @Unique
     private AnvilCompactNeighborTable<S> anvil$compactTable;
 
@@ -48,6 +52,9 @@ public abstract class StateHolderMixin<O, S> implements AnvilCompactStateHolder<
         T value,
         CallbackInfoReturnable<S> cir
     ) {
+        if (this.neighbors != null) {
+            return;
+        }
         AnvilCompactNeighborTable<S> table = this.anvil$compactTable;
         if (table == null) {
             return;

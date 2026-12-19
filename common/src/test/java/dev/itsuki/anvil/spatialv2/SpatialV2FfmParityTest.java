@@ -660,4 +660,183 @@ class SpatialV2FfmParityTest {
         assertEquals(Double.doubleToRawLongBits(0.2), Double.doubleToRawLongBits(scratch.axisResult));
         assertEquals(6000, retained.size());
     }
+
+    @Test
+    void blockCollisionSweeperZeroUlpParityAcrossMultiChunksFencesPistonsAndEntityColliders(@TempDir Path tempDir) {
+        net.minecraft.SharedConstants.tryDetectVersion();
+        net.minecraft.server.Bootstrap.bootStrap();
+
+        NativeLoadResult loaded = NativeLoader.load(tempDir, SpatialV2FfmParityTest.class.getClassLoader());
+        assertTrue(loaded.available(), loaded::reason);
+        SpatialV2Native v2 = SpatialV2Native.bind(loaded.lookup());
+
+        java.util.Map<Long, net.minecraft.world.level.block.state.BlockState> blocks = new java.util.HashMap<>();
+        net.minecraft.world.level.block.state.BlockState stone = net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
+        net.minecraft.world.level.block.state.BlockState bottomSlab = net.minecraft.world.level.block.Blocks.STONE_SLAB.defaultBlockState()
+            .setValue(net.minecraft.world.level.block.SlabBlock.TYPE, net.minecraft.world.level.block.state.properties.SlabType.BOTTOM);
+        net.minecraft.world.level.block.state.BlockState topSlab = net.minecraft.world.level.block.Blocks.STONE_SLAB.defaultBlockState()
+            .setValue(net.minecraft.world.level.block.SlabBlock.TYPE, net.minecraft.world.level.block.state.properties.SlabType.TOP);
+        net.minecraft.world.level.block.state.BlockState stairEast = net.minecraft.world.level.block.Blocks.OAK_STAIRS.defaultBlockState()
+            .setValue(net.minecraft.world.level.block.StairBlock.FACING, Direction.EAST);
+        net.minecraft.world.level.block.state.BlockState stairNorthTop = net.minecraft.world.level.block.Blocks.OAK_STAIRS.defaultBlockState()
+            .setValue(net.minecraft.world.level.block.StairBlock.FACING, Direction.NORTH)
+            .setValue(net.minecraft.world.level.block.StairBlock.HALF, net.minecraft.world.level.block.state.properties.Half.TOP);
+        net.minecraft.world.level.block.state.BlockState fence = net.minecraft.world.level.block.Blocks.OAK_FENCE.defaultBlockState()
+            .setValue(net.minecraft.world.level.block.CrossCollisionBlock.NORTH, Boolean.TRUE)
+            .setValue(net.minecraft.world.level.block.CrossCollisionBlock.EAST, Boolean.TRUE);
+        net.minecraft.world.level.block.state.BlockState cauldron = net.minecraft.world.level.block.Blocks.CAULDRON.defaultBlockState();
+        net.minecraft.world.level.block.state.BlockState movingPiston = net.minecraft.world.level.block.Blocks.MOVING_PISTON.defaultBlockState();
+
+        for (int x = -6; x <= 6; x++) {
+            for (int z = -6; z <= 6; z++) {
+                blocks.put(net.minecraft.core.BlockPos.asLong(x, 63, z), stone);
+                int pat = Math.floorMod(x * 7 + z * 11, 13);
+                if (pat == 0) {
+                    blocks.put(net.minecraft.core.BlockPos.asLong(x, 64, z), stairEast);
+                } else if (pat == 1) {
+                    blocks.put(net.minecraft.core.BlockPos.asLong(x, 64, z), bottomSlab);
+                } else if (pat == 2) {
+                    blocks.put(net.minecraft.core.BlockPos.asLong(x, 64, z), topSlab);
+                } else if (pat == 3) {
+                    blocks.put(net.minecraft.core.BlockPos.asLong(x, 64, z), fence);
+                } else if (pat == 4) {
+                    blocks.put(net.minecraft.core.BlockPos.asLong(x, 64, z), cauldron);
+                } else if (pat == 5) {
+                    blocks.put(net.minecraft.core.BlockPos.asLong(x, 65, z), stairNorthTop);
+                } else if (pat == 6) {
+                    blocks.put(net.minecraft.core.BlockPos.asLong(x, 64, z), movingPiston);
+                }
+            }
+        }
+
+        net.minecraft.world.level.block.state.BlockState air = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+        net.minecraft.world.level.CollisionGetter getter = new net.minecraft.world.level.CollisionGetter() {
+            @Override
+            public net.minecraft.world.level.border.WorldBorder getWorldBorder() {
+                return new net.minecraft.world.level.border.WorldBorder();
+            }
+
+            @Override
+            public net.minecraft.world.level.BlockGetter getChunkForCollisions(int cx, int cz) {
+                if (cx < -1 || cx > 1 || cz < -1 || cz > 1) {
+                    return null;
+                }
+                return this;
+            }
+
+            @Override
+            public List<VoxelShape> getEntityCollisions(net.minecraft.world.entity.Entity entity, AABB box) {
+                return List.of();
+            }
+
+            @Override
+            public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(net.minecraft.core.BlockPos pos) {
+                return null;
+            }
+
+            @Override
+            public net.minecraft.world.level.block.state.BlockState getBlockState(net.minecraft.core.BlockPos pos) {
+                return blocks.getOrDefault(pos.asLong(), air);
+            }
+
+            @Override
+            public net.minecraft.world.level.material.FluidState getFluidState(net.minecraft.core.BlockPos pos) {
+                return air.getFluidState();
+            }
+
+            @Override
+            public int getHeight() {
+                return 384;
+            }
+
+            @Override
+            public int getMinY() {
+                return -64;
+            }
+        };
+
+        net.minecraft.world.phys.shapes.CollisionContext ctx = net.minecraft.world.phys.shapes.CollisionContext.empty();
+        List<VoxelShape> extraEntityShapes = List.of(Shapes.box(-0.5, 64.0, -0.5, 0.2, 65.2, 0.2));
+        Random rng = new Random(0x2604_B10C_C011L);
+        int checked = 0;
+
+        for (int i = 0; i < 1500; i++) {
+            double cx = (rng.nextDouble() - 0.5) * 11.0;
+            double cy = 64.02 + rng.nextDouble() * 2.2;
+            double cz = (rng.nextDouble() - 0.5) * 11.0;
+            AABB box = new AABB(cx - 0.3, cy, cz - 0.3, cx + 0.3, cy + 1.8, cz + 0.3);
+            List<VoxelShape> entCols = (i % 5 == 0) ? extraEntityShapes : List.of();
+
+            Vec3 mv = new Vec3(
+                (rng.nextDouble() - 0.5) * 2.2,
+                (rng.nextDouble() - 0.5) * 2.2,
+                (rng.nextDouble() - 0.5) * 2.2
+            );
+            AABB swept = box.expandTowards(mv);
+
+            ImmutableList.Builder<VoxelShape> builder = ImmutableList.builder();
+            builder.addAll(entCols);
+            net.minecraft.world.level.BlockCollisions<VoxelShape> bc =
+                new net.minecraft.world.level.BlockCollisions<>(getter, ctx, swept, false, (p, s) -> s);
+            while (bc.hasNext()) {
+                builder.add(bc.next());
+            }
+            Vec3 expected = vanillaCollideWithShapesReference(mv, box, builder.build());
+            Vec3 actual = dev.itsuki.anvil.spatial.v2.AnvilBlockCollisionSweeper.tryCollideBoundingBoxWith(
+                v2,
+                ctx,
+                mv,
+                box,
+                swept,
+                getter,
+                entCols
+            );
+            if (actual != null) {
+                assertZeroUlpVec(expected, actual, "sweeper i=" + i);
+                checked++;
+            }
+        }
+        assertTrue(checked > 1100, "Expected >1100 verified native block collision sweeps, got " + checked);
+
+        double[] epsBand = new double[]{-2.5E-7, -2.0E-7, -1.0E-7, -0.5E-7, 0.0, 0.5E-7, 1.0E-7, 2.0E-7, 2.5E-7};
+        for (double ox : epsBand) {
+            for (double oy : epsBand) {
+                AABB grazeStair = new AABB(-0.6 + ox, 64.5 + oy, -0.4, 0.0 + ox, 65.5 + oy, 0.4);
+                Vec3 mv = new Vec3(0.75, -0.25, 0.15);
+                AABB swept = grazeStair.expandTowards(mv);
+                ImmutableList.Builder<VoxelShape> builder = ImmutableList.builder();
+                net.minecraft.world.level.BlockCollisions<VoxelShape> bc =
+                    new net.minecraft.world.level.BlockCollisions<>(getter, ctx, swept, false, (p, s) -> s);
+                while (bc.hasNext()) {
+                    builder.add(bc.next());
+                }
+                Vec3 exp = vanillaCollideWithShapesReference(mv, grazeStair, builder.build());
+                Vec3 act = dev.itsuki.anvil.spatial.v2.AnvilBlockCollisionSweeper.tryCollideBoundingBoxWith(
+                    v2,
+                    ctx,
+                    mv,
+                    grazeStair,
+                    swept,
+                    getter,
+                    List.of()
+                );
+                if (act != null) {
+                    assertZeroUlpVec(exp, act, "epsBand ox=" + ox + " oy=" + oy);
+                }
+            }
+        }
+
+        AABB highSkyBox = new AABB(0.2, 180.0, 0.2, 0.8, 181.8, 0.8);
+        Vec3 skyMv = new Vec3(1.25, -0.5, -0.75);
+        Vec3 skyAct = dev.itsuki.anvil.spatial.v2.AnvilBlockCollisionSweeper.tryCollideBoundingBoxWith(
+            v2,
+            ctx,
+            skyMv,
+            highSkyBox,
+            highSkyBox.expandTowards(skyMv),
+            getter,
+            List.of()
+        );
+        assertZeroUlpVec(skyMv, skyAct, "highSkyEmptySweep");
+    }
 }

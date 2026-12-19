@@ -21,18 +21,18 @@
   "warmup_pairs": 3,
   "measured_pairs": 7,
   "fallback_java_ms": {
-    "median": 12.9018,
-    "min": 11.8598,
-    "max": 15.4597,
-    "samples": [12.9018, 12.6369, 13.2067, 15.4597, 11.8988, 11.8598, 14.9449]
+    "median": 8.0184,
+    "min": 7.3984,
+    "max": 10.1076,
+    "samples": [8.4941, 10.1076, 8.0934, 8.0184, 7.4240, 7.4966, 7.3984]
   },
   "active_native_ms": {
-    "median": 4.1135,
-    "min": 3.6510,
-    "max": 5.1563,
-    "samples": [4.0071, 4.7677, 3.9152, 4.1135, 3.6510, 5.1012, 5.1563]
+    "median": 3.8281,
+    "min": 3.4431,
+    "max": 4.3055,
+    "samples": [3.8301, 4.3055, 4.1486, 3.8281, 3.7293, 3.6621, 3.4431]
   },
-  "speedup_ratio": 3.1364,
+  "speedup_ratio": 2.0946,
   "work_counters": {
     "shaders_preprocessed": 896,
     "bytes_scanned": 1094912,
@@ -40,10 +40,10 @@
     "shadow_candidates_tested": 917504,
     "shadow_casters_emitted": 377776,
     "spv_modules_compiled": 3,
-    "gpu_shaded_frames": 122,
-    "gpu_shadow_passes": 122,
-    "gpu_composite_passes": 122,
-    "gpu_final_passes": 122,
+    "gpu_shaded_frames": 136,
+    "gpu_shadow_passes": 136,
+    "gpu_composite_passes": 136,
+    "gpu_final_passes": 136,
     "gpu_live_shadow_candidates": 16,
     "gpu_live_shadow_casters": 16,
     "pixels_verified": 409920

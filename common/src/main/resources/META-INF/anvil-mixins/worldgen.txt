@@ -1,2 +1,4 @@
 worldgen.GradientNoiseAccessor
 worldgen.PerlinNoiseMixin
+worldgen.SmearedPerlinNoiseAccessor
+worldgen.SmearedPerlinNoiseMixin

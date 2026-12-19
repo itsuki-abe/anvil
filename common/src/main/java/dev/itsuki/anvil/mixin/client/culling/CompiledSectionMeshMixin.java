@@ -5,6 +5,9 @@ import dev.itsuki.anvil.client.chunkrender.AnvilSectionResultsBucketAccess;
 import dev.itsuki.anvil.client.culling.AnvilAnimatedSpriteTracker;
 import dev.itsuki.anvil.client.culling.AnvilCompiledSectionMeshAccess;
 import dev.itsuki.anvil.client.culling.CullingLayouts;
+import dev.itsuki.anvil.mixin.client.chunkrender.VisibilitySetAccessor;
+import dev.itsuki.anvil.module.AnvilModuleId;
+import dev.itsuki.anvil.module.ModuleRegistry;
 import java.util.BitSet;
 import java.util.Map;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
@@ -51,31 +54,47 @@ public abstract class CompiledSectionMeshMixin implements AnvilCompiledSectionMe
         long compileTaskStartTimeNs,
         CallbackInfo ci
     ) {
-        int layerMask = 0;
-        if (this.draws != null && !this.draws.isEmpty()) {
-            for (ChunkSectionLayer layer : this.draws.keySet()) {
-                layerMask |= (1 << layer.ordinal());
+        this.anvil$layerSlices = new AnvilCachedLayerSlice[3];
+        ModuleRegistry reg = ModuleRegistry.global();
+        boolean forceFallback = Boolean.getBoolean("anvil.forceJavaFallback");
+        boolean chunkRenderAllowed = !forceFallback
+            && reg.descriptor(AnvilModuleId.CHUNK_RENDER).state().allowsMixinInjection();
+        boolean clientCullingAllowed = !forceFallback
+            && reg.descriptor(AnvilModuleId.CLIENT_CULLING).state().allowsMixinInjection();
+
+        if (chunkRenderAllowed) {
+            int layerMask = 0;
+            if (this.draws != null && !this.draws.isEmpty()) {
+                for (ChunkSectionLayer layer : this.draws.keySet()) {
+                    layerMask |= (1 << layer.ordinal());
+                }
+            }
+            this.anvil$renderableLayerMask = layerMask;
+            if (((Object) results) instanceof AnvilSectionResultsBucketAccess bucketResults) {
+                this.anvil$solidBucketCounts = bucketResults.anvil$solidBucketCounts();
+                this.anvil$cutoutBucketCounts = bucketResults.anvil$cutoutBucketCounts();
             }
         }
-        this.anvil$renderableLayerMask = layerMask;
-        if (layerMask != 0) {
-            this.anvil$layerSlices = new AnvilCachedLayerSlice[3];
-        }
-        if (results != null && results.visibilitySet != null) {
-            BitSet data = ((VisibilitySetDataAccessor) results.visibilitySet).anvil$getData();
-            if (data != null && !data.isEmpty()) {
-                long[] raw = data.toLongArray();
-                this.anvil$visibilityMask = raw.length > 0 ? (raw[0] & CullingLayouts.ANVIL_SEC_VIS_MASK_ALL) : 0L;
+
+        if (clientCullingAllowed) {
+            if (results != null && results.visibilitySet != null) {
+                BitSet data = null;
+                Object visObj = results.visibilitySet;
+                if (visObj instanceof VisibilitySetDataAccessor visAcc) {
+                    data = visAcc.anvil$getData();
+                } else if (visObj instanceof VisibilitySetAccessor chunkVisAcc) {
+                    data = chunkVisAcc.anvil$data();
+                }
+                if (data != null && !data.isEmpty()) {
+                    long[] raw = data.toLongArray();
+                    this.anvil$visibilityMask = raw.length > 0 ? (raw[0] & CullingLayouts.ANVIL_SEC_VIS_MASK_ALL) : 0L;
+                }
             }
-        }
-        if (((Object) results) instanceof AnvilSectionResultsBucketAccess bucketResults) {
-            this.anvil$solidBucketCounts = bucketResults.anvil$solidBucketCounts();
-            this.anvil$cutoutBucketCounts = bucketResults.anvil$cutoutBucketCounts();
-        }
-        if (results != null && !results.renderedLayers.isEmpty() && !AnvilAnimatedSpriteTracker.isChunkRenderConflictYielded()) {
-            AnvilAnimatedSpriteTracker.AtlasUvTable table = AnvilAnimatedSpriteTracker.currentBlocksUvTable();
-            if (table != null) {
-                this.anvil$animatedSpriteWords = table.scanMeshBakedQuadTrailers(results.renderedLayers);
+            if (results != null && !results.renderedLayers.isEmpty() && !AnvilAnimatedSpriteTracker.isChunkRenderConflictYielded()) {
+                AnvilAnimatedSpriteTracker.AtlasUvTable table = AnvilAnimatedSpriteTracker.currentBlocksUvTable();
+                if (table != null) {
+                    this.anvil$animatedSpriteWords = table.scanMeshBakedQuadTrailers(results.renderedLayers);
+                }
             }
         }
     }

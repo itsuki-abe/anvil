@@ -62,12 +62,13 @@ public final class ModuleRegistry {
 
     private final EnumMap<AnvilModuleId, AnvilModuleDescriptor> descriptors = new EnumMap<>(AnvilModuleId.class);
     private boolean earlyEvaluated;
+    private volatile boolean runtimeActivated;
     private volatile int activeNativeMask;
     private volatile int dispatchNativeMask;
     private volatile boolean entitySpatialNativeFastPath;
     private volatile boolean entitySpatialQueryNativeFastPath;
     private volatile boolean forceFallbackOverride;
-    private int dispatchFallbackOverrideMask;
+    private volatile int dispatchFallbackOverrideMask;
     private volatile int syncEpoch;
 
     public ModuleRegistry() {
@@ -78,6 +79,30 @@ public final class ModuleRegistry {
 
     public static ModuleRegistry global() {
         return GLOBAL;
+    }
+
+    public static boolean isModuleActive(AnvilModuleId id) {
+        return GLOBAL.isModuleActiveForDispatch(id);
+    }
+
+    public boolean isModuleActiveForDispatch(AnvilModuleId id) {
+        if (id == null || Boolean.getBoolean("anvil.forceJavaFallback") || this.forceFallbackOverride) {
+            return false;
+        }
+        int bit = 1 << id.ordinal();
+        if ((this.dispatchFallbackOverrideMask & bit) != 0) {
+            return false;
+        }
+        if ((this.dispatchNativeMask & bit) != 0) {
+            return true;
+        }
+        if (this.runtimeActivated) {
+            return false;
+        }
+        synchronized (this) {
+            AnvilModuleDescriptor d = this.descriptors.get(id);
+            return d != null && d.state().allowsMixinInjection();
+        }
     }
 
     public static AnvilModuleId resolveMixinOwner(String mixinClassName) {
@@ -317,6 +342,7 @@ public final class ModuleRegistry {
                 descriptors.put(id, new AnvilModuleDescriptor(id, ModuleState.FALLBACK_JAVA, fallbackReason));
             }
         }
+        this.runtimeActivated = true;
         refreshFastPathFlags();
     }
 
@@ -325,6 +351,21 @@ public final class ModuleRegistry {
     }
 
     public synchronized boolean shouldApplyMixin(String mixinClassName, boolean clientSide) {
+        if (mixinClassName != null && !mixinClassName.isBlank()) {
+            String rel = mixinClassName.startsWith(MIXIN_PACKAGE_PREFIX)
+                ? mixinClassName.substring(MIXIN_PACKAGE_PREFIX.length())
+                : mixinClassName;
+            if ("LevelMixin".equals(rel)) {
+                return descriptors.get(AnvilModuleId.ENTITY_SPATIAL).state().allowsMixinInjection()
+                    || descriptors.get(AnvilModuleId.LIGHTING_REDSTONE).state().allowsMixinInjection();
+            }
+            if ("client.culling.CompiledSectionMeshMixin".equals(rel) || "culling.CompiledSectionMeshMixin".equals(rel)) {
+                return clientSide && (
+                    descriptors.get(AnvilModuleId.CHUNK_RENDER).state().allowsMixinInjection()
+                        || descriptors.get(AnvilModuleId.CLIENT_CULLING).state().allowsMixinInjection()
+                );
+            }
+        }
         AnvilModuleId owner = resolveMixinOwner(mixinClassName);
         if (owner == null) {
             return true;

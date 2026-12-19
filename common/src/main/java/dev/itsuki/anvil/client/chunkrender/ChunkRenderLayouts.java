@@ -28,8 +28,6 @@ public final class ChunkRenderLayouts {
     public static final short ANVIL_VOXEL_FLAG_COLLISION_FULL_BLOCK = 4;
     public static final short ANVIL_VOXEL_FLAG_EMISSIVE = 8;
     public static final int ANVIL_VOXEL_OPAQUE_FACE_SHIFT = 4;
-    public static final short ANVIL_VOXEL_FLAG_LEAVES = 1024;
-    public static final short ANVIL_VOXEL_FLAG_GLASS_LIKE = 2048;
 
     public static final int ANVIL_MESH_LIGHTER_VANILLA = 0;
     public static final int ANVIL_MESH_LIGHTER_NEOFORGE_ENHANCED = 1;

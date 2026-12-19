@@ -7,14 +7,14 @@
   "error_count": 0,
   "checksum_matched": true,
   "payload_checksum_hex": "0xa749d5aaf637d2ef",
-  "fallback_java_ms": { "median": 25.164, "min": 24.212, "max": 30.011 },
-  "active_native_ms": { "median": 10.132, "min": 9.899, "max": 11.552 },
-  "speedup_ratio": 2.484,
+  "fallback_java_ms": { "median": 23.750, "min": 23.607, "max": 24.060 },
+  "active_native_ms": { "median": 11.057, "min": 10.891, "max": 11.384 },
+  "speedup_ratio": 2.148,
   "work_counters": {
     "frames_decoded": 256,
     "frames_prepended": 256,
     "packets_compressed": 128,
     "packets_decompressed": 128,
-    "payload_bytes_processed": 2648754
+    "payload_bytes_processed": 2479572
   }
 }

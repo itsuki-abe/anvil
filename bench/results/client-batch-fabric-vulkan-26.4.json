@@ -11,28 +11,28 @@
   "screenshot_width": 854,
   "screenshot_height": 480,
   "screenshot_mse": 0.0000,
-  "negative_control_mse": 380.3612,
+  "negative_control_mse": 1250.0637,
   "fault_controls_passed": 2,
   "measured_pairs": 7,
   "fallback_java_ms": {
-    "median": 2.0181,
-    "min": 1.1788,
-    "max": 2.1089,
-    "samples": [2.0101, 2.0236, 2.0181, 2.0714, 2.1089, 1.2528, 1.1788]
+    "median": 1.1386,
+    "min": 1.1248,
+    "max": 1.8453,
+    "samples": [1.1316, 1.1405, 1.1248, 1.1715, 1.1288, 1.8453, 1.1386]
   },
   "active_native_ms": {
-    "median": 0.9029,
-    "min": 0.5602,
-    "max": 0.9273,
-    "samples": [0.9180, 0.8657, 0.9176, 0.9029, 0.9273, 0.5880, 0.5602]
+    "median": 0.5519,
+    "min": 0.5171,
+    "max": 0.9251,
+    "samples": [0.5519, 0.5171, 0.5214, 0.5222, 0.5982, 0.9251, 0.5820]
   },
-  "speedup_ratio": 2.2351,
+  "speedup_ratio": 2.0631,
   "work_counters": {
     "quads_packed": 89600,
     "vertices_emitted": 358400,
     "pixels_processed": 6459292,
     "simd_vectors_evaluated": 922656,
-    "live_frame_quads_packed": 33792,
+    "live_frame_quads_packed": 134640,
     "pixels_verified": 409920
   }
 }

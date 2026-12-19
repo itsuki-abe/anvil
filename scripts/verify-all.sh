@@ -6,9 +6,14 @@ cd "${ROOT_DIR}"
 
 TMP_BIN="$(mktemp "${TMPDIR:-/tmp}/verify-c-abi.XXXXXX")"
 TMP_UNSTRIPPED_DIR="$(mktemp -d "${TMPDIR:-/tmp}/anvil-unstripped-x64.XXXXXX")"
-trap 'rm -rf "${TMP_BIN}" "${TMP_UNSTRIPPED_DIR}"' EXIT
+TMP_FORMAL_CASES="$(mktemp -d "${TMPDIR:-/tmp}/anvil-formal-cases.XXXXXX")"
+trap 'rm -rf "${TMP_BIN}" "${TMP_UNSTRIPPED_DIR}" "${TMP_FORMAL_CASES}"' EXIT
+export ANVIL_FORMAL_CASES="${TMP_FORMAL_CASES}"
 
-echo "[1/6] Running pure Zig 0.16.0 unit, boundary, fault-injection, and benchmark checks..."
+echo "[1/7] Running Lean 4 proofs, fresh JSON vector generation, and TLA+ model checking..."
+./scripts/verify-formal.sh --skip-gradle --cases-out "${TMP_FORMAL_CASES}"
+
+echo "[2/7] Running pure Zig 0.16.0 unit, boundary, fault-injection, and benchmark checks..."
 (
 	cd native
 	zig build test
@@ -18,7 +23,7 @@ echo "[1/6] Running pure Zig 0.16.0 unit, boundary, fault-injection, and benchma
 	zig build cross -Doptimize=ReleaseFast
 )
 
-echo "[2/6] Verifying 6 cross-compiled native targets, zero-libc dynamic headers, and AVX2 symbol isolation..."
+echo "[3/7] Verifying 6 cross-compiled native targets, zero-libc dynamic headers, and AVX2 symbol isolation..."
 UNSTRIPPED_X64_SO="${TMP_UNSTRIPPED_DIR}/lib/libanvil.so" python3 - << 'PY'
 import os
 import re
@@ -108,7 +113,7 @@ if objdump_bin is not None:
         )
 PY
 
-echo "[3/6] Verifying C-ABI struct layout and symbol linkage via zig cc..."
+echo "[4/7] Verifying C-ABI struct layout and symbol linkage via zig cc..."
 HOST_LIB_DIR="${ROOT_DIR}/native/zig-out/lib"
 zig cc scripts/verify-c-abi.c \
 	-Inative/include \
@@ -118,11 +123,11 @@ zig cc scripts/verify-c-abi.c \
 	-o "${TMP_BIN}"
 "${TMP_BIN}"
 
-echo "[4/6] Running Gradle JUnit 6 FFM tests, headless Fabric + NeoForge 26.4 GameTestServers, and JAR builds..."
+echo "[5/7] Running Gradle JUnit 6 FFM tests, headless Fabric + NeoForge 26.4 GameTestServers, and JAR builds..."
 rm -rf fabric/runs/gametest/anvil-bench-*.json fabric/runs/gametest/world neoforge/runs/gametest/anvil-bench-*.json neoforge/runs/gametest/world
 ./gradlew :common:test --rerun :fabric:runGameTest :neoforge:runGameTestServer :fabric:build :neoforge:build
 
-echo "[5/6] Verifying dual-loader Mixin bytecode targets, benchmark JSON reports, JAR class hygiene, and 6-target native SHA-256 digests..."
+echo "[6/7] Verifying dual-loader Mixin bytecode targets, benchmark JSON reports, JAR class hygiene, and 6-target native SHA-256 digests..."
 python3 scripts/verify-mixin-targets.py --self-test
 python3 - << 'PY'
 import hashlib
@@ -249,10 +254,10 @@ for loader, pattern in [
 PY
 
 if [[ "$(uname -s)" == "Linux" ]]; then
-	echo "[6/6] Running headless Wayland client GameTests across Vulkan and OpenGL backends..."
+	echo "[7/7] Running headless Wayland client GameTests across Vulkan and OpenGL backends..."
 	./scripts/verify-client.sh
 else
-	echo "[6/6] Skipping Linux headless Wayland client GameTests on $(uname -s)..."
+	echo "[7/7] Skipping Linux headless Wayland client GameTests on $(uname -s)..."
 fi
 
 echo "ALL ANVIL VERIFICATION GATES PASSED."

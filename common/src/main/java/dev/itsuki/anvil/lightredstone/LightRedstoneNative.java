@@ -1,5 +1,6 @@
 package dev.itsuki.anvil.lightredstone;
 
+import dev.itsuki.anvil.AnvilBootstrap;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -16,6 +17,8 @@ public final class LightRedstoneNative {
     private final MethodHandle createContext;
     private final MethodHandle destroyContext;
     private final MethodHandle propagateBlockBatch;
+    private final MethodHandle propagateSkyBatch;
+    private final MethodHandle solveWireNetwork;
 
     public static final class LightRedstoneNativeException extends RuntimeException {
         private final int errorCode;
@@ -36,6 +39,8 @@ public final class LightRedstoneNative {
         this.createContext = downcall(linker, lookup, "anvil_light_create_context", LightRedstoneLayouts.FN_LIGHT_CREATE_CONTEXT);
         this.destroyContext = downcall(linker, lookup, "anvil_light_destroy_context", LightRedstoneLayouts.FN_LIGHT_DESTROY_CONTEXT);
         this.propagateBlockBatch = downcall(linker, lookup, "anvil_light_propagate_block_batch", LightRedstoneLayouts.FN_LIGHT_PROPAGATE_BLOCK_BATCH);
+        this.propagateSkyBatch = downcall(linker, lookup, "anvil_light_propagate_sky_batch", LightRedstoneLayouts.FN_LIGHT_PROPAGATE_SKY_BATCH);
+        this.solveWireNetwork = downcall(linker, lookup, "anvil_redstone_solve_wire_network", LightRedstoneLayouts.FN_REDSTONE_SOLVE_WIRE_NETWORK);
     }
 
     public static LightRedstoneNative bind(SymbolLookup lookup) {
@@ -52,6 +57,15 @@ public final class LightRedstoneNative {
             cachedInstance = bound;
             return bound;
         }
+    }
+
+    public static LightRedstoneNative tryResolveRuntime() {
+        AnvilBootstrap.initializeRuntime();
+        SymbolLookup lookup = AnvilBootstrap.symbolLookup();
+        if (lookup == null) {
+            return null;
+        }
+        return bind(lookup);
     }
 
     private static MethodHandle downcall(
@@ -116,6 +130,50 @@ public final class LightRedstoneNative {
         }
     }
 
+    public int propagateSkyBatchRaw(
+        MemorySegment ctxPtr,
+        MemorySegment cfgPtr,
+        MemorySegment sectionsPtr,
+        MemorySegment checkNodesPtr,
+        MemorySegment outWorkCountPtr,
+        MemorySegment outStatsPtr
+    ) {
+        try {
+            return (int) propagateSkyBatch.invokeExact(
+                ctxPtr,
+                cfgPtr,
+                sectionsPtr,
+                checkNodesPtr,
+                outWorkCountPtr,
+                outStatsPtr
+            );
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    public int solveWireNetworkRaw(
+        MemorySegment cfgPtr,
+        MemorySegment nodesPtr,
+        MemorySegment outPowersPtr,
+        MemorySegment outChangedIndicesPtr,
+        MemorySegment outChangedCountPtr,
+        MemorySegment outStatsPtr
+    ) {
+        try {
+            return (int) solveWireNetwork.invokeExact(
+                cfgPtr,
+                nodesPtr,
+                outPowersPtr,
+                outChangedIndicesPtr,
+                outChangedCountPtr,
+                outStatsPtr
+            );
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
     public static LightRedstoneStatsSnapshot readStats(MemorySegment seg) {
         return new LightRedstoneStatsSnapshot(
             seg.get(ValueLayout.JAVA_LONG, 0L),
@@ -123,6 +181,15 @@ public final class LightRedstoneNative {
             seg.get(ValueLayout.JAVA_LONG, 16L),
             seg.get(ValueLayout.JAVA_LONG, 24L),
             seg.get(ValueLayout.JAVA_LONG, 32L)
+        );
+    }
+
+    public static RedstoneStatsSnapshot readRedstoneStats(MemorySegment seg) {
+        return new RedstoneStatsSnapshot(
+            seg.get(ValueLayout.JAVA_LONG, 0L),
+            seg.get(ValueLayout.JAVA_LONG, 8L),
+            seg.get(ValueLayout.JAVA_LONG, 16L),
+            seg.get(ValueLayout.JAVA_LONG, 24L)
         );
     }
 }

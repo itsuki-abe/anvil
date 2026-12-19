@@ -39,6 +39,10 @@ public abstract class LevelMixin implements AnvilLevelAccess {
             if (blockListener instanceof AnvilBlockLightEngineAccess blockLightAccess) {
                 blockLightAccess.anvilCloseLightBridge();
             }
+            LayerLightEventListener skyListener = lightEngine.getLayerListener(LightLayer.SKY);
+            if (skyListener instanceof AnvilBlockLightEngineAccess skyLightAccess) {
+                skyLightAccess.anvilCloseLightBridge();
+            }
         }
         if (!((Object) this instanceof ServerLevel)) {
             AnvilTrackedStorage storage = anvilGetTrackedStorage();

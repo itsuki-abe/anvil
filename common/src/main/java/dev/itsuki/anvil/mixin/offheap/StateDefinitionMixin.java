@@ -1,6 +1,8 @@
 package dev.itsuki.anvil.mixin.offheap;
 
 import com.google.common.collect.ImmutableList;
+import dev.itsuki.anvil.module.AnvilModuleId;
+import dev.itsuki.anvil.module.ModuleRegistry;
 import dev.itsuki.anvil.offheap.AnvilCompactNeighborTable;
 import dev.itsuki.anvil.offheap.AnvilCompactStateHolder;
 import java.util.List;
@@ -33,6 +35,9 @@ public abstract class StateDefinitionMixin {
         Map<String, Property<?>> propertiesByName,
         CallbackInfoReturnable<ImmutableList<S>> cir
     ) {
+        if (!ModuleRegistry.isModuleActive(AnvilModuleId.OFFHEAP_CORE)) {
+            return;
+        }
         Property<?>[] keys = propertiesByName.values().toArray(EMPTY_KEYS);
         int propCount = keys.length;
         if (propCount < 2) {

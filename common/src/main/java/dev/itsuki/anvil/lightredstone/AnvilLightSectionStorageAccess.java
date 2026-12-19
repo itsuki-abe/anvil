@@ -15,6 +15,8 @@ public interface AnvilLightSectionStorageAccess {
 
     boolean anvilLightOnInSection(long sectionPos);
 
+    boolean anvilHasInconsistencies();
+
     void anvilMarkNewInconsistencies(LightEngine<?, ?> engine);
 
     void anvilSwapSectionMap();

@@ -113,6 +113,8 @@ public final class SpatialV2HarnessSuite {
             discardAll(level, spawned);
 
             int directSweepsVerified = verifyDirectZeroUlpMultiShapeParity(level, parityAnchor, v2, collideAccess);
+            int e2eSweepsVerified = verifyEndToEndCollideBoundingBoxZeroUlpParity(level, parityAnchor, probe);
+            directSweepsVerified += e2eSweepsVerified;
             long liveEntityStepsVerified = verifyLiveEntityObstacleCourseReplay(level, parityAnchor);
             verifyNegativeFaultControls(collideAccess);
 
@@ -461,6 +463,81 @@ public final class SpatialV2HarnessSuite {
             }
         }
         return verified;
+    }
+
+    private static int verifyEndToEndCollideBoundingBoxZeroUlpParity(
+        ServerLevel level,
+        BlockPos center,
+        Entity probe
+    ) {
+        List<ParityOracle.SavedBlock> extraSaved = new ArrayList<>();
+        BlockPos scafPos = center.offset(2, 1, 2);
+        BlockPos snowPos = center.offset(-2, 1, -2);
+        BlockPos webPos = center.offset(0, 1, -2);
+        setTrackedBlock(level, scafPos, Blocks.SCAFFOLDING.defaultBlockState(), extraSaved);
+        setTrackedBlock(level, snowPos, Blocks.POWDER_SNOW.defaultBlockState(), extraSaved);
+        setTrackedBlock(level, webPos, Blocks.COBWEB.defaultBlockState(), extraSaved);
+
+        try {
+            SweepSpec[] corpus = buildBenchmarkSweepCorpus(level, center, 384, true);
+            List<VoxelShape> sampleEntityCollider = List.of(
+                Shapes.box(
+                    center.getX() - 0.4,
+                    center.getY() + 1.0,
+                    center.getZ() - 0.4,
+                    center.getX() + 0.4,
+                    center.getY() + 2.2,
+                    center.getZ() + 0.4
+                )
+            );
+            SpatialV2Dispatcher.setAccumulateStatsEnabled(true);
+            int verified = 0;
+            for (int i = 0; i < corpus.length; i++) {
+                SweepSpec s = corpus[i];
+                Entity entArg = (i % 2 == 0) ? probe : null;
+                List<VoxelShape> entCols = (i % 4 == 0) ? sampleEntityCollider : List.of();
+                if (entArg != null) {
+                    entArg.setPos(
+                        (s.entityBox().minX + s.entityBox().maxX) * 0.5,
+                        s.entityBox().minY,
+                        (s.entityBox().minZ + s.entityBox().maxZ) * 0.5
+                    );
+                }
+
+                ModuleRegistry.global().setModuleDispatchFallbackOverride(AnvilModuleId.ENTITY_SPATIAL, true);
+                Vec3 expEnt = Entity.collideBoundingBox(entArg, s.movement(), s.entityBox(), level, entCols);
+                Vec3 expCtx = Entity.collideBoundingBox(
+                    net.minecraft.world.phys.shapes.CollisionContext.empty(),
+                    s.movement(),
+                    s.entityBox(),
+                    level,
+                    entCols
+                );
+
+                ModuleRegistry.global().setModuleDispatchFallbackOverride(AnvilModuleId.ENTITY_SPATIAL, false);
+                Vec3 actEnt = Entity.collideBoundingBox(entArg, s.movement(), s.entityBox(), level, entCols);
+                Vec3 actCtx = Entity.collideBoundingBox(
+                    net.minecraft.world.phys.shapes.CollisionContext.empty(),
+                    s.movement(),
+                    s.entityBox(),
+                    level,
+                    entCols
+                );
+
+                assertZeroUlpVec(expEnt, actEnt, "e2eEntity i=" + i);
+                assertZeroUlpVec(expCtx, actCtx, "e2eContext i=" + i);
+                verified += 2;
+            }
+            AnvilSpatialV2StatsSnapshot snap = SpatialV2Dispatcher.accumulatedStats();
+            SpatialV2Dispatcher.setAccumulateStatsEnabled(false);
+            if (snap.movementsEvaluated() < 300L) {
+                throw new AssertionError("Expected AnvilBlockCollisionSweeper native dispatch >=300, got " + snap);
+            }
+            return verified;
+        } finally {
+            SpatialV2Dispatcher.setAccumulateStatsEnabled(false);
+            ParityOracle.restoreBlocks(level, extraSaved);
+        }
     }
 
     private static long verifyLiveEntityObstacleCourseReplay(ServerLevel level, BlockPos center) {

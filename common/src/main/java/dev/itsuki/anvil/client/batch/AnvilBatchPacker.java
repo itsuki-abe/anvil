@@ -16,6 +16,8 @@ import java.nio.ByteOrder;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.model.geom.builders.UVPair;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.Direction;
@@ -44,7 +46,9 @@ public final class AnvilBatchPacker {
     private AnvilBatchPacker() {}
 
     public static boolean isBatchImmediateActive() {
-        return IS_LITTLE_ENDIAN && ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.BATCH_IMMEDIATE);
+        return IS_LITTLE_ENDIAN
+            && !Boolean.getBoolean("anvil.forceJavaFallback")
+            && ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.BATCH_IMMEDIATE);
     }
 
     public static void setFaultMode(int mode) {
@@ -138,6 +142,147 @@ public final class AnvilBatchPacker {
         buf.putInt(116, 0);
     }
 
+    private static long packIntPairLE(int lo, int hi) {
+        return ((long) lo & 0xFFFF_FFFFL) | ((long) hi << 32);
+    }
+
+    public static long[] buildQuadTemplate(BakedQuad quad) {
+        Vector3fc p0 = quad.position0();
+        Vector3fc p1 = quad.position1();
+        Vector3fc p2 = quad.position2();
+        Vector3fc p3 = quad.position3();
+        BakedQuad.MaterialInfo mat = quad.materialInfo();
+        Direction dir = quad.direction();
+        int emission = mat != null ? mat.lightEmission() : 0;
+        int dirOrd = dir != null ? dir.ordinal() : 0;
+        return new long[] {
+            packIntPairLE(Float.floatToRawIntBits(p0.x()), Float.floatToRawIntBits(p0.y())),
+            packIntPairLE(Float.floatToRawIntBits(p0.z()), Float.floatToRawIntBits(p1.x())),
+            packIntPairLE(Float.floatToRawIntBits(p1.y()), Float.floatToRawIntBits(p1.z())),
+            packIntPairLE(Float.floatToRawIntBits(p2.x()), Float.floatToRawIntBits(p2.y())),
+            packIntPairLE(Float.floatToRawIntBits(p2.z()), Float.floatToRawIntBits(p3.x())),
+            packIntPairLE(Float.floatToRawIntBits(p3.y()), Float.floatToRawIntBits(p3.z())),
+            quad.packedUV0(),
+            quad.packedUV1(),
+            quad.packedUV2(),
+            quad.packedUV3(),
+            packIntPairLE(emission, dirOrd)
+        };
+    }
+
+    private static int resolveCardinalDirectionOrdinal(Vector3fc n) {
+        float nx = n.x();
+        float ny = n.y();
+        float nz = n.z();
+        if (nx == 0.0F && nz == 0.0F) {
+            if (ny == -1.0F) {
+                return 0;
+            }
+            if (ny == 1.0F) {
+                return 1;
+            }
+            return -1;
+        }
+        if (nx == 0.0F && ny == 0.0F) {
+            if (nz == -1.0F) {
+                return 2;
+            }
+            if (nz == 1.0F) {
+                return 3;
+            }
+            return -1;
+        }
+        if (ny == 0.0F && nz == 0.0F) {
+            if (nx == -1.0F) {
+                return 4;
+            }
+            if (nx == 1.0F) {
+                return 5;
+            }
+        }
+        return -1;
+    }
+
+    public static long[] buildModelCubeTemplate(ModelPart.Polygon[] polygons) {
+        if (polygons == null) {
+            return null;
+        }
+        int count = polygons.length;
+        if (count == 0) {
+            return new long[0];
+        }
+        long[] out = new long[count * 11];
+        for (int i = 0; i < count; i++) {
+            ModelPart.Polygon poly = polygons[i];
+            if (poly == null || poly.normal() == null) {
+                return null;
+            }
+            int dirOrd = resolveCardinalDirectionOrdinal(poly.normal());
+            if (dirOrd < 0) {
+                return null;
+            }
+            ModelPart.Vertex[] verts = poly.vertices();
+            if (verts == null || verts.length != 4) {
+                return null;
+            }
+            ModelPart.Vertex v0 = verts[0];
+            ModelPart.Vertex v1 = verts[1];
+            ModelPart.Vertex v2 = verts[2];
+            ModelPart.Vertex v3 = verts[3];
+            if (v0 == null || v1 == null || v2 == null || v3 == null) {
+                return null;
+            }
+            int base = i * 11;
+            out[base] = packIntPairLE(Float.floatToRawIntBits(v0.worldX()), Float.floatToRawIntBits(v0.worldY()));
+            out[base + 1] = packIntPairLE(Float.floatToRawIntBits(v0.worldZ()), Float.floatToRawIntBits(v1.worldX()));
+            out[base + 2] = packIntPairLE(Float.floatToRawIntBits(v1.worldY()), Float.floatToRawIntBits(v1.worldZ()));
+            out[base + 3] = packIntPairLE(Float.floatToRawIntBits(v2.worldX()), Float.floatToRawIntBits(v2.worldY()));
+            out[base + 4] = packIntPairLE(Float.floatToRawIntBits(v2.worldZ()), Float.floatToRawIntBits(v3.worldX()));
+            out[base + 5] = packIntPairLE(Float.floatToRawIntBits(v3.worldY()), Float.floatToRawIntBits(v3.worldZ()));
+            out[base + 6] = UVPair.pack(v0.u(), v0.v());
+            out[base + 7] = UVPair.pack(v1.u(), v1.v());
+            out[base + 8] = UVPair.pack(v2.u(), v2.v());
+            out[base + 9] = UVPair.pack(v3.u(), v3.v());
+            out[base + 10] = packIntPairLE(0, dirOrd);
+        }
+        return out;
+    }
+
+    private static void stageTemplateBuf(
+        ByteBuffer buf,
+        int index,
+        long[] tmpl,
+        int tmplOffset,
+        int light0,
+        int light1,
+        int light2,
+        int light3,
+        short b0,
+        short b1,
+        short b2,
+        short b3,
+        int colorArgb,
+        int overlayCoords
+    ) {
+        int base = index << 7;
+        buf.putLong(base, tmpl[tmplOffset]);
+        buf.putLong(base + 8, tmpl[tmplOffset + 1]);
+        buf.putLong(base + 16, tmpl[tmplOffset + 2]);
+        buf.putLong(base + 24, tmpl[tmplOffset + 3]);
+        buf.putLong(base + 32, tmpl[tmplOffset + 4]);
+        buf.putLong(base + 40, tmpl[tmplOffset + 5]);
+        buf.putLong(base + 48, tmpl[tmplOffset + 6]);
+        buf.putLong(base + 56, tmpl[tmplOffset + 7]);
+        buf.putLong(base + 64, tmpl[tmplOffset + 8]);
+        buf.putLong(base + 72, tmpl[tmplOffset + 9]);
+        buf.putLong(base + 80, packIntPairLE(light0, light1));
+        buf.putLong(base + 88, packIntPairLE(light2, light3));
+        buf.putLong(base + 96, packIntPairLE((int) b0, (int) b1));
+        buf.putLong(base + 104, packIntPairLE((int) b2, (int) b3));
+        buf.putLong(base + 112, packIntPairLE(colorArgb, overlayCoords));
+        buf.putLong(base + 120, tmpl[tmplOffset + 10]);
+    }
+
     private static void stageQuadBuf(
         ByteBuffer buf,
         int index,
@@ -153,12 +298,33 @@ public final class AnvilBatchPacker {
         int colorArgb,
         int overlayCoords
     ) {
-        int base = index << 7;
+        if (((Object) quad) instanceof AnvilBakedQuadTemplateAccess tmplAcc) {
+            long[] tmpl = tmplAcc.anvil$getOrBuildQuadTemplate();
+            stageTemplateBuf(
+                buf,
+                index,
+                tmpl,
+                0,
+                light0,
+                light1,
+                light2,
+                light3,
+                b0,
+                b1,
+                b2,
+                b3,
+                colorArgb,
+                overlayCoords
+            );
+            return;
+        }
         Vector3fc p0 = quad.position0();
         Vector3fc p1 = quad.position1();
         Vector3fc p2 = quad.position2();
         Vector3fc p3 = quad.position3();
 
+
+        int base = index << 7;
         buf.putFloat(base, p0.x());
         buf.putFloat(base + 4, p0.y());
         buf.putFloat(base + 8, p0.z());
@@ -491,6 +657,184 @@ public final class AnvilBatchPacker {
             );
             if (rc != AnvilLayouts.ANVIL_OK) {
                 throw new IllegalStateException("anvil_batch_pack_baked_quads block submit failed: rc=" + rc);
+            }
+            scratch.recordStatsFromBuf();
+            return true;
+        } finally {
+            releaseScratch(scratch);
+        }
+    }
+
+    public static int packQuadTemplatesDirect(
+        BatchNative api,
+        PoseStack.Pose pose,
+        int formatKind,
+        int flags,
+        int fault,
+        List<long[]> templates,
+        List<QuadInstance> quadInstances,
+        MemorySegment dstSeg
+    ) {
+        if (templates.size() != quadInstances.size()) {
+            throw new IllegalArgumentException("templates and quadInstances size mismatch");
+        }
+        int count = templates.size();
+        Scratch scratch = acquireScratch();
+        try {
+            writePoseHeaderBuf(scratch.poseHdrBuf, pose, formatKind, flags, fault);
+            ByteBuffer stagedBuf = scratch.ensureQuadCapacity(Math.max(1, count));
+            for (int i = 0; i < count; i++) {
+                QuadInstance qi = quadInstances.get(i);
+                stageTemplateBuf(
+                    stagedBuf,
+                    i,
+                    templates.get(i),
+                    0,
+                    qi.getLightCoords(0),
+                    qi.getLightCoords(1),
+                    qi.getLightCoords(2),
+                    qi.getLightCoords(3),
+                    qi.getBrightness(0),
+                    qi.getBrightness(1),
+                    qi.getBrightness(2),
+                    qi.getBrightness(3),
+                    qi.getColor(),
+                    qi.overlayCoords()
+                );
+            }
+            int rc = api.packBakedQuadsRaw(
+                scratch.poseHdrSeg,
+                scratch.quadsSeg,
+                count,
+                dstSeg,
+                (int) Math.min(Integer.MAX_VALUE, dstSeg.byteSize()),
+                scratch.statsSeg
+            );
+            if (rc == AnvilLayouts.ANVIL_OK) {
+                scratch.recordStatsFromBuf();
+            }
+            return rc;
+        } finally {
+            releaseScratch(scratch);
+        }
+    }
+
+    public static int packModelCubeDirect(
+        BatchNative api,
+        PoseStack.Pose pose,
+        int formatKind,
+        int flags,
+        int fault,
+        long[] cubeTemplate,
+        int polyCount,
+        int light,
+        int overlay,
+        int colorArgb,
+        MemorySegment dstSeg
+    ) {
+        Scratch scratch = acquireScratch();
+        try {
+            writePoseHeaderBuf(scratch.poseHdrBuf, pose, formatKind, flags, fault);
+            ByteBuffer stagedBuf = scratch.ensureQuadCapacity(Math.max(1, polyCount));
+            short fullBright = (short) 255;
+            for (int i = 0; i < polyCount; i++) {
+                stageTemplateBuf(
+                    stagedBuf,
+                    i,
+                    cubeTemplate,
+                    i * 11,
+                    light,
+                    light,
+                    light,
+                    light,
+                    fullBright,
+                    fullBright,
+                    fullBright,
+                    fullBright,
+                    colorArgb,
+                    overlay
+                );
+            }
+            int rc = api.packBakedQuadsRaw(
+                scratch.poseHdrSeg,
+                scratch.quadsSeg,
+                polyCount,
+                dstSeg,
+                (int) Math.min(Integer.MAX_VALUE, dstSeg.byteSize()),
+                scratch.statsSeg
+            );
+            if (rc == AnvilLayouts.ANVIL_OK) {
+                scratch.recordStatsFromBuf();
+            }
+            return rc;
+        } finally {
+            releaseScratch(scratch);
+        }
+    }
+
+    public static boolean tryPackModelCubeRuntime(
+        AnvilBatchBufferBuilder bb,
+        int formatKind,
+        PoseStack.Pose pose,
+        long[] cubeTemplate,
+        int polyCount,
+        int light,
+        int overlay,
+        int colorArgb
+    ) {
+        if (polyCount <= 0) {
+            return true;
+        }
+        if (!BatchNative.isRuntimeAvailable()) {
+            return false;
+        }
+        int quadBytes = formatKind == BatchLayouts.ANVIL_BATCH_FMT_ENTITY_36B
+            ? BatchLayouts.ENTITY_QUAD_BYTES
+            : BatchLayouts.BLOCK_QUAD_BYTES;
+        long totalBytesLong = (long) polyCount * (long) quadBytes;
+        if (totalBytesLong > Integer.MAX_VALUE) {
+            return false;
+        }
+        int totalBytes = (int) totalBytesLong;
+
+        Scratch scratch = acquireScratch();
+        try {
+            writePoseHeaderBuf(scratch.poseHdrBuf, pose, formatKind, defaultFlags(pose), faultMode);
+            ByteBuffer stagedBuf = scratch.ensureQuadCapacity(polyCount);
+            short fullBright = (short) 255;
+            for (int i = 0; i < polyCount; i++) {
+                stageTemplateBuf(
+                    stagedBuf,
+                    i,
+                    cubeTemplate,
+                    i * 11,
+                    light,
+                    light,
+                    light,
+                    light,
+                    fullBright,
+                    fullBright,
+                    fullBright,
+                    fullBright,
+                    colorArgb,
+                    overlay
+                );
+            }
+
+            long dstAddr = bb.anvil$reserveBatchQuads(polyCount);
+            if (dstAddr == 0L) {
+                return false;
+            }
+            int rc = BatchNative.runtimePackBakedQuadsAddr(
+                scratch.poseHdrAddr,
+                scratch.quadsAddr,
+                polyCount,
+                dstAddr,
+                totalBytes,
+                scratch.statsAddr
+            );
+            if (rc != AnvilLayouts.ANVIL_OK) {
+                throw new IllegalStateException("anvil_batch_pack_baked_quads model cube failed: rc=" + rc);
             }
             scratch.recordStatsFromBuf();
             return true;

@@ -1,6 +1,28 @@
 package dev.itsuki.anvil.network;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import dev.itsuki.anvil.module.AnvilModuleId;
+import dev.itsuki.anvil.module.ModuleRegistry;
+import io.netty.buffer.AbstractByteBufAllocator;
+import io.netty.buffer.ByteBufAllocator;
+import io.netty.buffer.PooledByteBufAllocator;
+import io.netty.handler.codec.MessageToMessageDecoder;
+import java.nio.ByteBuffer;
+import java.security.AlgorithmParameters;
+import java.security.Key;
+import java.security.SecureRandom;
+import java.security.spec.AlgorithmParameterSpec;
+import javax.crypto.Cipher;
+import javax.crypto.CipherSpi;
+import javax.crypto.ShortBufferException;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+import net.minecraft.network.CipherBase;
+import net.minecraft.network.CipherDecoder;
+import net.minecraft.network.CipherEncoder;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -141,6 +163,8 @@ class NetworkCodecFfmTest {
             verifyDerivedReadOnlyAndOffsetBuffers(netApi, engine.address());
             verifyEngineDestroyedBeforeCompressorCloseUafSafety(coreNative, netApi);
             verifyMultiThreadedChannels(netApi, engine.address());
+            verifyDynamicHuffmanWireSizeParity(netApi, engine.address());
+            verifyZeroCopyAesCfb8CipherAndFullEncryptedPipeline(netApi, engine.address());
 
             AnvilNetworkStatsSnapshot snap = netApi.accumulatedStats();
             assertTrue(snap.framesDecoded() > 0L);
@@ -562,6 +586,505 @@ class NetworkCodecFfmTest {
             src.release();
             out1.release();
             out2.release();
+        }
+    }
+
+    private static final class HookedCipherBase extends CipherBase {
+        private final Cipher rawCipher;
+
+        HookedCipherBase(Cipher cipher) {
+            super(cipher);
+            this.rawCipher = cipher;
+        }
+
+        void doEncipher(ByteBuf in, ByteBuf out) throws ShortBufferException {
+            if (AnvilPacketCipher.isFastPathEnabled() && AnvilPacketCipher.tryEncipher(rawCipher, in, out)) {
+                return;
+            }
+            super.encipher(in, out);
+        }
+
+        ByteBuf doDecipher(ChannelHandlerContext ctx, ByteBuf in) throws ShortBufferException {
+            if (AnvilPacketCipher.isFastPathEnabled()) {
+                ByteBuf fast = AnvilPacketCipher.tryDecipher(rawCipher, ctx, in);
+                if (fast != null) {
+                    return fast;
+                }
+            }
+            return super.decipher(ctx, in);
+        }
+    }
+
+    private static final class HookedCipherEncoder extends MessageToByteEncoder<ByteBuf> {
+        private final HookedCipherBase base;
+
+        HookedCipherEncoder(Cipher cipher) {
+            this.base = new HookedCipherBase(cipher);
+        }
+
+        @Override
+        protected void encode(ChannelHandlerContext ctx, ByteBuf msg, ByteBuf out) throws Exception {
+            base.doEncipher(msg, out);
+        }
+    }
+
+    private static final class HookedCipherDecoder extends MessageToMessageDecoder<ByteBuf> {
+        private final HookedCipherBase base;
+
+        HookedCipherDecoder(Cipher cipher) {
+            this.base = new HookedCipherBase(cipher);
+        }
+
+        @Override
+        protected void decode(ChannelHandlerContext ctx, ByteBuf msg, List<Object> out) throws Exception {
+            out.add(base.doDecipher(ctx, msg));
+        }
+    }
+
+    private static Cipher newAesCfb8Cipher(int mode, byte[] keyBytes) throws Exception {
+        SecretKeySpec key = new SecretKeySpec(keyBytes, "AES");
+        Cipher cipher = Cipher.getInstance("AES/CFB8/NoPadding");
+        cipher.init(mode, key, new IvParameterSpec(keyBytes));
+        return cipher;
+    }
+
+    private static void verifyDynamicHuffmanWireSizeParity(NetworkNative api, long engineAddr) {
+        byte[] chunkPayload = makePayload(65536, 0x2604 + 65536);
+
+        EmbeddedChannel vanillaEnc = new EmbeddedChannel(new CompressionEncoder(256));
+        vanillaEnc.config().setAllocator(PooledByteBufAllocator.DEFAULT);
+        EmbeddedChannel nativeEnc = new EmbeddedChannel(new NativeCompressEncoderHandler(api, engineAddr, 256));
+        nativeEnc.config().setAllocator(PooledByteBufAllocator.DEFAULT);
+        ByteBuf template = PooledByteBufAllocator.DEFAULT.directBuffer(chunkPayload.length, chunkPayload.length)
+            .writeBytes(chunkPayload);
+        try {
+            assertTrue(vanillaEnc.writeOutbound(template.retainedDuplicate()));
+            assertTrue(nativeEnc.writeOutbound(template.retainedDuplicate()));
+
+            ByteBuf vWire = vanillaEnc.readOutbound();
+            ByteBuf nWire = nativeEnc.readOutbound();
+            int vBytes = vWire.readableBytes();
+            int nBytes = nWire.readableBytes();
+            vWire.release();
+            nWire.release();
+
+            assertTrue(
+                nBytes <= (int) (vBytes * 1.03),
+                "Expected Dynamic Huffman wire size within 3% of Vanilla Deflater, got native=" + nBytes + " vs vanilla=" + vBytes
+            );
+
+            int warmup = 8;
+            int pairs = 7;
+            int batchChunks = 16;
+            long[] vTimes = new long[pairs];
+            long[] nTimes = new long[pairs];
+            for (int p = 0; p < warmup + pairs; p++) {
+                long vt;
+                long nt;
+                if ((p & 1) == 0) {
+                    long t0 = System.nanoTime();
+                    for (int k = 0; k < batchChunks; k++) {
+                        vanillaEnc.writeOutbound(template.retainedDuplicate());
+                        ByteBuf w = vanillaEnc.readOutbound();
+                        w.release();
+                    }
+                    vt = System.nanoTime() - t0;
+
+                    long t1 = System.nanoTime();
+                    for (int k = 0; k < batchChunks; k++) {
+                        nativeEnc.writeOutbound(template.retainedDuplicate());
+                        ByteBuf w = nativeEnc.readOutbound();
+                        w.release();
+                    }
+                    nt = System.nanoTime() - t1;
+                } else {
+                    long t1 = System.nanoTime();
+                    for (int k = 0; k < batchChunks; k++) {
+                        nativeEnc.writeOutbound(template.retainedDuplicate());
+                        ByteBuf w = nativeEnc.readOutbound();
+                        w.release();
+                    }
+                    nt = System.nanoTime() - t1;
+
+                    long t0 = System.nanoTime();
+                    for (int k = 0; k < batchChunks; k++) {
+                        vanillaEnc.writeOutbound(template.retainedDuplicate());
+                        ByteBuf w = vanillaEnc.readOutbound();
+                        w.release();
+                    }
+                    vt = System.nanoTime() - t0;
+                }
+                if (p >= warmup) {
+                    vTimes[p - warmup] = vt;
+                    nTimes[p - warmup] = nt;
+                }
+            }
+            java.util.Arrays.sort(vTimes);
+            java.util.Arrays.sort(nTimes);
+            double vMedMs = vTimes[pairs / 2] / 1_000_000.0;
+            double nMedMs = nTimes[pairs / 2] / 1_000_000.0;
+            double speedup = vMedMs / Math.max(0.001, nMedMs);
+            System.out.printf(
+                java.util.Locale.ROOT,
+                "[Anvil64KBChunkBench] vanillaWire=%dB nativeWire=%dB (diff=%+.2f%%) vanillaMed=%.3fms nativeMed=%.3fms speedup=%.2fx%n",
+                vBytes,
+                nBytes,
+                ((nBytes - vBytes) * 100.0) / vBytes,
+                vMedMs,
+                nMedMs,
+                speedup
+            );
+            assertTrue(speedup >= 1.5, "Expected faster compression than Vanilla Deflater, got " + speedup + "x");
+        } finally {
+            template.release();
+            closeQuietly(vanillaEnc);
+            closeQuietly(nativeEnc);
+        }
+    }
+
+    private static void verifyZeroCopyAesCfb8CipherAndFullEncryptedPipeline(NetworkNative api, long engineAddr) throws Exception {
+        ModuleRegistry registry = ModuleRegistry.global();
+        boolean wasActive = registry.isModuleNativeActive(AnvilModuleId.NETWORK_CODEC);
+        String prevFallbackProp = System.getProperty("anvil.forceJavaFallback");
+        try {
+            if (!wasActive) {
+                registry.activateRuntime(true, "zig native active", true);
+            }
+            registry.setForceFallbackOverride(false);
+            registry.setModuleDispatchFallbackOverride(AnvilModuleId.NETWORK_CODEC, false);
+            System.clearProperty("anvil.forceJavaFallback");
+
+            assertTrue(AnvilPacketCipher.isFastPathEnabled());
+
+            System.setProperty("anvil.forceJavaFallback", "true");
+            assertFalse(AnvilPacketCipher.isFastPathEnabled());
+            System.clearProperty("anvil.forceJavaFallback");
+            assertTrue(AnvilPacketCipher.isFastPathEnabled());
+
+            registry.setModuleDispatchFallbackOverride(AnvilModuleId.NETWORK_CODEC, true);
+            assertFalse(AnvilPacketCipher.isFastPathEnabled());
+            registry.setModuleDispatchFallbackOverride(AnvilModuleId.NETWORK_CODEC, false);
+            assertTrue(AnvilPacketCipher.isFastPathEnabled());
+
+            byte[] key = new byte[16];
+            for (int i = 0; i < 16; i++) {
+                key[i] = (byte) (0x3A + i * 13);
+            }
+
+            Cipher encDirect = newAesCfb8Cipher(Cipher.ENCRYPT_MODE, key);
+            Cipher decDirect = newAesCfb8Cipher(Cipher.DECRYPT_MODE, key);
+
+            ByteBuf emptyIn = Unpooled.directBuffer(0);
+            ByteBuf emptyOut = Unpooled.directBuffer(16);
+            try {
+                assertTrue(AnvilPacketCipher.tryEncipher(encDirect, emptyIn, emptyOut));
+                assertEquals(0, emptyOut.readableBytes());
+                EmbeddedChannel dummyCh = new EmbeddedChannel();
+                dummyCh.config().setAllocator(PooledByteBufAllocator.DEFAULT);
+                try {
+                    Cipher noopDec = newAesCfb8Cipher(Cipher.DECRYPT_MODE, key);
+                    ByteBuf emptyDec = AnvilPacketCipher.tryDecipher(noopDec, dummyCh.pipeline().firstContext(), emptyIn);
+                    assertNotNull(emptyDec);
+                    assertEquals(0, emptyDec.readableBytes());
+                    emptyDec.release();
+                } finally {
+                    closeQuietly(dummyCh);
+                }
+            } finally {
+                emptyIn.release();
+                emptyOut.release();
+            }
+
+            byte[] sample = makePayload(2048, 0xC1F4E2L);
+            ByteBuf paddedIn = Unpooled.directBuffer(sample.length + 24);
+            paddedIn.writeZero(7);
+            paddedIn.writeBytes(sample);
+            ByteBuf roSlice = paddedIn.slice(7, sample.length).asReadOnly();
+            ByteBuf cipherBuf = PooledByteBufAllocator.DEFAULT.directBuffer(sample.length + 16);
+            cipherBuf.writeByte(0x7F);
+
+            EmbeddedChannel allocHolder = new EmbeddedChannel(new HookedCipherDecoder(decDirect));
+            allocHolder.config().setAllocator(PooledByteBufAllocator.DEFAULT);
+            try {
+                assertTrue(AnvilPacketCipher.tryEncipher(encDirect, roSlice, cipherBuf));
+                assertEquals(0, roSlice.readableBytes());
+                assertEquals(1 + sample.length, cipherBuf.writerIndex());
+                cipherBuf.readByte();
+
+                ByteBuf decrypted = AnvilPacketCipher.tryDecipher(
+                    decDirect,
+                    allocHolder.pipeline().firstContext(),
+                    cipherBuf
+                );
+                assertNotNull(decrypted);
+                try {
+                    assertTrue(decrypted.isDirect());
+                    assertEquals(0, cipherBuf.readableBytes());
+                    byte[] actual = new byte[decrypted.readableBytes()];
+                    decrypted.readBytes(actual);
+                    assertArrayEquals(sample, actual);
+                } finally {
+                    decrypted.release();
+                }
+            } finally {
+                paddedIn.release();
+                cipherBuf.release();
+                closeQuietly(allocHolder);
+            }
+
+            CompositeByteBuf multiComp = Unpooled.compositeBuffer();
+            multiComp.addComponent(true, Unpooled.directBuffer(8).writeLong(0x1122334455667788L));
+            multiComp.addComponent(true, Unpooled.directBuffer(8).writeLong(0x99AABBCCDDEEFF00L));
+            ByteBuf compOut = Unpooled.directBuffer(32);
+            try {
+                assertEquals(2, multiComp.nioBufferCount());
+                assertFalse(AnvilPacketCipher.tryEncipher(encDirect, multiComp, compOut));
+                assertEquals(16, multiComp.readableBytes());
+                assertNull(AnvilPacketCipher.tryDecipher(decDirect, null, multiComp));
+                assertEquals(16, multiComp.readableBytes());
+            } finally {
+                multiComp.release();
+                compOut.release();
+            }
+
+            List<ByteBuf> allocatedByTracker = new ArrayList<>();
+            ByteBufAllocator trackingAlloc = new AbstractByteBufAllocator(true) {
+                @Override
+                public boolean isDirectBufferPooled() {
+                    return false;
+                }
+
+                @Override
+                protected ByteBuf newHeapBuffer(int initialCapacity, int maxCapacity) {
+                    ByteBuf b = Unpooled.buffer(initialCapacity, maxCapacity);
+                    allocatedByTracker.add(b);
+                    return b;
+                }
+
+                @Override
+                protected ByteBuf newDirectBuffer(int initialCapacity, int maxCapacity) {
+                    ByteBuf b = Unpooled.directBuffer(initialCapacity, maxCapacity);
+                    allocatedByTracker.add(b);
+                    return b;
+                }
+            };
+            Cipher throwingUpdateCipher = new Cipher(new CipherSpi() {
+                @Override
+                protected void engineSetMode(String mode) {}
+
+                @Override
+                protected void engineSetPadding(String padding) {}
+
+                @Override
+                protected int engineGetBlockSize() {
+                    return 16;
+                }
+
+                @Override
+                protected int engineGetOutputSize(int inputLen) {
+                    return inputLen;
+                }
+
+                @Override
+                protected byte[] engineGetIV() {
+                    return new byte[16];
+                }
+
+                @Override
+                protected AlgorithmParameters engineGetParameters() {
+                    return null;
+                }
+
+                @Override
+                protected void engineInit(int opmode, Key k, SecureRandom random) {}
+
+                @Override
+                protected void engineInit(int opmode, Key k, AlgorithmParameterSpec params, SecureRandom random) {}
+
+                @Override
+                protected void engineInit(int opmode, Key k, AlgorithmParameters params, SecureRandom random) {}
+
+                @Override
+                protected byte[] engineUpdate(byte[] input, int inputOffset, int inputLen) {
+                    throw new IllegalStateException("simulated cipher failure");
+                }
+
+                @Override
+                protected int engineUpdate(byte[] input, int inputOffset, int inputLen, byte[] output, int outputOffset)
+                    throws ShortBufferException {
+                    throw new ShortBufferException("simulated short buffer");
+                }
+
+                @Override
+                protected int engineUpdate(ByteBuffer input, ByteBuffer output) throws ShortBufferException {
+                    throw new ShortBufferException("simulated short buffer");
+                }
+
+                @Override
+                protected byte[] engineDoFinal(byte[] input, int inputOffset, int inputLen) {
+                    return new byte[0];
+                }
+
+                @Override
+                protected int engineDoFinal(byte[] input, int inputOffset, int inputLen, byte[] output, int outputOffset) {
+                    return 0;
+                }
+            }, new java.security.Provider("AnvilTest", "1.0", "test") {}, "AES/CFB8/NoPadding") {};
+            throwingUpdateCipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"));
+
+            EmbeddedChannel trackingCh = new EmbeddedChannel(new HookedCipherDecoder(decDirect));
+            trackingCh.config().setAllocator(trackingAlloc);
+            ByteBuf failIn = Unpooled.directBuffer(32).writeZero(32);
+            try {
+                allocatedByTracker.clear();
+                assertThrows(
+                    ShortBufferException.class,
+                    () -> AnvilPacketCipher.tryDecipher(throwingUpdateCipher, trackingCh.pipeline().firstContext(), failIn)
+                );
+                assertEquals(1, allocatedByTracker.size());
+                assertEquals(0, allocatedByTracker.get(0).refCnt());
+            } finally {
+                failIn.release();
+                closeQuietly(trackingCh);
+            }
+
+            int[] fullSizes = {1, 64, 127, 128, 255, 256, 512, 4096, 16384, 65536};
+            for (int sz : fullSizes) {
+                byte[] expected = makePayload(sz, 0xAE5CFB80L + sz);
+                assertArrayEquals(expected, roundtripEncryptedPipeline(api, engineAddr, key, expected, false, true, false));
+                assertArrayEquals(expected, roundtripEncryptedPipeline(api, engineAddr, key, expected, true, false, false));
+                assertArrayEquals(expected, roundtripEncryptedPipeline(api, engineAddr, key, expected, false, false, false));
+                assertArrayEquals(expected, roundtripEncryptedPipeline(api, engineAddr, key, expected, false, false, true));
+            }
+
+            verifyEncryptedFragmentedStream(api, engineAddr, key);
+
+            System.setProperty("anvil.forceJavaFallback", "true");
+            byte[] fbPayload = makePayload(4096, 0xFA11BACCL);
+            assertArrayEquals(fbPayload, roundtripEncryptedPipeline(api, engineAddr, key, fbPayload, false, false, false));
+        } finally {
+            if (prevFallbackProp == null) {
+                System.clearProperty("anvil.forceJavaFallback");
+            } else {
+                System.setProperty("anvil.forceJavaFallback", prevFallbackProp);
+            }
+            registry.setModuleDispatchFallbackOverride(AnvilModuleId.NETWORK_CODEC, false);
+        }
+    }
+
+    private static byte[] roundtripEncryptedPipeline(
+        NetworkNative api,
+        long engineAddr,
+        byte[] key,
+        byte[] payload,
+        boolean vanillaOut,
+        boolean vanillaIn,
+        boolean compositeInput
+    ) throws Exception {
+        Cipher enc = newAesCfb8Cipher(Cipher.ENCRYPT_MODE, key);
+        Cipher dec = newAesCfb8Cipher(Cipher.DECRYPT_MODE, key);
+
+        EmbeddedChannel outbound = vanillaOut
+            ? new EmbeddedChannel(new CipherEncoder(enc), new Varint21LengthFieldPrepender(), new CompressionEncoder(256))
+            : new EmbeddedChannel(
+                new HookedCipherEncoder(enc),
+                new NativePrependerHandler(api),
+                new NativeCompressEncoderHandler(api, engineAddr, 256)
+            );
+        outbound.config().setAllocator(PooledByteBufAllocator.DEFAULT);
+
+        EmbeddedChannel inbound = vanillaIn
+            ? new EmbeddedChannel(new CipherDecoder(dec), new Varint21FrameDecoder(null), new CompressionDecoder(256, true))
+            : new EmbeddedChannel(
+                new HookedCipherDecoder(dec),
+                new NativeFrameDecoderHandler(api, null),
+                new NativeCompressDecoderHandler(api, 256, true)
+            );
+        inbound.config().setAllocator(PooledByteBufAllocator.DEFAULT);
+
+        try {
+            ByteBuf src;
+            if (compositeInput && payload.length >= 4) {
+                int split = payload.length / 2;
+                CompositeByteBuf comp = Unpooled.compositeBuffer();
+                comp.addComponent(true, Unpooled.directBuffer(split).writeBytes(payload, 0, split));
+                comp.addComponent(true, Unpooled.directBuffer(payload.length - split).writeBytes(payload, split, payload.length - split));
+                src = comp;
+            } else {
+                src = PooledByteBufAllocator.DEFAULT.directBuffer(payload.length).writeBytes(payload);
+            }
+            assertTrue(outbound.writeOutbound(src));
+            ByteBuf wire = outbound.readOutbound();
+            assertTrue(inbound.writeInbound(wire));
+            ByteBuf got = inbound.readInbound();
+            byte[] actual = new byte[got.readableBytes()];
+            got.readBytes(actual);
+            got.release();
+            return actual;
+        } finally {
+            closeQuietly(outbound);
+            closeQuietly(inbound);
+        }
+    }
+
+    private static void verifyEncryptedFragmentedStream(NetworkNative api, long engineAddr, byte[] key) throws Exception {
+        Cipher enc = newAesCfb8Cipher(Cipher.ENCRYPT_MODE, key);
+        Cipher dec = newAesCfb8Cipher(Cipher.DECRYPT_MODE, key);
+
+        EmbeddedChannel outbound = new EmbeddedChannel(
+            new HookedCipherEncoder(enc),
+            new NativePrependerHandler(api),
+            new NativeCompressEncoderHandler(api, engineAddr, 256)
+        );
+        outbound.config().setAllocator(PooledByteBufAllocator.DEFAULT);
+
+        EmbeddedChannel inbound = new EmbeddedChannel(
+            new HookedCipherDecoder(dec),
+            new NativeFrameDecoderHandler(api, null),
+            new NativeCompressDecoderHandler(api, 256, true)
+        );
+        inbound.config().setAllocator(PooledByteBufAllocator.DEFAULT);
+
+        List<byte[]> packets = List.of(
+            makePayload(72, 9101L),
+            makePayload(512, 9202L),
+            makePayload(8192, 9303L),
+            makePayload(32768, 9404L)
+        );
+
+        ByteBuf cipherStream = Unpooled.directBuffer();
+        try {
+            for (byte[] p : packets) {
+                assertTrue(outbound.writeOutbound(PooledByteBufAllocator.DEFAULT.directBuffer(p.length).writeBytes(p)));
+                ByteBuf wire;
+                while ((wire = outbound.readOutbound()) != null) {
+                    cipherStream.writeBytes(wire);
+                    wire.release();
+                }
+            }
+
+            int[] steps = {1, 1, 2, 7, 13, 31, 1, 64, 251};
+            int stepIdx = 0;
+            while (cipherStream.isReadable()) {
+                int take = Math.min(cipherStream.readableBytes(), steps[stepIdx % steps.length]);
+                stepIdx++;
+                ByteBuf frag = PooledByteBufAllocator.DEFAULT.directBuffer(take);
+                cipherStream.readBytes(frag, take);
+                inbound.writeInbound(frag);
+            }
+
+            for (byte[] expected : packets) {
+                ByteBuf decoded = inbound.readInbound();
+                assertNotNull(decoded);
+                byte[] actual = new byte[decoded.readableBytes()];
+                decoded.readBytes(actual);
+                decoded.release();
+                assertArrayEquals(expected, actual);
+            }
+        } finally {
+            cipherStream.release();
+            closeQuietly(outbound);
+            closeQuietly(inbound);
         }
     }
 }

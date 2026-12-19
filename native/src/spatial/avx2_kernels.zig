@@ -327,6 +327,108 @@ pub noinline fn sweepMultiSoaAvx2(
     return .{ .delta = cur_delta, .seam_fallback = false };
 }
 
+
+pub noinline fn avx2_adler32(data_ptr: [*]const u8, data_len: usize) u32 {
+    const base_mod: u32 = 65521;
+    const nmax: usize = 5552;
+
+    var s1: u32 = 1;
+    var s2: u32 = 0;
+    var pos: usize = 0;
+
+    const w_lo: @Vector(16, u16) = .{ 32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17 };
+    const w_hi: @Vector(16, u16) = .{ 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1 };
+    const idx_lo8 = [8]i32{ 0, 1, 2, 3, 4, 5, 6, 7 };
+    const idx_hi8 = [8]i32{ 8, 9, 10, 11, 12, 13, 14, 15 };
+
+    while (pos < data_len) {
+        const chunk_len: usize = @min(data_len - pos, nmax);
+        const chunk = data_ptr + pos;
+        var i: usize = 0;
+
+        if (chunk_len >= 32) {
+            var v_s1: @Vector(8, u32) = .{ s1, 0, 0, 0, 0, 0, 0, 0 };
+            var v_s2_ps: @Vector(8, u32) = @splat(0);
+            var v_wsum: @Vector(8, u32) = @splat(0);
+
+            while (i + 32 <= chunk_len) : (i += 32) {
+                v_s2_ps += v_s1;
+
+                const raw_lo: @Vector(16, u8) = chunk[i..][0..16].*;
+                const raw_hi: @Vector(16, u8) = chunk[i + 16 ..][0..16].*;
+                const lo16: @Vector(16, u16) = @intCast(raw_lo);
+                const hi16: @Vector(16, u16) = @intCast(raw_hi);
+
+                const sum16: @Vector(16, u16) = lo16 + hi16;
+                const sum_a: @Vector(8, u32) = @intCast(@shuffle(u16, sum16, undefined, idx_lo8));
+                const sum_b: @Vector(8, u32) = @intCast(@shuffle(u16, sum16, undefined, idx_hi8));
+                v_s1 += sum_a + sum_b;
+
+                const prod16: @Vector(16, u16) = lo16 * w_lo + hi16 * w_hi;
+                const prod_a: @Vector(8, u32) = @intCast(@shuffle(u16, prod16, undefined, idx_lo8));
+                const prod_b: @Vector(8, u32) = @intCast(@shuffle(u16, prod16, undefined, idx_hi8));
+                v_wsum += prod_a + prod_b;
+            }
+
+            s1 = @reduce(.Add, v_s1);
+            const s2_acc: u64 = @as(u64, s2) + (@as(u64, @reduce(.Add, v_s2_ps)) << 5) + @as(u64, @reduce(.Add, v_wsum));
+            s2 = @intCast(s2_acc % base_mod);
+        }
+
+        while (i < chunk_len) : (i += 1) {
+            s1 += chunk[i];
+            s2 += s1;
+        }
+
+        s1 %= base_mod;
+        s2 %= base_mod;
+        pos += chunk_len;
+    }
+
+    return (s2 << 16) | s1;
+}
+
+test "avx2_adler32 bit-exact parity across 0..200000, NMAX=5552 boundaries, and 0xFF overflow stress" {
+    const gpa = std.testing.allocator;
+    const max_len: usize = 200_000;
+    const pattern_buf = try gpa.alloc(u8, max_len);
+    defer gpa.free(pattern_buf);
+    const ff_buf = try gpa.alloc(u8, max_len);
+    defer gpa.free(ff_buf);
+    @memset(ff_buf, 0xFF);
+
+    var prng: u64 = 0xD1B5_4A32_D192_ED03;
+    for (pattern_buf, 0..) |*b, idx| {
+        prng ^= prng << 13;
+        prng ^= prng >> 7;
+        prng ^= prng << 17;
+        b.* = @truncate(prng +% idx);
+    }
+
+    for (0..258) |sz| {
+        try std.testing.expectEqual(std.hash.Adler32.hash(pattern_buf[0..sz]), avx2_adler32(pattern_buf.ptr, sz));
+        try std.testing.expectEqual(std.hash.Adler32.hash(ff_buf[0..sz]), avx2_adler32(ff_buf.ptr, sz));
+    }
+
+    const anchors = [_]usize{ 5536, 5552, 11072, 11104, 16656, 32768, 65535, 65536, 131072 };
+    for (anchors) |center| {
+        const lo = center - 18;
+        const hi = center + 18;
+        var sz = lo;
+        while (sz <= hi) : (sz += 1) {
+            try std.testing.expectEqual(std.hash.Adler32.hash(pattern_buf[0..sz]), avx2_adler32(pattern_buf.ptr, sz));
+            try std.testing.expectEqual(std.hash.Adler32.hash(ff_buf[0..sz]), avx2_adler32(ff_buf.ptr, sz));
+        }
+    }
+
+    var step_sz: usize = 259;
+    while (step_sz <= max_len) : (step_sz += 733) {
+        try std.testing.expectEqual(std.hash.Adler32.hash(pattern_buf[0..step_sz]), avx2_adler32(pattern_buf.ptr, step_sz));
+    }
+    try std.testing.expectEqual(std.hash.Adler32.hash(pattern_buf[0..max_len]), avx2_adler32(pattern_buf.ptr, max_len));
+    try std.testing.expectEqual(std.hash.Adler32.hash(ff_buf[0..max_len]), avx2_adler32(ff_buf.ptr, max_len));
+}
+
 test "avx2_kernels target enables avx2 only on x86_64" {
     if (builtin.cpu.arch == .x86_64) {
         try std.testing.expect(compiledWithAvx2Target());

@@ -1,4 +1,5 @@
 client.batch.PoseAccessor
+client.batch.BakedQuadMixin
 client.batch.BufferBuilderMixin
 client.batch.ItemFeatureRendererMixin
 client.batch.BlockModelFeatureRendererMixin

@@ -20,10 +20,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import net.minecraft.SharedConstants;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.levelgen.LegacyRandomSource;
 import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
 import net.minecraft.world.level.levelgen.densityfunction.DensityBuffer;
+import net.minecraft.world.level.levelgen.densityfunction.DensitySampler;
 import net.minecraft.world.level.levelgen.densityfunction.DensityVolume;
+import net.minecraft.world.level.levelgen.densityfunction.SamplerContext;
+import net.minecraft.world.level.levelgen.synth.BlendedNoise;
 import net.minecraft.world.level.levelgen.synth.PerlinNoise;
 import net.minecraft.world.level.levelgen.synth.SmearedPerlinNoise;
 import org.slf4j.Logger;
@@ -36,6 +40,12 @@ public final class WorldgenHarnessSuite {
     public static final int MEASURED_PAIRS = 7;
     private static final int BENCH_CHUNK_VOLUMES = 32;
     private static final int BENCH_OCTAVES = 6;
+
+    private static final class CustomSmearedSubclass extends SmearedPerlinNoise {
+        CustomSmearedSubclass(RandomSource random, double fudgeYScale) {
+            super(random, fudgeYScale);
+        }
+    }
 
     private record OctaveLayer(PerlinNoise noise, double xzScale, double yScale, float amplitude) {}
 
@@ -68,6 +78,15 @@ public final class WorldgenHarnessSuite {
             SmearedPerlinNoise smeared = new SmearedPerlinNoise(
                 new XoroshiroRandomSource(0x5EA1_0001L, 0x5EA2_0002L),
                 1.0
+            );
+            SmearedPerlinNoise customSubclass = new CustomSmearedSubclass(
+                new XoroshiroRandomSource(0x5EA3_0003L, 0x5EA4_0004L),
+                2.0
+            );
+
+            BlendedNoise blendedNoise = new BlendedNoise(1.0, 1.0, 80.0, 160.0, 8.0);
+            DensitySampler blendedSampler = blendedNoise.compileSampler(
+                new XoroshiroRandomSource(level.getSeed() ^ 0xB1E4_DED0L, 0x9E37_79B9_2604L)
             );
 
             List<DensityVolume> shapes = List.of(
@@ -113,6 +132,7 @@ public final class WorldgenHarnessSuite {
                     octaves.get(o).addToVolume(javaBuf, vol, sc[0], sc[1], amps[o]);
                 }
                 smeared.addToVolume(javaBuf, vol, 0.025, 0.05, 0.35f);
+                customSubclass.addToVolume(javaBuf, vol, 0.03125, 0.0625, 0.2f);
                 WorldgenStatsSnapshot javaStats = AnvilPerlinVolumeBridge.snapshotRecordedStats();
                 if (javaStats.volumesEvaluated() != 0L) {
                     throw new IllegalStateException("FALLBACK_JAVA unexpectedly invoked native kernel: " + javaStats);
@@ -125,9 +145,12 @@ public final class WorldgenHarnessSuite {
                     octaves.get(o).addToVolume(nativeBuf, vol, sc[0], sc[1], amps[o]);
                 }
                 smeared.addToVolume(nativeBuf, vol, 0.025, 0.05, 0.35f);
+                customSubclass.addToVolume(nativeBuf, vol, 0.03125, 0.0625, 0.2f);
                 WorldgenStatsSnapshot nativeStats = AnvilPerlinVolumeBridge.snapshotRecordedStats();
 
-                long expectedNativeVolumes = cells >= AnvilPerlinVolumeBridge.MIN_MIXIN_VOLUME_CELLS ? octaves.size() : 0L;
+                long expectedNativeVolumes = cells >= AnvilPerlinVolumeBridge.MIN_MIXIN_VOLUME_CELLS
+                    ? (octaves.size() + 1L)
+                    : 0L;
                 if (nativeStats.volumesEvaluated() != expectedNativeVolumes) {
                     throw new IllegalStateException(
                         "Expected " + expectedNativeVolumes + " native volume calls for " + vol
@@ -139,10 +162,35 @@ public final class WorldgenHarnessSuite {
                 }
 
                 assertZeroUlpMatch(jRaw, nRaw, cells, "single-thread " + vol);
+
+                if (cells >= AnvilPerlinVolumeBridge.MIN_MIXIN_VOLUME_CELLS) {
+                    DensityBuffer blendedJava = DensityBuffer.createUnpooled(cells);
+                    DensityBuffer blendedNative = DensityBuffer.createUnpooled(cells);
+                    registry.setModuleDispatchFallbackOverride(AnvilModuleId.WORLDGEN_IO, true);
+                    blendedSampler.sampleVolume(SamplerContext.EMPTY_UNCACHED, blendedJava, vol);
+
+                    AnvilPerlinVolumeBridge.resetRecordedStats();
+                    registry.setModuleDispatchFallbackOverride(AnvilModuleId.WORLDGEN_IO, false);
+                    blendedSampler.sampleVolume(SamplerContext.EMPTY_UNCACHED, blendedNative, vol);
+                    WorldgenStatsSnapshot blendedStats = AnvilPerlinVolumeBridge.snapshotRecordedStats();
+                    if (blendedStats.volumesEvaluated() != 40L) {
+                        throw new IllegalStateException(
+                            "Expected 40 SmearedPerlinNoise native octave volumes for BlendedNoise on "
+                                + vol + " but recorded " + blendedStats
+                        );
+                    }
+                    assertZeroUlpMatch(
+                        blendedJava.asArrayUnsafe(),
+                        blendedNative.asArrayUnsafe(),
+                        cells,
+                        "BlendedNoise-40oct " + vol
+                    );
+                }
+
                 singleThreadCellsVerified += cells;
             }
 
-            long concurrentCellsVerified = runConcurrentLiveMixinCheck(registry, octaves);
+            long concurrentCellsVerified = runConcurrentLiveMixinCheck(registry, octaves, blendedSampler);
 
             DensityVolume faultVol = new DensityVolume(4, 11, 4, -16, -32, 16, 4, 4, 4);
             PerlinNoise faultNoise = octaves.get(0);
@@ -211,7 +259,11 @@ public final class WorldgenHarnessSuite {
         }
     }
 
-    private static long runConcurrentLiveMixinCheck(ModuleRegistry registry, List<PerlinNoise> sharedOctaves) {
+    private static long runConcurrentLiveMixinCheck(
+        ModuleRegistry registry,
+        List<PerlinNoise> sharedOctaves,
+        DensitySampler sharedBlendedSampler
+    ) {
         int taskCount = 24;
         List<DensityVolume> taskVolumes = new ArrayList<>(taskCount);
         List<float[]> expectedOutputs = new ArrayList<>(taskCount);
@@ -221,7 +273,7 @@ public final class WorldgenHarnessSuite {
             DensityVolume vol = new DensityVolume(5, 49, 5, (t - 12) * 16, -64, (12 - t) * 16, 4, 8, 4);
             taskVolumes.add(vol);
             DensityBuffer buf = DensityBuffer.createUnpooled(vol.size());
-            buf.fill((t % 7) * 0.125f);
+            sharedBlendedSampler.sampleVolume(SamplerContext.EMPTY_UNCACHED, buf, vol);
             for (int o = 0; o < sharedOctaves.size(); o++) {
                 double scale = 0.01 * (1 + o);
                 sharedOctaves.get(o).addToVolume(buf, vol, scale, scale * 1.5, 1.0f / (1 + o));
@@ -238,7 +290,7 @@ public final class WorldgenHarnessSuite {
                 futures.add(CompletableFuture.supplyAsync(() -> {
                     DensityVolume vol = taskVolumes.get(taskId);
                     DensityBuffer buf = DensityBuffer.createUnpooled(vol.size());
-                    buf.fill((taskId % 7) * 0.125f);
+                    sharedBlendedSampler.sampleVolume(SamplerContext.EMPTY_UNCACHED, buf, vol);
                     for (int o = 0; o < sharedOctaves.size(); o++) {
                         double scale = 0.01 * (1 + o);
                         sharedOctaves.get(o).addToVolume(buf, vol, scale, scale * 1.5, 1.0f / (1 + o));
@@ -280,9 +332,14 @@ public final class WorldgenHarnessSuite {
         double freq = 0.005;
         float amp = 1.0f;
         for (int o = 0; o < BENCH_OCTAVES; o++) {
-            PerlinNoise noise = new PerlinNoise(
-                new XoroshiroRandomSource(0x2604_F000L + o * 977L, 0x7F4A_7C15L + o * 131L)
-            );
+            PerlinNoise noise = (o % 2 == 0)
+                ? new SmearedPerlinNoise(
+                    new XoroshiroRandomSource(0x2604_F000L + o * 977L, 0x7F4A_7C15L + o * 131L),
+                    684.412 * 8.0 / (1 << o)
+                )
+                : new PerlinNoise(
+                    new XoroshiroRandomSource(0x2604_F000L + o * 977L, 0x7F4A_7C15L + o * 131L)
+                );
             fbmStack.add(new OctaveLayer(noise, freq, freq * 1.5, amp));
             freq *= 2.0;
             amp *= 0.5f;

@@ -6,10 +6,9 @@ import java.nio.ByteBuffer;
 public interface AnvilDynamicGpuDataAccess {
     GpuBufferSlice anvil$writeChunkSectionsDirect(ByteBuffer src, int count);
 
-    GpuBufferSlice[] anvil$writeChunkSectionCommandsDirect(
-        int[][] groupDrawData,
+    GpuBufferSlice[] anvil$writeChunkSectionCommandsContiguous(
+        ByteBuffer contiguousCommands,
         int[] groupDrawCounts,
-        boolean[] groupReverse,
         int groupCount,
         int totalDraws
     );

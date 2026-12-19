@@ -1,4 +1,9 @@
+lightredstone.AnvilLightLevelThreadAccessor
 lightredstone.DataLayerMixin
+lightredstone.DefaultRedstoneWireEvaluatorMixin
 lightredstone.LayerLightSectionStorageMixin
 lightredstone.LevelChunkSectionMixin
 lightredstone.LightEngineMixin
+lightredstone.RedstoneWireBlockAccessor
+lightredstone.RedstoneWireEvaluatorAccessor
+lightredstone.SkyLightSectionStorageMixin

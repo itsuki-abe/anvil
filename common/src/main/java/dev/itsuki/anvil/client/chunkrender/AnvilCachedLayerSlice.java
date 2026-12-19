@@ -4,14 +4,17 @@ import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.pipeline.IndexType;
 import dev.itsuki.anvil.client.culling.AnvilCompiledSectionMeshAccess;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
 import net.minecraft.client.renderer.chunk.SectionMesh;
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
+import net.minecraft.world.level.block.entity.BlockEntity;
 
 public final class AnvilCachedLayerSlice {
     private static final AtomicInteger UBER_CLOSE_EPOCH = new AtomicInteger(1);
+    private static final ChunkSectionLayer[] CHUNK_SECTION_LAYERS = ChunkSectionLayer.values();
 
     public final SectionRenderDispatcher ownerDispatcher;
     public final int closeEpoch;
@@ -62,6 +65,47 @@ public final class AnvilCachedLayerSlice {
         UBER_CLOSE_EPOCH.incrementAndGet();
     }
 
+    public static int computeVanillaLayerMask(CompiledSectionMesh mesh) {
+        if (mesh == null || !mesh.hasRenderableLayers()) {
+            return 0;
+        }
+        int mask = 0;
+        ChunkSectionLayer[] layers = CHUNK_SECTION_LAYERS;
+        for (int i = 0; i < layers.length; i++) {
+            if (mesh.getSectionDraw(layers[i]) != null) {
+                mask |= (1 << i);
+            }
+        }
+        return mask;
+    }
+
+    public static AnvilRenderSectionFastAccess.Snapshot buildSectionSnapshot(SectionMesh mesh) {
+        if (mesh instanceof CompiledSectionMesh compiled) {
+            int mask;
+            AnvilCachedLayerSlice[] slices;
+            if (((Object) compiled) instanceof AnvilCompiledSectionMeshAccess acc) {
+                mask = acc.anvil$renderableLayerMask();
+                slices = acc.anvil$cachedLayerSlices();
+                if (mask == 0 && compiled.hasRenderableLayers()) {
+                    mask = computeVanillaLayerMask(compiled);
+                }
+            } else {
+                mask = computeVanillaLayerMask(compiled);
+                slices = mask != 0 ? new AnvilCachedLayerSlice[3] : null;
+            }
+            List<BlockEntity> blockEntities = compiled.getRenderableBlockEntities();
+            List<BlockEntity> nonEmptyBes = (blockEntities != null && !blockEntities.isEmpty()) ? blockEntities : null;
+            return (mask == 0 && nonEmptyBes == null)
+                ? AnvilRenderSectionFastAccess.Snapshot.EMPTY
+                : new AnvilRenderSectionFastAccess.Snapshot(mask, compiled, slices, nonEmptyBes);
+        }
+        List<BlockEntity> blockEntities = mesh != null ? mesh.getRenderableBlockEntities() : null;
+        List<BlockEntity> nonEmptyBes = (blockEntities != null && !blockEntities.isEmpty()) ? blockEntities : null;
+        return nonEmptyBes == null
+            ? AnvilRenderSectionFastAccess.Snapshot.EMPTY
+            : new AnvilRenderSectionFastAccess.Snapshot(0, null, null, nonEmptyBes);
+    }
+
     public static AnvilCachedLayerSlice populate(
         SectionRenderDispatcher dispatcher,
         CompiledSectionMesh mesh,
@@ -107,7 +151,7 @@ public final class AnvilCachedLayerSlice {
         int bufferStartOffset = (int) Long.divideUnsigned(vboOffset, texelBlockSize);
         int bakedBufferOffset = (int) Long.divideUnsigned(bakedOffsetBytes, texelBlockSize);
         int[] buckets = null;
-        if (!hasCustomIndex) {
+        if (!hasCustomIndex && access != null) {
             if (layerOrdinal == 0) {
                 buckets = access.anvil$solidBucketCounts();
             } else if (layerOrdinal == 1) {

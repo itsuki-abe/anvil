@@ -1157,4 +1157,230 @@ class TerrainMesherFfmParityTest {
             assertEquals(expectedClampedRg8, faceSolid.get(ValueLayout.JAVA_SHORT, 14L) & 0xFFFF);
         }
     }
+
+    @Test
+    void palettedBulkUnpackSkyLightNeighborhoodCacheAndDeadFlagCleanupMatchVanilla() throws Exception {
+        for (java.lang.reflect.Field f : ChunkRenderLayouts.class.getDeclaredFields()) {
+            assertFalse(f.getName().equals("ANVIL_VOXEL_FLAG_LEAVES"));
+            assertFalse(f.getName().equals("ANVIL_VOXEL_FLAG_GLASS_LIKE"));
+        }
+
+        ChunkRenderScratchPool.ThreadScratch scratch = ChunkRenderScratchPool.current();
+        short leavesFlags = scratch.resolveVoxelFlags(
+            Blocks.OAK_LEAVES.defaultBlockState(),
+            null,
+            0,
+            64,
+            0
+        );
+        short glassFlags = scratch.resolveVoxelFlags(
+            Blocks.GLASS.defaultBlockState(),
+            null,
+            0,
+            64,
+            0
+        );
+        assertEquals(0, leavesFlags & ~0x3FF);
+        assertEquals(0, glassFlags & ~0x3FF);
+
+        net.minecraft.world.level.chunk.Strategy<BlockState> strategy =
+            net.minecraft.world.level.chunk.Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY);
+        int regSize = Block.BLOCK_STATE_REGISTRY.size();
+        assertTrue(regSize > 320);
+
+        List<BlockState> sampleStates = new ArrayList<>(320);
+        for (int i = 0; i < regSize && sampleStates.size() < 320; i++) {
+            BlockState st = Block.BLOCK_STATE_REGISTRY.byId(i);
+            if (st != null && !st.hasLargeCollisionShape()) {
+                sampleStates.add(st);
+            }
+        }
+        assertTrue(sampleStates.size() >= 300);
+
+        int[] paletteSizes = new int[] { 1, 10, 42, 300 };
+        Random rng = new Random(0x2640_50D1L);
+        for (int pSize : paletteSizes) {
+            net.minecraft.world.level.chunk.PalettedContainer<BlockState> container =
+                new net.minecraft.world.level.chunk.PalettedContainer<>(sampleStates.get(0), strategy);
+            if (pSize > 1) {
+                for (int y = 0; y < 16; y++) {
+                    for (int z = 0; z < 16; z++) {
+                        for (int x = 0; x < 16; x++) {
+                            BlockState chosen = sampleStates.get(rng.nextInt(pSize));
+                            container.setUnchecked(x, y, z, chosen);
+                        }
+                    }
+                }
+            }
+
+            Arrays.fill(scratch.neighborhoodStates, null);
+            Arrays.fill(scratch.neighborhoodFlags, (short) 0);
+            assertTrue(AnvilTerrainMesher.tryBulkUnpackPalettedSubBox(
+                scratch,
+                container,
+                null,
+                0,
+                64,
+                0,
+                0,
+                15,
+                0,
+                15,
+                0,
+                15
+            ));
+
+            for (int lz = 0; lz < 16; lz++) {
+                for (int ly = 0; ly < 16; ly++) {
+                    for (int lx = 0; lx < 16; lx++) {
+                        int gIdx = gridIndex(lx, ly, lz);
+                        BlockState expected = container.get(lx, ly, lz);
+                        assertEquals(expected, scratch.neighborhoodStates[gIdx]);
+                        short expectedFlags = expected == Blocks.AIR.defaultBlockState()
+                            ? ChunkRenderLayouts.ANVIL_VOXEL_FLAG_LIGHT_PERMEABLE
+                            : scratch.resolveVoxelFlags(expected, null, lx, 64 + ly, lz);
+                        assertEquals(expectedFlags, scratch.neighborhoodFlags[gIdx]);
+                    }
+                }
+            }
+        }
+
+        LightChunkGetter emptyChunkGetter = new LightChunkGetter() {
+            @Override
+            public LightChunk getChunkForLighting(int chunkX, int chunkZ) {
+                return null;
+            }
+
+            @Override
+            public BlockGetter getLevel() {
+                return EmptyBlockGetter.INSTANCE;
+            }
+        };
+        net.minecraft.world.level.lighting.SkyLightEngine skyEngine =
+            new net.minecraft.world.level.lighting.SkyLightEngine(emptyChunkGetter);
+
+        java.lang.reflect.Field storageField =
+            net.minecraft.world.level.lighting.LightEngine.class.getDeclaredField("storage");
+        storageField.setAccessible(true);
+        Object skyStorage = storageField.get(skyEngine);
+
+        java.lang.reflect.Field visField =
+            net.minecraft.world.level.lighting.LayerLightSectionStorage.class.getDeclaredField("visibleSectionData");
+        visField.setAccessible(true);
+        Object skyVisData = visField.get(skyStorage);
+
+        java.lang.reflect.Field rawMapField =
+            net.minecraft.world.level.lighting.DataLayerStorageMap.class.getDeclaredField("map");
+        rawMapField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<DataLayer> rawMap =
+            (it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<DataLayer>) rawMapField.get(skyVisData);
+
+        java.lang.reflect.Field topField = skyVisData.getClass().getDeclaredField("topSections");
+        topField.setAccessible(true);
+        it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap topSections =
+            (it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap) topField.get(skyVisData);
+
+        java.lang.reflect.Field lowestField = skyVisData.getClass().getDeclaredField("currentLowestY");
+        lowestField.setAccessible(true);
+        lowestField.setInt(skyVisData, -1);
+        topSections.defaultReturnValue(-1);
+
+        DataLayer centerSkyLayer = new DataLayer();
+        DataLayer upperNeighborLayer = new DataLayer();
+        for (int y = 0; y < 16; y++) {
+            for (int z = 0; z < 16; z++) {
+                for (int x = 0; x < 16; x++) {
+                    centerSkyLayer.set(x, y, z, (x * 3 + y * 5 + z * 7) & 15);
+                    upperNeighborLayer.set(x, y, z, (x * 11 + y * 2 + z * 13) & 15);
+                }
+            }
+        }
+
+        topSections.put(SectionPos.getZeroNode(SectionPos.asLong(0, 0, 0)), 3);
+        rawMap.put(SectionPos.asLong(0, 1, 0), centerSkyLayer);
+
+        topSections.put(SectionPos.getZeroNode(SectionPos.asLong(-1, 0, 0)), 4);
+        rawMap.put(SectionPos.asLong(-1, 2, 0), upperNeighborLayer);
+
+        topSections.put(SectionPos.getZeroNode(SectionPos.asLong(-1, 0, 1)), 5);
+
+        LevelLightEngine wrapperEngine = new LevelLightEngine(emptyChunkGetter, false, false) {
+            @Override
+            public LayerLightEventListener getLayerListener(LightLayer layer) {
+                return layer == LightLayer.SKY
+                    ? skyEngine
+                    : LayerLightEventListener.DummyLightLayerEventListener.INSTANCE;
+            }
+        };
+        BlockAndTintGetter fakeRegion = new BlockAndTintGetter() {
+            @Override
+            public CardinalLighting cardinalLighting() {
+                return CardinalLighting.DEFAULT;
+            }
+
+            @Override
+            public LevelLightEngine getLightEngine() {
+                return wrapperEngine;
+            }
+
+            @Override
+            public int getBlockTint(BlockPos pos, ColorResolver resolver) {
+                return -1;
+            }
+
+            @Override
+            public BlockEntity getBlockEntity(BlockPos pos) {
+                return null;
+            }
+
+            @Override
+            public BlockState getBlockState(BlockPos pos) {
+                return Blocks.AIR.defaultBlockState();
+            }
+
+            @Override
+            public FluidState getFluidState(BlockPos pos) {
+                return Blocks.AIR.defaultBlockState().getFluidState();
+            }
+
+            @Override
+            public int getHeight() {
+                return 384;
+            }
+
+            @Override
+            public int getMinY() {
+                return -64;
+            }
+        };
+
+        scratch.beginSection(fakeRegion);
+        try {
+            assertTrue(scratch.isFastSkyLightActiveForTest());
+            BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
+            int originX = 0;
+            int originY = 16;
+            int originZ = 0;
+            for (int nlz = -2; nlz <= 17; nlz++) {
+                for (int nly = -2; nly <= 17; nly++) {
+                    for (int nlx = -2; nlx <= 17; nlx++) {
+                        int wx = originX + nlx;
+                        int wy = originY + nly;
+                        int wz = originZ + nlz;
+                        mpos.set(wx, wy, wz);
+                        int expectedSky = skyEngine.getLightValue(mpos);
+                        int actualSky = scratch.sampleRawSkyLightForTest(nlx, nly, nlz, wx, wy, wz, mpos);
+                        assertEquals(
+                            expectedSky,
+                            actualSky,
+                            "SkyLight mismatch at nl=(" + nlx + "," + nly + "," + nlz + ")"
+                        );
+                    }
+                }
+            }
+        } finally {
+            scratch.finishSectionCleanup();
+        }
+    }
 }

@@ -16,8 +16,8 @@
 #include "abi_checks/verify_occlusion_v4.h"
 #include "abi_checks/verify_shader_v4.h"
 
-static void verify_all_46_exported_symbols_linked(void) {
-    const uintptr_t exported_symbols[46] = {
+static void verify_all_49_exported_symbols_linked(void) {
+    const uintptr_t exported_symbols[49] = {
         (uintptr_t)&anvil_abi_version,
         (uintptr_t)&anvil_target_info,
         (uintptr_t)&anvil_engine_create,
@@ -38,9 +38,12 @@ static void verify_all_46_exported_symbols_linked(void) {
         (uintptr_t)&anvil_spatial_v2_collide_axis,
         (uintptr_t)&anvil_spatial_v2_collide_movement,
         (uintptr_t)&anvil_worldgen_perlin_add_to_volume,
+        (uintptr_t)&anvil_worldgen_smeared_perlin_add_to_volume,
         (uintptr_t)&anvil_light_create_context,
         (uintptr_t)&anvil_light_destroy_context,
         (uintptr_t)&anvil_light_propagate_block_batch,
+        (uintptr_t)&anvil_light_propagate_sky_batch,
+        (uintptr_t)&anvil_redstone_solve_wire_network,
         (uintptr_t)&anvil_asset_parse_json_utf8,
         (uintptr_t)&anvil_net_deflater_create,
         (uintptr_t)&anvil_net_deflater_destroy,
@@ -65,7 +68,7 @@ static void verify_all_46_exported_symbols_linked(void) {
         (uintptr_t)&anvil_traverse_section_graph,
         (uintptr_t)&anvil_shader_preprocess_glsl_v4
     };
-    for (size_t i = 0; i < 46; ++i) {
+    for (size_t i = 0; i < 49; ++i) {
         assert(exported_symbols[i] != 0u);
     }
 }
@@ -116,7 +119,7 @@ int main(void) {
 
     assert(ANVIL_ABI_VERSION == 4u);
     assert(anvil_abi_version() == ANVIL_ABI_VERSION);
-    verify_all_46_exported_symbols_linked();
+    verify_all_49_exported_symbols_linked();
     verify_worldgen_abi();
     verify_lightredstone_abi();
     verify_asset_abi();

@@ -1,12 +1,12 @@
 package dev.itsuki.anvil.client.chunkrender;
 
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import java.nio.ByteBuffer;
 
 public interface AnvilDynamicStorageMappedAccess {
-    GpuBufferSlice[] anvil$writeIndexedDrawGroups(
-        int[][] groupDrawData,
+    GpuBufferSlice[] anvil$writeContiguousDrawGroups(
+        ByteBuffer contiguousCommands,
         int[] groupDrawCounts,
-        boolean[] groupReverse,
         int groupCount,
         int totalDraws
     );
