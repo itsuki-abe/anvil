@@ -19,7 +19,9 @@ import net.minecraft.gametest.framework.TestEnvironmentDefinition;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
+import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
+import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.event.RegisterGameTestsEvent;
 import net.neoforged.neoforge.gametest.GameTestHooks;
@@ -46,6 +48,10 @@ public final class AnvilNeoForgeGameTests {
         ResourceKey.create(Registries.TEST_FUNCTION, FN_PHASE1_ID);
 
     public AnvilNeoForgeGameTests(IEventBus modBus) {
+        if (FMLEnvironment.getDist() == Dist.CLIENT && Boolean.getBoolean("anvil.client.smokeTest")) {
+            AnvilNeoForgeClientSmokeTest.register();
+            return;
+        }
         if (!GameTestHooks.isGametestEnabled()) {
             return;
         }

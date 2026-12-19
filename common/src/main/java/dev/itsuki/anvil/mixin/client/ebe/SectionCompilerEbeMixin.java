@@ -36,11 +36,61 @@ public abstract class SectionCompilerEbeMixin {
         final List<BlockEntity> staticCandidates = new ArrayList<>();
         SectionBufferBuilder solidBuilder;
         boolean emitted;
+        int depth = 1;
 
         CompileState(SectionPos sectionPos, RenderSectionRegion region, SectionBufferBuilderPack pack) {
             this.sectionPos = sectionPos;
             this.region = region;
             this.pack = pack;
+        }
+    }
+
+    @Unique
+    private static void anvil$beginCompileState(
+        SectionPos sectionPos,
+        RenderSectionRegion region,
+        SectionBufferBuilderPack builders
+    ) {
+        CompileState existing = ANVIL_EBE_COMPILE_STATE.get();
+        if (existing != null) {
+            existing.depth++;
+            return;
+        }
+        if (AnvilEbeController.isActive()) {
+            AnvilEbeBakedMeshEmitter.invalidateSection(sectionPos.asLong());
+            ANVIL_EBE_COMPILE_STATE.set(new CompileState(sectionPos, region, builders));
+        } else {
+            ANVIL_EBE_COMPILE_STATE.remove();
+        }
+    }
+
+    @Unique
+    private static void anvil$finishCompileState(CallbackInfoReturnable<SectionCompiler.Results> cir) {
+        CompileState state = ANVIL_EBE_COMPILE_STATE.get();
+        if (state == null) {
+            return;
+        }
+        state.depth--;
+        if (state.depth > 0) {
+            return;
+        }
+        ANVIL_EBE_COMPILE_STATE.remove();
+        if (!state.emitted && !state.staticCandidates.isEmpty()) {
+            SectionBufferBuilder solidBuilder = new SectionBufferBuilder(
+                state.pack.buffer(ChunkSectionLayer.SOLID),
+                PrimitiveTopology.QUADS,
+                ChunkSectionLayer.SOLID
+            );
+            int emittedCount = anvil$emitCandidates(state, solidBuilder);
+            if (emittedCount > 0) {
+                MeshData meshData = solidBuilder.build();
+                if (meshData != null) {
+                    SectionCompiler.Results results = cir.getReturnValue();
+                    if (results != null) {
+                        results.renderedLayers.put(ChunkSectionLayer.SOLID, meshData);
+                    }
+                }
+            }
         }
     }
 
@@ -55,12 +105,7 @@ public abstract class SectionCompilerEbeMixin {
         SectionBufferBuilderPack builders,
         CallbackInfoReturnable<SectionCompiler.Results> cir
     ) {
-        if (AnvilEbeController.isActive()) {
-            AnvilEbeBakedMeshEmitter.invalidateSection(sectionPos.asLong());
-            ANVIL_EBE_COMPILE_STATE.set(new CompileState(sectionPos, region, builders));
-        } else {
-            ANVIL_EBE_COMPILE_STATE.remove();
-        }
+        anvil$beginCompileState(sectionPos, region, builders);
     }
 
     @Inject(
@@ -101,7 +146,8 @@ public abstract class SectionCompilerEbeMixin {
         at = @At(
             value = "INVOKE",
             target = "Lcom/mojang/blaze3d/vertex/SectionBufferBuilder;build()Lcom/mojang/blaze3d/vertex/MeshData;"
-        )
+        ),
+        require = 0
     )
     private MeshData anvil$ebeEmitBeforeSolidBuild(SectionBufferBuilder builder) {
         CompileState state = ANVIL_EBE_COMPILE_STATE.get();
@@ -123,25 +169,7 @@ public abstract class SectionCompilerEbeMixin {
         SectionBufferBuilderPack builders,
         CallbackInfoReturnable<SectionCompiler.Results> cir
     ) {
-        CompileState state = ANVIL_EBE_COMPILE_STATE.get();
-        ANVIL_EBE_COMPILE_STATE.remove();
-        if (state != null && !state.emitted && !state.staticCandidates.isEmpty()) {
-            SectionBufferBuilder solidBuilder = new SectionBufferBuilder(
-                state.pack.buffer(ChunkSectionLayer.SOLID),
-                PrimitiveTopology.QUADS,
-                ChunkSectionLayer.SOLID
-            );
-            int emittedCount = anvil$emitCandidates(state, solidBuilder);
-            if (emittedCount > 0) {
-                MeshData meshData = solidBuilder.build();
-                if (meshData != null) {
-                    SectionCompiler.Results results = cir.getReturnValue();
-                    if (results != null) {
-                        results.renderedLayers.put(ChunkSectionLayer.SOLID, meshData);
-                    }
-                }
-            }
-        }
+        anvil$finishCompileState(cir);
     }
 
     @Inject(
@@ -158,12 +186,7 @@ public abstract class SectionCompilerEbeMixin {
         List<?> additionalRenderers,
         CallbackInfoReturnable<SectionCompiler.Results> cir
     ) {
-        if (AnvilEbeController.isActive()) {
-            AnvilEbeBakedMeshEmitter.invalidateSection(sectionPos.asLong());
-            ANVIL_EBE_COMPILE_STATE.set(new CompileState(sectionPos, region, builders));
-        } else {
-            ANVIL_EBE_COMPILE_STATE.remove();
-        }
+        anvil$beginCompileState(sectionPos, region, builders);
     }
 
     @Redirect(
@@ -193,7 +216,7 @@ public abstract class SectionCompilerEbeMixin {
         List<?> additionalRenderers,
         CallbackInfoReturnable<SectionCompiler.Results> cir
     ) {
-        anvil$ebeEndCompile(sectionPos, region, vertexSorting, builders, cir);
+        anvil$finishCompileState(cir);
     }
 
     @Unique

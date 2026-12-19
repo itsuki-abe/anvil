@@ -18,6 +18,7 @@ import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
 import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.RenderSectionRegion;
+import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.BlockPos;
@@ -200,6 +201,32 @@ public final class NeoForgeClientPlatformHooks extends VanillaClientPlatformHook
             MemoryUtil.memPutLong(ptr + 24L, 0L);
             ptr += cornerStride;
         }
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public void compileSectionAsync(
+        SectionRenderDispatcher.RenderSection section,
+        RenderSectionRegion region,
+        List<?> additionalRenderers
+    ) {
+        section.compileAsync(
+            region,
+            (List<AddSectionGeometryEvent.AdditionalSectionRenderer>) additionalRenderers
+        );
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public void compileSectionSync(
+        SectionRenderDispatcher.RenderSection section,
+        RenderSectionRegion region,
+        List<?> additionalRenderers
+    ) {
+        section.compileSync(
+            region,
+            (List<AddSectionGeometryEvent.AdditionalSectionRenderer>) additionalRenderers
+        );
     }
 
     @Override
