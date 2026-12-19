@@ -174,7 +174,8 @@ public abstract class LevelExtractorMixin implements AnvilLevelExtractorCullAcce
         if (activeLevel == null || frustum == null || this.minecraft.level == null) {
             return;
         }
-        if (!ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING)) {
+        if (!dev.itsuki.anvil.config.AnvilConfigHolder.get().useEntityCulling()
+            || !ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING)) {
             return;
         }
 

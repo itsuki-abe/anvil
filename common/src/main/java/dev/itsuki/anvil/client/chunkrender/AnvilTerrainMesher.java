@@ -810,7 +810,12 @@ public final class AnvilTerrainMesher {
         int posYBits = Float.floatToRawIntBits(py);
         int posZBits = Float.floatToRawIntBits(pz);
 
-        boolean forceOpaque = ModelBlockRenderer.forceOpaque(cutoutLeaves, state);
+        boolean effectiveCutoutLeaves = switch (dev.itsuki.anvil.config.AnvilConfigHolder.get().leavesQuality()) {
+            case FAST -> false;
+            case FANCY -> true;
+            case DEFAULT -> cutoutLeaves;
+        };
+        boolean forceOpaque = ModelBlockRenderer.forceOpaque(effectiveCutoutLeaves, state);
         int selfEmission = hooks.getBlockLightEmission(state, region, blockPos);
         BlockStateModelPart firstPart = singlePart != null ? singlePart : parts.get(0);
         boolean blockUseAo = hooks.resolveBlockUseAo(ambientOcclusion, firstPart, selfEmission);
@@ -851,8 +856,14 @@ public final class AnvilTerrainMesher {
                         faceCheckValidMask |= dirBit;
                         BlockState nState = states[centerIdx + DIR_GRID_STEPS[d]];
                         boolean visible;
-                        if (nState == airState) {
+                        if (!dev.itsuki.anvil.config.AnvilConfigHolder.get().useBlockFaceCulling()) {
+                            visible = true;
+                        } else if (nState == airState) {
                             visible = !state.skipRendering(nState, dir);
+                        } else if (dev.itsuki.anvil.config.AnvilConfigHolder.get().cullInteriorLeaves()
+                            && state.getBlock() instanceof net.minecraft.world.level.block.LeavesBlock
+                            && nState.getBlock() instanceof net.minecraft.world.level.block.LeavesBlock) {
+                            visible = false;
                         } else {
                             blockPos.set(wx, wy, wz);
                             visible = hooks.shouldRenderBlockFace(region, blockPos, state, nState, dir);

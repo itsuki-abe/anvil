@@ -69,6 +69,10 @@ public abstract class MeshDataMixin {
         if (layer == null || targetBuffer == null || sorting == null) {
             return;
         }
+        if (!dev.itsuki.anvil.config.AnvilConfigHolder.get().translucentFaceSorting()) {
+            cir.setReturnValue(null);
+            return;
+        }
         if (!ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.CHUNK_RENDER)) {
             return;
         }

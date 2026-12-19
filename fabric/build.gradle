@@ -113,6 +113,14 @@ def loaderAttribute = Attribute.of('io.github.mcgradleconventions.loader', Strin
         }
     }
 }
+tasks.named('compileJava', JavaCompile) {
+    source(fileTree('src/modmenuStub/java'))
+}
+
+tasks.named('jar', Jar) {
+    exclude('com/terraformersmc/**')
+}
+
 sourceSets.configureEach {
     [it.compileClasspathConfigurationName, it.runtimeClasspathConfigurationName].each { variant ->
         configurations.named(variant) {

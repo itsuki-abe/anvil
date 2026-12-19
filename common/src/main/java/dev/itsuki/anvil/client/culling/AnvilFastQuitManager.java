@@ -41,6 +41,7 @@ public final class AnvilFastQuitManager {
     public static boolean isBypassed() {
         return FASTQUIT_LOADED
             || !ClientPlatformHooks.current().supportsAsyncFastQuit()
+            || !dev.itsuki.anvil.config.AnvilConfigHolder.get().fastQuitEnabled()
             || isBypassed(
                 ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.CLIENT_CULLING),
                 Boolean.getBoolean("anvil.client.disableFastQuit"),
