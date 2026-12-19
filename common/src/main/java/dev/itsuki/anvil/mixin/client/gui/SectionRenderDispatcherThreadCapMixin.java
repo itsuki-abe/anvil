@@ -1,5 +1,6 @@
 package dev.itsuki.anvil.mixin.client.gui;
 
+import dev.itsuki.anvil.config.AnvilConfig;
 import dev.itsuki.anvil.config.AnvilConfigHolder;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.TracingExecutor;
@@ -30,27 +31,30 @@ public abstract class SectionRenderDispatcherThreadCapMixin {
     }
 
     @Unique
-    private final AtomicInteger anvil$activeTasks = new AtomicInteger();
+    private static final AtomicInteger ANVIL$ACTIVE_TASKS = new AtomicInteger();
 
     @Unique
-    private final ThreadLocal<Boolean> anvil$slotAcquired = ThreadLocal.withInitial(() -> Boolean.FALSE);
+    private static final ThreadLocal<Boolean> ANVIL$SLOT_ACQUIRED = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     @Inject(method = "runTask()V", at = @At("HEAD"), cancellable = true)
     private void anvil$acquireThreadSlot(CallbackInfo ci) {
-        int cap = AnvilConfigHolder.get().chunkUpdateThreads();
+        int cap = AnvilConfig.resolveChunkUpdateThreads(
+            AnvilConfigHolder.get().chunkUpdateThreads(),
+            Runtime.getRuntime().availableProcessors()
+        );
         if (cap <= 0) {
-            this.anvil$slotAcquired.set(Boolean.FALSE);
+            ANVIL$SLOT_ACQUIRED.set(Boolean.FALSE);
             return;
         }
         while (true) {
-            int cur = this.anvil$activeTasks.get();
+            int cur = ANVIL$ACTIVE_TASKS.get();
             if (cur >= cap) {
-                this.anvil$slotAcquired.set(Boolean.FALSE);
+                ANVIL$SLOT_ACQUIRED.set(Boolean.FALSE);
                 ci.cancel();
                 return;
             }
-            if (this.anvil$activeTasks.compareAndSet(cur, cur + 1)) {
-                this.anvil$slotAcquired.set(Boolean.TRUE);
+            if (ANVIL$ACTIVE_TASKS.compareAndSet(cur, cur + 1)) {
+                ANVIL$SLOT_ACQUIRED.set(Boolean.TRUE);
                 return;
             }
         }
@@ -58,11 +62,11 @@ public abstract class SectionRenderDispatcherThreadCapMixin {
 
     @Inject(method = "runTask()V", at = @At("RETURN"))
     private void anvil$releaseThreadSlot(CallbackInfo ci) {
-        if (!Boolean.TRUE.equals(this.anvil$slotAcquired.get())) {
+        if (!Boolean.TRUE.equals(ANVIL$SLOT_ACQUIRED.get())) {
             return;
         }
-        this.anvil$slotAcquired.set(Boolean.FALSE);
-        this.anvil$activeTasks.decrementAndGet();
+        ANVIL$SLOT_ACQUIRED.set(Boolean.FALSE);
+        ANVIL$ACTIVE_TASKS.decrementAndGet();
         if (!this.closed && !this.isQueueEmpty()) {
             this.executor.execute(this::runTask);
         }

@@ -112,10 +112,10 @@ public abstract class LevelRendererDrawMixin {
     };
 
     @Unique
-    private ByteBuffer anvil$sectionInfoBuf = ByteBuffer.allocateDirect(2048 * 24).order(ByteOrder.nativeOrder());
+    private ByteBuffer anvil$sectionInfoBuf = ByteBuffer.allocateDirect(16384 * 24).order(ByteOrder.nativeOrder());
 
     @Unique
-    private ByteBuffer anvil$mdiCommandBuf = ByteBuffer.allocateDirect(4096 * 20).order(ByteOrder.nativeOrder());
+    private ByteBuffer anvil$mdiCommandBuf = ByteBuffer.allocateDirect(16384 * 20).order(ByteOrder.nativeOrder());
 
     @Unique
     private final EnumMap<ChunkSectionLayer, List<ChunkSectionsToRender.GpuMultiDrawIndexedIndirect>> anvil$reusableResultPerLayer =

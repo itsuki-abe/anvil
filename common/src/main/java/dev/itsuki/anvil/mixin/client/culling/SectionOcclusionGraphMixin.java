@@ -112,7 +112,7 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
 
     @Inject(method = "invalidate", at = @At("RETURN"))
     private void anvil$onInvalidate(CallbackInfo ci) {
-        if (this.anvil$graphBridge.isFrustumCaptured()) {
+        if (this.anvil$graphBridge.isFrustumCaptured() || this.anvil$graphBridge.isGraphCacheValid()) {
             this.anvil$graphBridge.markGraphDirty();
         } else {
             this.anvil$graphBridge.markForceSyncRebuild();
@@ -188,6 +188,12 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
                     chunkLoadingRenderState.removedEmptySections
                 );
                 if (loadingChanged) {
+                    this.anvil$graphBridge.recordLoadingDeltas(
+                        chunkLoadingRenderState.addedLoadedChunks,
+                        chunkLoadingRenderState.removedLoadedChunks,
+                        chunkLoadingRenderState.addedEmptySections,
+                        chunkLoadingRenderState.removedEmptySections
+                    );
                     this.anvil$graphBridge.markLoadingChanged();
                 }
                 ci.cancel();
@@ -211,6 +217,12 @@ public abstract class SectionOcclusionGraphMixin implements AnvilSectionOcclusio
             || this.anvil$graphBridge.consumePropagationDirty()
             || loadingChanged;
         if (loadingChanged) {
+            this.anvil$graphBridge.recordLoadingDeltas(
+                chunkLoadingRenderState.addedLoadedChunks,
+                chunkLoadingRenderState.removedLoadedChunks,
+                chunkLoadingRenderState.addedEmptySections,
+                chunkLoadingRenderState.removedEmptySections
+            );
             this.anvil$graphBridge.markLoadingChanged();
         }
         if (changed) {

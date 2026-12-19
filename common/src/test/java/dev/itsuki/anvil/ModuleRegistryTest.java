@@ -515,8 +515,8 @@ class ModuleRegistryTest {
         assertTrue(cl != null);
         List<String> serverDiscovered = defaultReg.discoverDynamicMixins(cl, ModuleRegistry.class, false);
         List<String> clientDiscovered = defaultReg.discoverDynamicMixins(cl, ModuleRegistry.class, true);
-        assertEquals(45, serverDiscovered.size(), "Expected all 45 server dynamic mixins discovered");
-        assertEquals(120, clientDiscovered.size(), "Expected all 120 client dynamic mixins discovered");
+        assertEquals(46, serverDiscovered.size(), "Expected all 46 server dynamic mixins discovered");
+        assertEquals(122, clientDiscovered.size(), "Expected all 122 client dynamic mixins discovered");
     }
 
     @Test

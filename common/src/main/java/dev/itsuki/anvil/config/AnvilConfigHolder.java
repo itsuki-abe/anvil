@@ -64,6 +64,13 @@ public final class AnvilConfigHolder {
                 try {
                     String raw = Files.readString(target, StandardCharsets.UTF_8);
                     loaded = AnvilConfig.fromJson(raw);
+                    if (AnvilConfig.needsMigration(raw)) {
+                        try {
+                            writeAtomic(target, loaded);
+                        } catch (IOException e) {
+                            LOGGER.warn("Failed to save migrated {}: {}", target, e.getMessage());
+                        }
+                    }
                 } catch (RuntimeException | IOException e) {
                     LOGGER.warn("Failed to read {}: {}", target, e.getMessage());
                     loaded = AnvilConfig.defaults();
