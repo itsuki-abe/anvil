@@ -12,16 +12,19 @@ import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
 public final class AnvilVideoSettingsScreen extends Screen {
-    private static final int HEADER_HEIGHT = 56;
-    private static final int FOOTER_HEIGHT = 36;
+    private static final int HEADER_HEIGHT = 52;
+    private static final int FOOTER_HEIGHT = 30;
     private static final int ROW_HEIGHT = 24;
     private static final int ROW_GAP = 4;
     private static final int CONTROL_WIDTH = 140;
     private static final int PANEL_MAX_WIDTH = 560;
+    private static final int BUTTON_HEIGHT = 20;
+    private static final int GAP = 3;
 
     private static final int COLOR_BG = 0xD00B0F14;
     private static final int COLOR_PANEL = 0xCC131922;
@@ -29,6 +32,26 @@ public final class AnvilVideoSettingsScreen extends Screen {
     private static final int COLOR_ACCENT = 0xFF3B82F6;
     private static final int COLOR_TEXT = 0xFFF3F4F6;
     private static final int COLOR_MUTED = 0xFF9CA3AF;
+
+    public record Rect(int x, int y, int width, int height) {}
+
+    public record Layout(
+        int panelLeft,
+        int panelRight,
+        int panelWidth,
+        boolean compactHeader,
+        int listTop,
+        int listBottom,
+        int controlWidth,
+        int controlX,
+        List<Rect> tabRects,
+        Rect shaderButtonRect,
+        Rect searchBoxRect,
+        Rect vanillaVideoRect,
+        Rect resetRect,
+        Rect applyRect,
+        Rect doneRect
+    ) {}
 
     private final Screen lastScreen;
     private final Options options;
@@ -45,16 +68,13 @@ public final class AnvilVideoSettingsScreen extends Screen {
     private Button applyButton;
     private final List<Button> tabButtons = new ArrayList<>();
     private final List<RowBinding> visibleRows = new ArrayList<>();
-    private int panelLeft;
-    private int panelRight;
-    private int listTop;
-    private int listBottom;
+    private Layout currentLayout;
     private int totalContentHeight;
 
     private record RowBinding(AnvilOptionEntry entry, AbstractWidget control, int baseY) {}
 
     public AnvilVideoSettingsScreen(Screen lastScreen, Minecraft minecraft, Options options) {
-        super(Component.literal("Anvil Video Settings"));
+        super(Component.translatableWithFallback("anvil.video.title", "Anvil Video Settings"));
         this.lastScreen = lastScreen;
         this.options = options != null ? options : (minecraft != null ? minecraft.options : null);
         AnvilGuiBridge.ensureConfigLoaded(minecraft);
@@ -83,50 +103,129 @@ public final class AnvilVideoSettingsScreen extends Screen {
         };
     }
 
+    public static Layout computeLayout(int width, int height) {
+        int panelWidth = Math.min(PANEL_MAX_WIDTH, Math.max(200, width - 16));
+        int panelLeft = (width - panelWidth) / 2;
+        int panelRight = panelLeft + panelWidth;
+        int listTop = HEADER_HEIGHT + 2;
+        int listBottom = Math.max(listTop + ROW_HEIGHT, height - FOOTER_HEIGHT - 2);
+        int controlWidth = Math.min(CONTROL_WIDTH, Math.max(88, panelWidth / 3));
+        int controlX = panelRight - controlWidth - 8;
+
+        int tabCount = Tab.values().length;
+        boolean compactHeader = panelWidth < 440;
+        List<Rect> tabRects = new ArrayList<>(tabCount);
+        Rect shaderButtonRect;
+        Rect searchBoxRect;
+
+        if (!compactHeader) {
+            int shaderBtnW = 92;
+            int tabAreaW = panelWidth - shaderBtnW - GAP;
+            int totalTabGaps = GAP * (tabCount - 1);
+            int baseTabW = (tabAreaW - totalTabGaps) / tabCount;
+            int remainder = (tabAreaW - totalTabGaps) % tabCount;
+            int tx = panelLeft;
+            for (int i = 0; i < tabCount; i++) {
+                int w = baseTabW + (i < remainder ? 1 : 0);
+                tabRects.add(new Rect(tx, 6, w, BUTTON_HEIGHT));
+                tx += w + GAP;
+            }
+            shaderButtonRect = new Rect(panelRight - shaderBtnW, 6, shaderBtnW, BUTTON_HEIGHT);
+            searchBoxRect = new Rect(panelLeft, 30, panelWidth, 18);
+        } else {
+            int totalTabGaps = GAP * (tabCount - 1);
+            int baseTabW = (panelWidth - totalTabGaps) / tabCount;
+            int remainder = (panelWidth - totalTabGaps) % tabCount;
+            int tx = panelLeft;
+            for (int i = 0; i < tabCount; i++) {
+                int w = baseTabW + (i < remainder ? 1 : 0);
+                tabRects.add(new Rect(tx, 6, w, BUTTON_HEIGHT));
+                tx += w + GAP;
+            }
+            int shaderBtnW = Math.min(92, Math.max(72, panelWidth / 3));
+            int searchW = panelWidth - shaderBtnW - GAP;
+            searchBoxRect = new Rect(panelLeft, 30, searchW, 18);
+            shaderButtonRect = new Rect(panelRight - shaderBtnW, 29, shaderBtnW, BUTTON_HEIGHT);
+        }
+
+        int footerY = height - FOOTER_HEIGHT + 5;
+        int footerInner = panelWidth - GAP * 3;
+        int vanillaW = (footerInner * 27) / 100;
+        int resetW = (footerInner * 25) / 100;
+        int applyW = (footerInner * 24) / 100;
+        int doneW = footerInner - vanillaW - resetW - applyW;
+
+        int fx = panelLeft;
+        Rect vanillaVideoRect = new Rect(fx, footerY, vanillaW, BUTTON_HEIGHT);
+        fx += vanillaW + GAP;
+        Rect resetRect = new Rect(fx, footerY, resetW, BUTTON_HEIGHT);
+        fx += resetW + GAP;
+        Rect applyRect = new Rect(fx, footerY, applyW, BUTTON_HEIGHT);
+        fx += applyW + GAP;
+        Rect doneRect = new Rect(fx, footerY, doneW, BUTTON_HEIGHT);
+
+        return new Layout(
+            panelLeft,
+            panelRight,
+            panelWidth,
+            compactHeader,
+            listTop,
+            listBottom,
+            controlWidth,
+            controlX,
+            List.copyOf(tabRects),
+            shaderButtonRect,
+            searchBoxRect,
+            vanillaVideoRect,
+            resetRect,
+            applyRect,
+            doneRect
+        );
+    }
+
     @Override
     protected void init() {
         this.clearWidgets();
         this.tabButtons.clear();
         this.visibleRows.clear();
 
-        int panelW = Math.min(PANEL_MAX_WIDTH, this.width - 24);
-        this.panelLeft = (this.width - panelW) / 2;
-        this.panelRight = this.panelLeft + panelW;
-        this.listTop = HEADER_HEIGHT + 4;
-        this.listBottom = this.height - FOOTER_HEIGHT - 4;
+        Layout layout = computeLayout(this.width, this.height);
+        this.currentLayout = layout;
 
         Tab[] tabs = Tab.values();
-        int shaderBtnW = 92;
-        int tabAreaW = Math.max(200, panelW - shaderBtnW - 8);
-        int tabW = Math.max(54, tabAreaW / tabs.length - 3);
-        int tx = this.panelLeft;
-        for (Tab tab : tabs) {
-            final Tab target = tab;
-            Button btn = Button.builder(Component.literal(tab.displayName()), b -> {
+        for (int i = 0; i < tabs.length; i++) {
+            final Tab target = tabs[i];
+            Rect tr = layout.tabRects().get(i);
+            Component label = layout.compactHeader()
+                ? Component.translatableWithFallback(AnvilOptionCatalog.tabKey(target) + ".short", AnvilOptionCatalog.tabShortFallback(target))
+                : Component.translatableWithFallback(AnvilOptionCatalog.tabKey(target), target.displayName());
+            Button btn = Button.builder(label, b -> {
                 this.activeTab = target;
                 this.scrollOffset = 0.0D;
                 this.rebuildOptionRows();
-            }).bounds(tx, 8, tabW, 20).build();
-            btn.active = tab != this.activeTab || !this.searchQuery.isBlank();
+            }).bounds(tr.x(), tr.y(), tr.width(), tr.height()).build();
+            btn.active = target != this.activeTab || !this.searchQuery.isBlank();
             this.tabButtons.add(btn);
             this.addRenderableWidget(btn);
-            tx += tabW + 3;
         }
 
-        Button shaderBtn = Button.builder(Component.literal("Shader Packs..."), b -> {
-            AnvilGuiBridge.openShaderPacksScreen(this.minecraft, this);
-        }).bounds(this.panelRight - shaderBtnW, 8, shaderBtnW, 20).build();
+        Rect sr = layout.shaderButtonRect();
+        Button shaderBtn = Button.builder(
+            Component.translatableWithFallback("anvil.video.shader_packs", "Shader Packs..."),
+            b -> AnvilGuiBridge.openShaderPacksScreen(this.minecraft, this)
+        ).bounds(sr.x(), sr.y(), sr.width(), sr.height()).build();
         this.addRenderableWidget(shaderBtn);
 
+        Rect sbr = layout.searchBoxRect();
         this.searchBox = new EditBox(
             this.font,
-            this.panelLeft,
-            32,
-            panelW,
-            18,
-            Component.literal("Search settings...")
+            sbr.x(),
+            sbr.y(),
+            sbr.width(),
+            sbr.height(),
+            Component.translatableWithFallback("anvil.video.search", "Search settings...")
         );
-        this.searchBox.setHint(Component.literal("Search options..."));
+        this.searchBox.setHint(Component.translatableWithFallback("anvil.video.search_hint", "Search options..."));
         this.searchBox.setMaxLength(64);
         this.searchBox.setValue(this.searchQuery);
         this.searchBox.setResponder(q -> {
@@ -137,39 +236,50 @@ public final class AnvilVideoSettingsScreen extends Screen {
         });
         this.addRenderableWidget(this.searchBox);
 
-        int footerY = this.height - FOOTER_HEIGHT + 8;
-        int btnH = 20;
+        Rect vr = layout.vanillaVideoRect();
         this.addRenderableWidget(
-            Button.builder(Component.literal("Vanilla Video..."), b -> {
-                AnvilGuiBridge.openVanillaVideoSettings(this.minecraft, this.lastScreen);
-            }).bounds(this.panelLeft, footerY, 96, btnH).build()
+            Button.builder(
+                Component.translatableWithFallback("anvil.video.vanilla", "Vanilla Video"),
+                b -> AnvilGuiBridge.openVanillaVideoSettings(this.minecraft, this.lastScreen)
+            ).bounds(vr.x(), vr.y(), vr.width(), vr.height()).build()
         );
+
+        Rect rr = layout.resetRect();
         this.addRenderableWidget(
-            Button.builder(Component.literal("Reset Defaults"), b -> {
-                AnvilConfig defaults = AnvilConfig.defaults();
-                AnvilConfig.Builder reset = defaults.toBuilder();
-                applyBuilderCopy(reset);
-                this.dirty = true;
-                this.chunkRebuildNeeded = true;
-                if (this.applyButton != null) {
-                    this.applyButton.active = true;
+            Button.builder(
+                Component.translatableWithFallback("anvil.video.reset", "Reset"),
+                b -> {
+                    AnvilConfig defaults = AnvilConfig.defaults();
+                    applyBuilderCopy(defaults.toBuilder());
+                    this.dirty = true;
+                    this.chunkRebuildNeeded = true;
+                    if (this.applyButton != null) {
+                        this.applyButton.active = true;
+                    }
+                    this.rebuildOptionRows();
                 }
-                this.rebuildOptionRows();
-            }).bounds(this.panelLeft + 102, footerY, 96, btnH).build()
+            ).bounds(rr.x(), rr.y(), rr.width(), rr.height()).build()
         );
-        this.applyButton = Button.builder(Component.literal("Apply"), b -> this.applyChanges())
-            .bounds(this.panelRight - 146, footerY, 70, btnH)
-            .build();
+
+        Rect ar = layout.applyRect();
+        this.applyButton = Button.builder(
+            Component.translatableWithFallback("anvil.gui.apply", "Apply"),
+            b -> this.applyChanges()
+        ).bounds(ar.x(), ar.y(), ar.width(), ar.height()).build();
         this.applyButton.active = this.dirty;
         this.addRenderableWidget(this.applyButton);
 
+        Rect dr = layout.doneRect();
         this.addRenderableWidget(
-            Button.builder(Component.literal("Done"), b -> {
-                if (this.dirty) {
-                    this.applyChanges();
+            Button.builder(
+                Component.translatableWithFallback("gui.done", "Done"),
+                b -> {
+                    if (this.dirty) {
+                        this.applyChanges();
+                    }
+                    this.onClose();
                 }
-                this.onClose();
-            }).bounds(this.panelRight - 70, footerY, 70, btnH).build()
+            ).bounds(dr.x(), dr.y(), dr.width(), dr.height()).build()
         );
 
         this.rebuildOptionRows();
@@ -225,73 +335,91 @@ public final class AnvilVideoSettingsScreen extends Screen {
         this.visibleRows.clear();
         this.updateTabButtonStates();
 
+        Layout layout = this.currentLayout != null ? this.currentLayout : computeLayout(this.width, this.height);
         List<AnvilOptionEntry> filtered = AnvilOptionCatalog.filter(this.activeTab, this.searchQuery);
-        int y = this.listTop + 4;
-        int controlX = this.panelRight - CONTROL_WIDTH - 12;
+        int y = layout.listTop() + 4;
 
         for (AnvilOptionEntry entry : filtered) {
-            AbstractWidget control = createControl(entry, controlX, y);
+            AbstractWidget control = createControl(entry, layout.controlX(), y, layout.controlWidth());
             this.visibleRows.add(new RowBinding(entry, control, y));
             this.addRenderableWidget(control);
             y += ROW_HEIGHT + ROW_GAP;
         }
 
-        this.totalContentHeight = Math.max(0, y - (this.listTop + 4));
+        this.totalContentHeight = Math.max(0, y - (layout.listTop() + 4));
         this.clampScroll();
         this.layoutRowPositions();
     }
 
-    private AbstractWidget createControl(AnvilOptionEntry entry, int x, int y) {
+    private AbstractWidget createControl(AnvilOptionEntry entry, int x, int y, int controlWidth) {
+        Tooltip tooltip = Tooltip.create(
+            Component.translatableWithFallback(AnvilOptionCatalog.optionTooltipKey(entry), entry.tooltip())
+        );
         return switch (entry.kind()) {
             case BOOLEAN -> Button.builder(
-                Component.literal(entry.getBool(this.entryContext) ? "ON" : "OFF"),
+                boolText(entry.getBool(this.entryContext)),
                 b -> {
                     entry.toggleBool(this.entryContext);
-                    b.setMessage(Component.literal(entry.getBool(this.entryContext) ? "ON" : "OFF"));
+                    b.setMessage(boolText(entry.getBool(this.entryContext)));
                 }
-            ).bounds(x, y + 2, CONTROL_WIDTH, 20).tooltip(Component.literal(entry.tooltip())).build();
+            ).bounds(x, y + 2, controlWidth, BUTTON_HEIGHT).tooltip(tooltip).build();
             case ENUM -> Button.builder(
                 Component.literal(entry.getEnumText(this.entryContext)),
                 b -> {
                     entry.cycleEnum(this.entryContext, 1);
                     b.setMessage(Component.literal(entry.getEnumText(this.entryContext)));
                 }
-            ).bounds(x, y + 2, CONTROL_WIDTH, 20).tooltip(Component.literal(entry.tooltip())).build();
-            case INT_SLIDER -> new AbstractSliderButton(
-                x, y + 2, CONTROL_WIDTH, 20,
-                Component.literal(entry.formatInt(this.entryContext)),
-                entry.normalizedInt(this.entryContext)
-            ) {
-                @Override
-                protected void updateMessage() {
-                    this.setMessage(Component.literal(entry.formatInt(entryContext)));
-                }
+            ).bounds(x, y + 2, controlWidth, BUTTON_HEIGHT).tooltip(tooltip).build();
+            case INT_SLIDER -> {
+                AbstractSliderButton slider = new AbstractSliderButton(
+                    x, y + 2, controlWidth, BUTTON_HEIGHT,
+                    Component.literal(entry.formatInt(this.entryContext)),
+                    entry.normalizedInt(this.entryContext)
+                ) {
+                    @Override
+                    protected void updateMessage() {
+                        this.setMessage(Component.literal(entry.formatInt(entryContext)));
+                    }
 
-                @Override
-                protected void applyValue() {
-                    entry.setIntFromNormalized(entryContext, this.value);
-                }
-            };
-            case FLOAT_SLIDER -> new AbstractSliderButton(
-                x, y + 2, CONTROL_WIDTH, 20,
-                Component.literal(entry.formatDouble(this.entryContext)),
-                entry.normalizedDouble(this.entryContext)
-            ) {
-                @Override
-                protected void updateMessage() {
-                    this.setMessage(Component.literal(entry.formatDouble(entryContext)));
-                }
+                    @Override
+                    protected void applyValue() {
+                        entry.setIntFromNormalized(entryContext, this.value);
+                    }
+                };
+                slider.setTooltip(tooltip);
+                yield slider;
+            }
+            case FLOAT_SLIDER -> {
+                AbstractSliderButton slider = new AbstractSliderButton(
+                    x, y + 2, controlWidth, BUTTON_HEIGHT,
+                    Component.literal(entry.formatDouble(this.entryContext)),
+                    entry.normalizedDouble(this.entryContext)
+                ) {
+                    @Override
+                    protected void updateMessage() {
+                        this.setMessage(Component.literal(entry.formatDouble(entryContext)));
+                    }
 
-                @Override
-                protected void applyValue() {
-                    entry.setDoubleFromNormalized(entryContext, this.value);
-                }
-            };
+                    @Override
+                    protected void applyValue() {
+                        entry.setDoubleFromNormalized(entryContext, this.value);
+                    }
+                };
+                slider.setTooltip(tooltip);
+                yield slider;
+            }
         };
     }
 
+    private static Component boolText(boolean value) {
+        return value
+            ? Component.translatableWithFallback("options.on", "ON")
+            : Component.translatableWithFallback("options.off", "OFF");
+    }
+
     private void clampScroll() {
-        int viewport = Math.max(1, this.listBottom - this.listTop);
+        Layout layout = this.currentLayout != null ? this.currentLayout : computeLayout(this.width, this.height);
+        int viewport = Math.max(1, layout.listBottom() - layout.listTop());
         int maxScroll = Math.max(0, this.totalContentHeight - viewport);
         if (this.scrollOffset < 0.0D) {
             this.scrollOffset = 0.0D;
@@ -301,11 +429,14 @@ public final class AnvilVideoSettingsScreen extends Screen {
     }
 
     private void layoutRowPositions() {
+        Layout layout = this.currentLayout != null ? this.currentLayout : computeLayout(this.width, this.height);
         int scroll = (int) Math.round(this.scrollOffset);
         for (RowBinding row : this.visibleRows) {
             int rowY = row.baseY() - scroll;
             row.control().setY(rowY + 2);
-            row.control().setVisible((rowY + ROW_HEIGHT) > this.listTop && rowY < this.listBottom);
+            boolean fullyVisible = rowY >= layout.listTop() && (rowY + ROW_HEIGHT) <= layout.listBottom();
+            row.control().setVisible(fullyVisible);
+            row.control().active = fullyVisible;
         }
     }
 
@@ -326,7 +457,8 @@ public final class AnvilVideoSettingsScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
-        if (mouseY >= this.listTop && mouseY <= this.listBottom) {
+        Layout layout = this.currentLayout != null ? this.currentLayout : computeLayout(this.width, this.height);
+        if (mouseY >= layout.listTop() && mouseY <= layout.listBottom()) {
             this.scrollOffset -= verticalAmount * (ROW_HEIGHT + ROW_GAP);
             this.clampScroll();
             this.layoutRowPositions();
@@ -337,49 +469,68 @@ public final class AnvilVideoSettingsScreen extends Screen {
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics) {
+        Layout layout = this.currentLayout != null ? this.currentLayout : computeLayout(this.width, this.height);
         graphics.fill(0, 0, this.width, this.height, COLOR_BG);
-        graphics.fill(this.panelLeft - 2, this.listTop, this.panelRight + 2, this.listBottom, COLOR_PANEL);
-        graphics.fill(this.panelLeft, HEADER_HEIGHT - 1, this.panelRight, HEADER_HEIGHT, COLOR_ACCENT);
+        graphics.fill(layout.panelLeft() - 2, layout.listTop(), layout.panelRight() + 2, layout.listBottom(), COLOR_PANEL);
+        graphics.fill(layout.panelLeft(), HEADER_HEIGHT - 1, layout.panelRight(), HEADER_HEIGHT, COLOR_ACCENT);
 
         int scroll = (int) Math.round(this.scrollOffset);
         boolean searching = !this.searchQuery.isBlank();
+        int labelX = layout.panelLeft() + 10;
+        int maxLabelWidth = Math.max(40, layout.controlX() - labelX - 6);
 
-        graphics.enableScissor(this.panelLeft, this.listTop, this.panelRight, this.listBottom);
+        graphics.enableScissor(layout.panelLeft(), layout.listTop(), layout.panelRight(), layout.listBottom());
         for (RowBinding row : this.visibleRows) {
             int rowY = row.baseY() - scroll;
-            if ((rowY + ROW_HEIGHT) <= this.listTop || rowY >= this.listBottom) {
+            if ((rowY + ROW_HEIGHT) <= layout.listTop() || rowY >= layout.listBottom()) {
                 continue;
             }
-            graphics.fill(this.panelLeft + 4, rowY, this.panelRight - 4, rowY + ROW_HEIGHT, COLOR_ROW);
-            graphics.text(this.font, row.entry().label(), this.panelLeft + 12, rowY + 8, COLOR_TEXT, true);
+            if (rowY < layout.listTop() || (rowY + ROW_HEIGHT) > layout.listBottom()) {
+                continue;
+            }
+            graphics.fill(layout.panelLeft() + 4, rowY, layout.panelRight() - 4, rowY + ROW_HEIGHT, COLOR_ROW);
+            String fullLabel = Component.translatableWithFallback(
+                AnvilOptionCatalog.optionKey(row.entry()),
+                row.entry().label()
+            ).getString();
+            String drawLabel = this.font.width(fullLabel) > maxLabelWidth
+                ? this.font.plainSubstrByWidth(fullLabel, Math.max(20, maxLabelWidth - 8)) + "..."
+                : fullLabel;
+            graphics.text(this.font, drawLabel, labelX, rowY + 8, COLOR_TEXT, true);
             if (searching) {
-                String tag = "[" + row.entry().tab().displayName() + "]";
-                int tagX = this.panelRight - CONTROL_WIDTH - 20 - this.font.width(tag);
-                if (tagX > this.panelLeft + 150) {
+                String tabLabel = Component.translatableWithFallback(
+                    AnvilOptionCatalog.tabKey(row.entry().tab()),
+                    row.entry().tab().displayName()
+                ).getString();
+                String tag = "[" + tabLabel + "]";
+                int tagW = this.font.width(tag);
+                int tagX = layout.controlX() - 6 - tagW;
+                int drawnLabelRight = labelX + this.font.width(drawLabel) + 6;
+                if (tagX > drawnLabelRight) {
                     graphics.text(this.font, tag, tagX, rowY + 8, COLOR_MUTED, false);
                 }
             }
         }
         if (this.visibleRows.isEmpty()) {
-            String empty = "No matching settings.";
+            Component empty = Component.translatableWithFallback("anvil.video.no_matches", "No matching settings.");
             graphics.text(
                 this.font,
                 empty,
-                this.panelLeft + ((this.panelRight - this.panelLeft) - this.font.width(empty)) / 2,
-                this.listTop + 20,
+                layout.panelLeft() + (layout.panelWidth() - this.font.width(empty)) / 2,
+                layout.listTop() + 20,
                 COLOR_MUTED,
                 false
             );
         }
         graphics.disableScissor();
 
-        int viewport = Math.max(1, this.listBottom - this.listTop);
+        int viewport = Math.max(1, layout.listBottom() - layout.listTop());
         if (this.totalContentHeight > viewport) {
-            int trackX = this.panelRight - 3;
+            int trackX = layout.panelRight() - 3;
             int thumbH = Math.max(16, (int) ((double) viewport * viewport / this.totalContentHeight));
             int maxScroll = Math.max(1, this.totalContentHeight - viewport);
-            int thumbY = this.listTop + (int) ((this.scrollOffset / maxScroll) * (viewport - thumbH));
-            graphics.fill(trackX, this.listTop + 2, trackX + 2, this.listBottom - 2, 0x40FFFFFF);
+            int thumbY = layout.listTop() + (int) ((this.scrollOffset / maxScroll) * (viewport - thumbH));
+            graphics.fill(trackX, layout.listTop() + 2, trackX + 2, layout.listBottom() - 2, 0x40FFFFFF);
             graphics.fill(trackX, thumbY, trackX + 2, thumbY + thumbH, COLOR_ACCENT);
         }
 

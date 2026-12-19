@@ -18,7 +18,31 @@ import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 
 public final class AnvilShaderPackSettingsScreen extends Screen {
-    private static final int ROWS_PER_PAGE = 8;
+    public static final int ROW_HEIGHT = 22;
+    private static final int BUTTON_HEIGHT = 20;
+    private static final int GAP = 4;
+
+    private static final int COLOR_SCROLL_TRACK = 0x40FFFFFF;
+    private static final int COLOR_SCROLL_THUMB = 0xFF3B82F6;
+
+    public record Rect(int x, int y, int width, int height) {}
+
+    public record Layout(
+        int panelLeft,
+        int panelWidth,
+        int titleY,
+        int gridTop,
+        int gridBottom,
+        int visibleRows,
+        int rowsPerPage,
+        int colWidth,
+        int statusY,
+        int footerY,
+        Rect profileRect,
+        Rect resetRect,
+        Rect applyRect,
+        Rect doneRect
+    ) {}
 
     private final Screen parent;
     private final Path packPath;
@@ -28,6 +52,7 @@ public final class AnvilShaderPackSettingsScreen extends Screen {
     private final Map<String, String> overrides;
     private int scrollOffset;
     private String statusText = "";
+    private Layout currentLayout;
 
     public AnvilShaderPackSettingsScreen(Screen parent, Path packPath, String packName) {
         this(parent, packPath, packName, null, null, null);
@@ -41,7 +66,7 @@ public final class AnvilShaderPackSettingsScreen extends Screen {
         ParsedPackOptions parsed,
         Map<String, String> overrides
     ) {
-        super(Component.literal(subScreenName == null ? packName : packName + " - " + subScreenName));
+        super(Component.literal(subScreenName == null ? packName : packName + " / " + subScreenName));
         this.parent = parent;
         this.packPath = packPath;
         this.packName = packName;
@@ -55,7 +80,7 @@ public final class AnvilShaderPackSettingsScreen extends Screen {
                 loaded = AnvilShaderOptionParser.parse(source);
             } catch (IOException e) {
                 loaded = new ParsedPackOptions(Map.of(), List.of(), Map.of(), java.util.Set.of(), Map.of(), Map.of(), Map.of(), Map.of());
-                this.statusText = "Failed to load pack options: " + e.getMessage();
+                this.statusText = Component.translatableWithFallback("anvil.shaders.settings.load_failed", "Failed to load pack options: %s", e.getMessage()).getString();
             }
             this.parsed = loaded;
         }
@@ -69,6 +94,45 @@ public final class AnvilShaderPackSettingsScreen extends Screen {
                 AnvilShaderOptionParser.loadOverrides(AnvilShaderOptionParser.optionConfigPath(gameDir, packName))
             );
         }
+    }
+
+    public static Layout computeLayout(int width, int height, boolean showTopBar) {
+        int panelWidth = Math.min(360, Math.max(200, width - 16));
+        int panelLeft = (width - panelWidth) / 2;
+        int titleY = 8;
+        int topBarY = 22;
+        int gridTop = showTopBar ? 46 : 24;
+        int footerY = height - 24;
+        int statusY = footerY - 14;
+        int gridBottom = Math.max(gridTop + ROW_HEIGHT, statusY - 4);
+        int visibleRows = Math.max(1, (gridBottom - gridTop) / ROW_HEIGHT);
+        int rowsPerPage = visibleRows * 2;
+        int colWidth = (panelWidth - GAP) / 2;
+
+        Rect profileRect = showTopBar ? new Rect(panelLeft, topBarY, colWidth, BUTTON_HEIGHT) : null;
+        Rect resetRect = showTopBar ? new Rect(panelLeft + colWidth + GAP, topBarY, panelWidth - GAP - colWidth, BUTTON_HEIGHT) : null;
+
+        int footerBtnW = Math.min(120, (panelWidth - GAP) / 2);
+        int footerLeft = (width - (footerBtnW * 2 + GAP)) / 2;
+        Rect applyRect = new Rect(footerLeft, footerY, footerBtnW, BUTTON_HEIGHT);
+        Rect doneRect = new Rect(footerLeft + footerBtnW + GAP, footerY, footerBtnW, BUTTON_HEIGHT);
+
+        return new Layout(
+            panelLeft,
+            panelWidth,
+            titleY,
+            gridTop,
+            gridBottom,
+            visibleRows,
+            rowsPerPage,
+            colWidth,
+            statusY,
+            footerY,
+            profileRect,
+            resetRect,
+            applyRect,
+            doneRect
+        );
     }
 
     private Path gameDir() {
@@ -85,45 +149,56 @@ public final class AnvilShaderPackSettingsScreen extends Screen {
 
     @Override
     protected void init() {
-        int centerX = this.width / 2;
+        boolean showTopBar = subScreenName == null;
+        Layout layout = computeLayout(this.width, this.height, showTopBar);
+        this.currentLayout = layout;
         String lang = languageCode();
 
-        if (!parsed.profiles().isEmpty() && subScreenName == null) {
+        if (!parsed.profiles().isEmpty() && showTopBar && layout.profileRect() != null) {
             String activeProfile = parsed.detectActiveProfile(overrides);
-            String label = "Profile: " + parsed.profileLabel(activeProfile, lang);
+            String label = Component.translatableWithFallback(
+                "anvil.shaders.settings.profile",
+                "Profile: %s",
+                parsed.profileLabel(activeProfile, lang)
+            ).getString();
+            Rect pr = layout.profileRect();
             this.addRenderableWidget(
                 Button.builder(Component.literal(label), b -> cycleProfile())
-                    .bounds(centerX - 155, 28, 150, 20)
+                    .bounds(pr.x(), pr.y(), pr.width(), pr.height())
                     .build()
             );
         }
 
-        if (subScreenName == null) {
+        if (showTopBar && layout.resetRect() != null) {
+            Rect rr = layout.resetRect();
             this.addRenderableWidget(
-                Button.builder(Component.literal("Reset to Pack Defaults"), b -> {
-                    overrides.clear();
-                    this.statusText = "Reset to defaults (Apply to save)";
-                    this.rebuildWidgets();
-                }).bounds(centerX + 5, 28, 150, 20).build()
+                Button.builder(
+                    Component.translatableWithFallback("anvil.shaders.settings.reset", "Reset Defaults"),
+                    b -> {
+                        overrides.clear();
+                        this.statusText = Component.translatableWithFallback("anvil.shaders.settings.reset_status", "Reset to defaults (Apply to save)").getString();
+                        this.rebuildWidgets();
+                    }
+                ).bounds(rr.x(), rr.y(), rr.width(), rr.height()).build()
             );
         }
 
         List<String> entries = currentEntries();
-        int maxOffset = Math.max(0, entries.size() - ROWS_PER_PAGE);
+        int maxOffset = Math.max(0, entries.size() - layout.rowsPerPage());
         scrollOffset = Math.clamp(scrollOffset, 0, maxOffset);
 
-        int topY = 56;
-        int colWidth = 152;
-        int rowHeight = 23;
+        int colW = entries.size() > layout.rowsPerPage()
+            ? (layout.panelWidth() - GAP - 6) / 2
+            : layout.colWidth();
 
-        int endIdx = Math.min(entries.size(), scrollOffset + ROWS_PER_PAGE);
+        int endIdx = Math.min(entries.size(), scrollOffset + layout.rowsPerPage());
         for (int i = scrollOffset; i < endIdx; i++) {
             String token = entries.get(i);
             int local = i - scrollOffset;
             int col = local % 2;
             int row = local / 2;
-            int x = centerX - 155 + col * (colWidth + 6);
-            int y = topY + row * rowHeight;
+            int x = layout.panelLeft() + col * (colW + GAP);
+            int y = layout.gridTop() + row * ROW_HEIGHT;
 
             if (token.startsWith("[") && token.endsWith("]") && token.length() > 2) {
                 String subName = token.substring(1, token.length() - 1);
@@ -133,7 +208,7 @@ public final class AnvilShaderPackSettingsScreen extends Screen {
                         this.minecraft.gui.setScreen(
                             new AnvilShaderPackSettingsScreen(this, packPath, packName, subName, parsed, overrides)
                         )
-                    ).bounds(x, y, colWidth, 20).build()
+                    ).bounds(x, y, colW, BUTTON_HEIGHT).build()
                 );
                 continue;
             }
@@ -156,8 +231,8 @@ public final class AnvilShaderPackSettingsScreen extends Screen {
                 AbstractSliderButton slider = new AbstractSliderButton(
                     x,
                     y,
-                    colWidth,
-                    20,
+                    colW,
+                    BUTTON_HEIGHT,
                     Component.literal(displayName + ": " + valLabel),
                     norm
                 ) {
@@ -188,7 +263,7 @@ public final class AnvilShaderPackSettingsScreen extends Screen {
                         cycleOptionValue(opt, effective);
                         this.rebuildWidgets();
                     }
-                ).bounds(x, y, colWidth, 20);
+                ).bounds(x, y, colW, BUTTON_HEIGHT);
                 if (tooltip != null) {
                     builder.tooltip(tooltip);
                 }
@@ -196,15 +271,17 @@ public final class AnvilShaderPackSettingsScreen extends Screen {
             }
         }
 
-        int footerY = this.height - 28;
+        Rect applyRect = layout.applyRect();
         this.addRenderableWidget(
-            Button.builder(Component.literal("Apply"), b -> saveAndReload())
-                .bounds(centerX - 104, footerY, 100, 20)
-                .build()
+            Button.builder(
+                Component.translatableWithFallback("anvil.gui.apply", "Apply"),
+                b -> saveAndReload()
+            ).bounds(applyRect.x(), applyRect.y(), applyRect.width(), applyRect.height()).build()
         );
+        Rect doneRect = layout.doneRect();
         this.addRenderableWidget(
             Button.builder(subScreenName == null ? CommonComponents.GUI_DONE : CommonComponents.GUI_BACK, b -> onClose())
-                .bounds(centerX + 4, footerY, 100, 20)
+                .bounds(doneRect.x(), doneRect.y(), doneRect.width(), doneRect.height())
                 .build()
         );
     }
@@ -231,7 +308,7 @@ public final class AnvilShaderPackSettingsScreen extends Screen {
         if (values != null) {
             overrides.putAll(values);
         }
-        this.statusText = "Profile: " + nextName + " (Apply to save)";
+        this.statusText = Component.translatableWithFallback("anvil.shaders.settings.profile_pending", "Profile: %s (Apply to save)", nextName).getString();
         this.rebuildWidgets();
     }
 
@@ -253,16 +330,17 @@ public final class AnvilShaderPackSettingsScreen extends Screen {
         try {
             AnvilShaderOptionParser.saveOverrides(cfgPath, overrides);
             AnvilShaderPipelineController.reloadActivePack(gameDir());
-            this.statusText = "Saved & applied";
+            this.statusText = Component.translatableWithFallback("anvil.shaders.settings.saved", "Saved & applied").getString();
         } catch (IOException e) {
-            this.statusText = "Save failed: " + e.getMessage();
+            this.statusText = Component.translatableWithFallback("anvil.shaders.settings.save_failed", "Save failed: %s", e.getMessage()).getString();
         }
     }
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-        int maxOffset = Math.max(0, currentEntries().size() - ROWS_PER_PAGE);
-        if (maxOffset > 0) {
+        Layout layout = this.currentLayout != null ? this.currentLayout : computeLayout(this.width, this.height, subScreenName == null);
+        int maxOffset = Math.max(0, currentEntries().size() - layout.rowsPerPage());
+        if (maxOffset > 0 && mouseY >= layout.gridTop() && mouseY <= layout.gridBottom()) {
             int next = Math.clamp(scrollOffset - (int) Math.signum(scrollY) * 2, 0, maxOffset);
             if (next != scrollOffset) {
                 scrollOffset = next;
@@ -275,10 +353,37 @@ public final class AnvilShaderPackSettingsScreen extends Screen {
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics) {
+        Layout layout = this.currentLayout != null ? this.currentLayout : computeLayout(this.width, this.height, subScreenName == null);
         super.extractRenderState(graphics);
-        graphics.centeredText(this.font, this.title, this.width / 2, 12, 0xFFFFFFFF);
+        String titleStr = this.font.plainSubstrByWidth(this.title.getString(), Math.max(60, layout.panelWidth() - 48));
+        graphics.centeredText(this.font, Component.literal(titleStr), this.width / 2, layout.titleY(), 0xFFFFFFFF);
+
+        List<String> entries = currentEntries();
+        int maxOffset = Math.max(0, entries.size() - layout.rowsPerPage());
+        if (maxOffset > 0) {
+            int totalPages = (entries.size() + layout.rowsPerPage() - 1) / layout.rowsPerPage();
+            int currentPage = (scrollOffset / layout.rowsPerPage()) + 1;
+            String pageText = currentPage + "/" + totalPages;
+            graphics.text(
+                this.font,
+                pageText,
+                layout.panelLeft() + layout.panelWidth() - this.font.width(pageText),
+                layout.titleY(),
+                0xFF9CA3AF,
+                false
+            );
+            int trackX = layout.panelLeft() + layout.panelWidth() - 3;
+            int trackTop = layout.gridTop();
+            int trackHeight = Math.max(12, layout.visibleRows() * ROW_HEIGHT - 2);
+            int thumbH = Math.max(12, (trackHeight * layout.rowsPerPage()) / entries.size());
+            int thumbY = trackTop + (scrollOffset * (trackHeight - thumbH)) / maxOffset;
+            graphics.fill(trackX, trackTop, trackX + 2, trackTop + trackHeight, COLOR_SCROLL_TRACK);
+            graphics.fill(trackX, thumbY, trackX + 2, thumbY + thumbH, COLOR_SCROLL_THUMB);
+        }
+
         if (!statusText.isEmpty()) {
-            graphics.centeredText(this.font, Component.literal(statusText), this.width / 2, this.height - 44, 0xFFCCCCCC);
+            String trimmed = this.font.plainSubstrByWidth(statusText, Math.max(40, this.width - 20));
+            graphics.centeredText(this.font, Component.literal(trimmed), this.width / 2, layout.statusY(), 0xFFCCCCCC);
         }
     }
 

@@ -1,5 +1,6 @@
 package dev.itsuki.anvil.client.shader;
 
+import dev.itsuki.anvil.client.shader.AnvilShaderPipelineController.PipelineStatus;
 import dev.itsuki.anvil.config.AnvilConfig;
 import dev.itsuki.anvil.config.AnvilConfigHolder;
 import java.io.IOException;
@@ -22,18 +23,108 @@ import net.minecraft.util.Util;
 public final class AnvilShaderPacksScreen extends Screen {
     private static final int MIN_SHADOW_DIST = 16;
     private static final int MAX_SHADOW_DIST = 512;
-    private static final int ROW_HEIGHT = 22;
-    private static final int VISIBLE_PACK_ROWS = 6;
+    public static final int ROW_HEIGHT = 22;
+    private static final int BUTTON_HEIGHT = 20;
+    private static final int GAP = 4;
+
+    private static final int COLOR_SCROLL_TRACK = 0x40FFFFFF;
+    private static final int COLOR_SCROLL_THUMB = 0xFF3B82F6;
+    private static final int COLOR_HINT = 0xFF9CA3AF;
+
+    public record Rect(int x, int y, int width, int height) {}
+
+    public record Layout(
+        int panelLeft,
+        int panelWidth,
+        int titleY,
+        int listTop,
+        int listBottom,
+        int visibleRows,
+        int controlsY,
+        int actionY,
+        int statusY,
+        int footerY,
+        Rect toggleRect,
+        Rect shadowSliderRect,
+        Rect openFolderRect,
+        Rect settingsRect,
+        Rect reloadRect,
+        Rect applyRect,
+        Rect doneRect
+    ) {}
 
     private final Screen parent;
     private final List<String> availablePacks = new ArrayList<>();
     private int scrollOffset;
-    private String selectedPackName = "";
+    private String selectedPackName;
     private String statusText = "";
+    private Layout currentLayout;
 
     public AnvilShaderPacksScreen(Screen parent) {
-        super(Component.literal("Shader Packs"));
+        super(Component.translatableWithFallback("anvil.shaders.title", "Shader Packs"));
         this.parent = parent;
+        this.selectedPackName = AnvilConfigHolder.get().selectedShaderpack();
+        refreshStatusFromController();
+    }
+
+    public static Layout computeLayout(int width, int height) {
+        int panelWidth = Math.min(360, Math.max(200, width - 16));
+        int panelLeft = (width - panelWidth) / 2;
+        int titleY = 8;
+        int headerH = 26;
+        int footerY = height - 24;
+        int statusY = footerY - 14;
+        int actionY = statusY - 22;
+        int controlsY = actionY - 24;
+        int listTop = headerH;
+        int listBottom = Math.max(listTop + ROW_HEIGHT, controlsY - 4);
+        int visibleRows = Math.max(1, (listBottom - listTop) / ROW_HEIGHT);
+
+        int toggleW = (panelWidth - GAP) / 2;
+        int sliderW = panelWidth - GAP - toggleW;
+        Rect toggleRect = new Rect(panelLeft, controlsY, toggleW, BUTTON_HEIGHT);
+        Rect shadowSliderRect = new Rect(panelLeft + toggleW + GAP, controlsY, sliderW, BUTTON_HEIGHT);
+
+        int actionInner = panelWidth - GAP * 2;
+        int openW = (actionInner * 30) / 100;
+        int reloadW = (actionInner * 22) / 100;
+        int settingsW = actionInner - openW - reloadW;
+        Rect openFolderRect = new Rect(panelLeft, actionY, openW, BUTTON_HEIGHT);
+        Rect settingsRect = new Rect(panelLeft + openW + GAP, actionY, settingsW, BUTTON_HEIGHT);
+        Rect reloadRect = new Rect(panelLeft + openW + GAP + settingsW + GAP, actionY, reloadW, BUTTON_HEIGHT);
+
+        int footerBtnW = Math.min(120, (panelWidth - GAP) / 2);
+        int footerLeft = (width - (footerBtnW * 2 + GAP)) / 2;
+        Rect applyRect = new Rect(footerLeft, footerY, footerBtnW, BUTTON_HEIGHT);
+        Rect doneRect = new Rect(footerLeft + footerBtnW + GAP, footerY, footerBtnW, BUTTON_HEIGHT);
+
+        return new Layout(
+            panelLeft,
+            panelWidth,
+            titleY,
+            listTop,
+            listBottom,
+            visibleRows,
+            controlsY,
+            actionY,
+            statusY,
+            footerY,
+            toggleRect,
+            shadowSliderRect,
+            openFolderRect,
+            settingsRect,
+            reloadRect,
+            applyRect,
+            doneRect
+        );
+    }
+
+    public String selectedPackName() {
+        return selectedPackName;
+    }
+
+    public void selectPackForTest(String packName) {
+        this.selectedPackName = packName != null ? packName : "";
     }
 
     private Path gameDir() {
@@ -46,67 +137,117 @@ public final class AnvilShaderPacksScreen extends Screen {
         return gameDir().resolve("shaderpacks");
     }
 
+    private void refreshStatusFromController() {
+        PipelineStatus status = AnvilShaderPipelineController.status();
+        if (status == PipelineStatus.FALLBACK_UNSUPPORTED) {
+            String reason = AnvilShaderPipelineController.fallbackReason();
+            this.statusText = (reason != null && !reason.isBlank())
+                ? reason
+                : status.name();
+        } else if (status == PipelineStatus.ACTIVE_PACK) {
+            String active = AnvilConfigHolder.get().selectedShaderpack();
+            this.statusText = active.isEmpty() ? "" : active;
+        } else if (status == PipelineStatus.YIELDED_CONFLICT) {
+            this.statusText = status.name();
+        } else {
+            this.statusText = "";
+        }
+    }
+
+    private static String formatPackLabel(String entry, String selected, String active, boolean shadersEnabled) {
+        String display = entry.isEmpty()
+            ? Component.translatableWithFallback("anvil.shaders.off", "(Off)").getString()
+            : entry;
+        boolean isSelected = entry.equals(selected);
+        boolean isActive = entry.equals(active) && (entry.isEmpty() || shadersEnabled);
+        if (isSelected && isActive) {
+            return "> * " + display + " * <";
+        }
+        if (isSelected) {
+            return "> " + display + " <";
+        }
+        if (isActive) {
+            return "* " + display;
+        }
+        return display;
+    }
+
     @Override
     protected void init() {
         AnvilConfig cfg = AnvilConfigHolder.get();
-        this.selectedPackName = cfg.selectedShaderpack();
+        if (this.selectedPackName == null) {
+            this.selectedPackName = cfg.selectedShaderpack();
+        }
         refreshPackList();
 
-        int centerX = this.width / 2;
-        int listLeft = centerX - 155;
-        int listWidth = 310;
-        int listTop = 36;
+        Layout layout = computeLayout(this.width, this.height);
+        this.currentLayout = layout;
 
-        int maxOffset = Math.max(0, availablePacks.size() - VISIBLE_PACK_ROWS);
+        int maxOffset = Math.max(0, availablePacks.size() - layout.visibleRows());
         scrollOffset = Math.clamp(scrollOffset, 0, maxOffset);
 
-        for (int i = 0; i < VISIBLE_PACK_ROWS; i++) {
+        int listWidth = availablePacks.size() > layout.visibleRows()
+            ? layout.panelWidth() - 6
+            : layout.panelWidth();
+
+        for (int i = 0; i < layout.visibleRows(); i++) {
             int idx = scrollOffset + i;
             if (idx >= availablePacks.size()) {
                 break;
             }
             String entry = availablePacks.get(idx);
-            String display = entry.isEmpty() ? "(Off)" : entry;
-            if (entry.equals(selectedPackName)) {
-                display = "> " + display + " <";
-            }
-            int rowY = listTop + i * ROW_HEIGHT;
+            String display = formatPackLabel(entry, this.selectedPackName, cfg.selectedShaderpack(), cfg.shadersEnabled());
+            int rowY = layout.listTop() + i * ROW_HEIGHT;
             this.addRenderableWidget(
                 Button.builder(Component.literal(display), b -> {
                     this.selectedPackName = entry;
                     this.rebuildWidgets();
-                }).bounds(listLeft, rowY, listWidth, 20).build()
+                }).bounds(layout.panelLeft(), rowY, listWidth, BUTTON_HEIGHT).build()
             );
         }
 
-        int controlsY = listTop + VISIBLE_PACK_ROWS * ROW_HEIGHT + 8;
-
+        Rect toggleRect = layout.toggleRect();
         this.addRenderableWidget(
             Button.builder(
-                Component.literal("Shaders: " + (cfg.shadersEnabled() ? "ON" : "OFF")),
+                Component.translatableWithFallback(
+                    cfg.shadersEnabled() ? "anvil.shaders.toggle.on" : "anvil.shaders.toggle.off",
+                    "Shaders: " + (cfg.shadersEnabled() ? "ON" : "OFF")
+                ),
                 b -> {
-                    AnvilConfig next = AnvilConfigHolder.updateAndSave(c -> c.toBuilder().shadersEnabled(!c.shadersEnabled()).build());
+                    AnvilConfig next = AnvilConfigHolder.updateAndSave(
+                        c -> c.toBuilder().shadersEnabled(!c.shadersEnabled()).build()
+                    );
                     AnvilShaderPipelineController.applyConfigAndReload(gameDir());
-                    this.statusText = next.shadersEnabled() ? "Shaders enabled" : "Shaders disabled";
+                    refreshStatusFromController();
+                    if (this.statusText.isEmpty()) {
+                        this.statusText = next.shadersEnabled()
+                            ? Component.translatableWithFallback("anvil.shaders.status.enabled", "Shaders enabled").getString()
+                            : Component.translatableWithFallback("anvil.shaders.status.disabled", "Shaders disabled").getString();
+                    }
                     this.rebuildWidgets();
                 }
-            ).bounds(centerX - 155, controlsY, 150, 20).build()
+            ).bounds(toggleRect.x(), toggleRect.y(), toggleRect.width(), toggleRect.height()).build()
         );
 
+        Rect sliderRect = layout.shadowSliderRect();
         double sliderNorm = (double) (cfg.maxShadowDistance() - MIN_SHADOW_DIST) / (double) (MAX_SHADOW_DIST - MIN_SHADOW_DIST);
         this.addRenderableWidget(
             new AbstractSliderButton(
-                centerX + 5,
-                controlsY,
-                150,
-                20,
-                Component.literal("Shadow Dist: " + cfg.maxShadowDistance()),
+                sliderRect.x(),
+                sliderRect.y(),
+                sliderRect.width(),
+                sliderRect.height(),
+                Component.translatableWithFallback(
+                    "anvil.shaders.shadow_dist",
+                    "Shadow: %d",
+                    cfg.maxShadowDistance()
+                ),
                 Math.clamp(sliderNorm, 0.0, 1.0)
             ) {
                 @Override
                 protected void updateMessage() {
                     int dist = MIN_SHADOW_DIST + (int) Math.round(this.value * (MAX_SHADOW_DIST - MIN_SHADOW_DIST));
-                    this.setMessage(Component.literal("Shadow Dist: " + dist));
+                    this.setMessage(Component.translatableWithFallback("anvil.shaders.shadow_dist", "Shadow: %d", dist));
                 }
 
                 @Override
@@ -117,42 +258,75 @@ public final class AnvilShaderPacksScreen extends Screen {
             }
         );
 
-
-        int actionY = controlsY + 26;
+        Rect openRect = layout.openFolderRect();
         this.addRenderableWidget(
-            Button.builder(Component.literal("Open Folder"), b -> openShaderpacksFolder())
-                .bounds(centerX - 155, actionY, 98, 20)
-                .build()
-        );
-        this.addRenderableWidget(
-            Button.builder(Component.literal("Shader Pack Settings..."), b -> openPackSettings())
-                .bounds(centerX - 52, actionY, 152, 20)
-                .build()
-        );
-        this.addRenderableWidget(
-            Button.builder(Component.literal("Reload"), b -> {
-                AnvilShaderPipelineController.reloadActivePack(gameDir());
-                this.statusText = "Status: " + AnvilShaderPipelineController.status();
-            }).bounds(centerX + 105, actionY, 50, 20).build()
+            Button.builder(
+                Component.translatableWithFallback("anvil.shaders.open_folder", "Folder"),
+                b -> openShaderpacksFolder()
+            ).bounds(openRect.x(), openRect.y(), openRect.width(), openRect.height()).build()
         );
 
-        int footerY = this.height - 28;
+        Rect settingsRect = layout.settingsRect();
         this.addRenderableWidget(
-            Button.builder(Component.literal("Apply"), b -> {
-                AnvilConfigHolder.updateAndSave(c -> c.toBuilder()
-                    .selectedShaderpack(selectedPackName)
-                    .shadersEnabled(!selectedPackName.isEmpty() && c.shadersEnabled())
-                    .build());
-                AnvilShaderPipelineController.applyConfigAndReload(gameDir());
-                this.statusText = "Status: " + AnvilShaderPipelineController.status();
-            }).bounds(centerX - 104, footerY, 100, 20).build()
+            Button.builder(
+                Component.translatableWithFallback("anvil.shaders.settings", "Pack Settings..."),
+                b -> openPackSettings()
+            ).bounds(settingsRect.x(), settingsRect.y(), settingsRect.width(), settingsRect.height()).build()
         );
 
+        Rect reloadRect = layout.reloadRect();
+        this.addRenderableWidget(
+            Button.builder(
+                Component.translatableWithFallback("anvil.shaders.reload", "Reload"),
+                b -> {
+                    AnvilShaderPipelineController.reloadActivePack(gameDir());
+                    refreshStatusFromController();
+                    this.rebuildWidgets();
+                }
+            ).bounds(reloadRect.x(), reloadRect.y(), reloadRect.width(), reloadRect.height()).build()
+        );
+
+        Rect applyRect = layout.applyRect();
+        this.addRenderableWidget(
+            Button.builder(
+                Component.translatableWithFallback("anvil.gui.apply", "Apply"),
+                b -> {
+                    boolean enable = this.selectedPackName != null && !this.selectedPackName.isEmpty();
+                    AnvilConfigHolder.updateAndSave(c -> c.toBuilder()
+                        .selectedShaderpack(this.selectedPackName != null ? this.selectedPackName : "")
+                        .shadersEnabled(enable)
+                        .build());
+                    AnvilShaderPipelineController.applyConfigAndReload(gameDir());
+                    refreshStatusFromController();
+                    this.rebuildWidgets();
+                }
+            ).bounds(applyRect.x(), applyRect.y(), applyRect.width(), applyRect.height()).build()
+        );
+
+        Rect doneRect = layout.doneRect();
         this.addRenderableWidget(
             Button.builder(CommonComponents.GUI_DONE, b -> onClose())
-                .bounds(centerX + 4, footerY, 100, 20)
+                .bounds(doneRect.x(), doneRect.y(), doneRect.width(), doneRect.height())
                 .build()
         );
+    }
+
+    public static boolean isShaderpackDirectory(Path dir) {
+        if (!Files.isDirectory(dir)) {
+            return false;
+        }
+        if (Files.isDirectory(dir.resolve("shaders")) || Files.isRegularFile(dir.resolve("shaders.properties"))) {
+            return true;
+        }
+        try (Stream<Path> children = Files.list(dir)) {
+            List<Path> subDirs = children.filter(Files::isDirectory).limit(2).toList();
+            if (subDirs.size() == 1) {
+                Path child = subDirs.get(0);
+                return Files.isDirectory(child.resolve("shaders")) || Files.isRegularFile(child.resolve("shaders.properties"));
+            }
+        } catch (IOException ignored) {
+        }
+        return false;
     }
 
     private void refreshPackList() {
@@ -168,10 +342,7 @@ public final class AnvilShaderPacksScreen extends Screen {
                     if (Files.isRegularFile(p)) {
                         return p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".zip");
                     }
-                    if (Files.isDirectory(p)) {
-                        return Files.isDirectory(p.resolve("shaders")) || Files.isRegularFile(p.resolve("shaders.properties"));
-                    }
-                    return false;
+                    return isShaderpackDirectory(p);
                 })
                 .map(p -> p.getFileName().toString())
                 .sorted(Comparator.naturalOrder())
@@ -182,16 +353,16 @@ public final class AnvilShaderPacksScreen extends Screen {
     }
 
     private void openPackSettings() {
-        String target = !selectedPackName.isEmpty()
+        String target = (selectedPackName != null && !selectedPackName.isEmpty())
             ? selectedPackName
             : AnvilConfigHolder.get().selectedShaderpack();
         if (target == null || target.isEmpty()) {
-            this.statusText = "Select a shaderpack first";
+            this.statusText = Component.translatableWithFallback("anvil.shaders.status.select_first", "Select a shaderpack first").getString();
             return;
         }
         Path packPath = shaderpacksDir().resolve(target);
         if (!Files.exists(packPath)) {
-            this.statusText = "Pack not found: " + target;
+            this.statusText = Component.translatableWithFallback("anvil.shaders.status.not_found", "Pack not found: %s", target).getString();
             return;
         }
         this.minecraft.gui.setScreen(new AnvilShaderPackSettingsScreen(this, packPath, target));
@@ -211,7 +382,7 @@ public final class AnvilShaderPacksScreen extends Screen {
                 new ProcessBuilder("xdg-open", pathStr).start();
             }
         } catch (IOException e) {
-            this.statusText = "Could not open folder: " + e.getMessage();
+            this.statusText = Component.translatableWithFallback("anvil.shaders.status.open_failed", "Could not open folder: %s", e.getMessage()).getString();
         }
     }
 
@@ -229,18 +400,17 @@ public final class AnvilShaderPacksScreen extends Screen {
                 }
                 String name = src.getFileName().toString();
                 boolean isZip = Files.isRegularFile(src) && name.toLowerCase(Locale.ROOT).endsWith(".zip");
-                boolean isPackDir = Files.isDirectory(src)
-                    && (Files.isDirectory(src.resolve("shaders")) || Files.isRegularFile(src.resolve("shaders.properties")));
+                boolean isPackDir = isShaderpackDirectory(src);
                 if (isZip) {
                     Files.copy(src, dir.resolve(name), StandardCopyOption.REPLACE_EXISTING);
                 } else if (isPackDir) {
                     copyDirectory(src, dir.resolve(name));
                 }
             }
-            this.statusText = "Imported shaderpack(s)";
+            this.statusText = Component.translatableWithFallback("anvil.shaders.status.imported", "Imported shaderpack(s)").getString();
             this.rebuildWidgets();
         } catch (IOException e) {
-            this.statusText = "Import failed: " + e.getMessage();
+            this.statusText = Component.translatableWithFallback("anvil.shaders.status.import_failed", "Import failed: %s", e.getMessage()).getString();
         }
     }
 
@@ -262,8 +432,9 @@ public final class AnvilShaderPacksScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-        int maxOffset = Math.max(0, availablePacks.size() - VISIBLE_PACK_ROWS);
-        if (maxOffset > 0) {
+        Layout layout = this.currentLayout != null ? this.currentLayout : computeLayout(this.width, this.height);
+        int maxOffset = Math.max(0, availablePacks.size() - layout.visibleRows());
+        if (maxOffset > 0 && mouseY >= layout.listTop() && mouseY <= layout.listBottom()) {
             int next = Math.clamp(scrollOffset - (int) Math.signum(scrollY), 0, maxOffset);
             if (next != scrollOffset) {
                 scrollOffset = next;
@@ -276,10 +447,33 @@ public final class AnvilShaderPacksScreen extends Screen {
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics) {
+        Layout layout = this.currentLayout != null ? this.currentLayout : computeLayout(this.width, this.height);
         super.extractRenderState(graphics);
-        graphics.centeredText(this.font, this.title, this.width / 2, 14, 0xFFFFFFFF);
+        graphics.centeredText(this.font, this.title, this.width / 2, layout.titleY(), 0xFFFFFFFF);
+
+        int maxOffset = Math.max(0, availablePacks.size() - layout.visibleRows());
+        if (maxOffset > 0) {
+            int trackX = layout.panelLeft() + layout.panelWidth() - 3;
+            int trackTop = layout.listTop();
+            int trackHeight = Math.max(12, layout.visibleRows() * ROW_HEIGHT - 2);
+            int thumbH = Math.max(12, (trackHeight * layout.visibleRows()) / availablePacks.size());
+            int thumbY = trackTop + (scrollOffset * (trackHeight - thumbH)) / maxOffset;
+            graphics.fill(trackX, trackTop, trackX + 2, trackTop + trackHeight, COLOR_SCROLL_TRACK);
+            graphics.fill(trackX, thumbY, trackX + 2, thumbY + thumbH, COLOR_SCROLL_THUMB);
+        }
+
+        int listUsedBottom = layout.listTop() + Math.min(availablePacks.size(), layout.visibleRows()) * ROW_HEIGHT;
+        if (layout.listBottom() - listUsedBottom >= 12) {
+            Component hint = Component.translatableWithFallback("anvil.shaders.drop_hint", "Drop .zip shaderpacks here");
+            graphics.centeredText(this.font, hint, this.width / 2, listUsedBottom + 2, COLOR_HINT);
+        }
+
         if (!statusText.isEmpty()) {
-            graphics.centeredText(this.font, Component.literal(statusText), this.width / 2, this.height - 44, 0xFFCCCCCC);
+            String trimmed = this.font.plainSubstrByWidth(statusText, Math.max(40, this.width - 20));
+            int color = AnvilShaderPipelineController.status() == PipelineStatus.FALLBACK_UNSUPPORTED
+                ? 0xFFFF8888
+                : 0xFFCCCCCC;
+            graphics.centeredText(this.font, Component.literal(trimmed), this.width / 2, layout.statusY(), color);
         }
     }
 
