@@ -57,12 +57,16 @@ public abstract class VideoSettingsScreenMixin extends Screen {
         if (!hasExternalVideo && !AnvilGuiBridge.isForcingVanillaVideoSettings()) {
             return;
         }
+        int btnW = Math.min(100, Math.max(72, this.width / 4));
         this.addRenderableWidget(
-            Button.builder(Component.literal("Anvil Settings..."), b -> {
-                if (this.minecraft != null) {
-                    this.minecraft.gui.setScreen(new AnvilVideoSettingsScreen(this, this.minecraft, this.options));
+            Button.builder(
+                Component.translatableWithFallback("anvil.gui.anvil_settings", "Anvil Settings..."),
+                b -> {
+                    if (this.minecraft != null) {
+                        this.minecraft.gui.setScreen(new AnvilVideoSettingsScreen(this, this.minecraft, this.options));
+                    }
                 }
-            }).bounds(this.width - 108, 6, 100, 20).build()
+            ).bounds(this.width - btnW - 8, 6, btnW, 20).build()
         );
     }
 }

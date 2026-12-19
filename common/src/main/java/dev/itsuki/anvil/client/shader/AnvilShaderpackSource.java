@@ -35,6 +35,7 @@ public final class AnvilShaderpackSource {
     private final byte[] blobUtf8;
     private final Map<String, byte[]> langFiles;
     private final Map<String, byte[]> textureFiles;
+    private volatile AnvilShaderOptionParser.ParsedPackOptions cachedOptions;
 
     private AnvilShaderpackSource(
         String packName,
@@ -270,6 +271,14 @@ public final class AnvilShaderpackSource {
 
     public Map<String, byte[]> textureFiles() {
         return textureFiles;
+    }
+
+    public AnvilShaderOptionParser.ParsedPackOptions cachedOptions() {
+        return cachedOptions;
+    }
+
+    public void setCachedOptions(AnvilShaderOptionParser.ParsedPackOptions parsed) {
+        this.cachedOptions = parsed;
     }
 
     public byte[] findTextureBytes(String rawPath) {

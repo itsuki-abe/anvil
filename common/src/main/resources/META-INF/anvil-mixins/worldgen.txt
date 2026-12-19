@@ -1,4 +1,5 @@
 worldgen.GradientNoiseAccessor
 worldgen.PerlinNoiseMixin
 worldgen.SmearedPerlinNoiseAccessor
+worldgen.ChunkMapViewDistanceMixin
 worldgen.SmearedPerlinNoiseMixin

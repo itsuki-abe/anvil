@@ -25,8 +25,10 @@ public final class AnvilConfig {
         .disableHtmlEscaping()
         .create();
 
+    public static final int CURRENT_CONFIG_VERSION = 2;
     private static final AnvilConfig DEFAULTS = new Builder().build();
 
+    private final int configVersion;
     private final boolean showFpsOverlay;
     private final boolean showCoordinatesOverlay;
     private final boolean renderClouds;
@@ -78,6 +80,7 @@ public final class AnvilConfig {
     private final int miscActivationRange;
 
     private AnvilConfig(Builder b) {
+        this.configVersion = Math.max(0, b.configVersion);
         this.showFpsOverlay = b.showFpsOverlay;
         this.showCoordinatesOverlay = b.showCoordinatesOverlay;
         this.renderClouds = b.renderClouds;
@@ -88,7 +91,7 @@ public final class AnvilConfig {
         this.cullInteriorLeaves = b.cullInteriorLeaves;
 
         this.chunkUpdateThreads = Math.clamp(b.chunkUpdateThreads, 0, 32);
-        this.deferChunkUpdates = b.deferChunkUpdates != null ? b.deferChunkUpdates : DeferMode.NEVER;
+        this.deferChunkUpdates = b.deferChunkUpdates != null ? b.deferChunkUpdates : DeferMode.ALWAYS;
         this.useBlockFaceCulling = b.useBlockFaceCulling;
         this.useFogOcclusion = b.useFogOcclusion;
         this.useEntityCulling = b.useEntityCulling;
@@ -133,6 +136,36 @@ public final class AnvilConfig {
         return DEFAULTS;
     }
 
+    public static boolean needsMigration(String json) {
+        if (json == null || json.isBlank()) {
+            return false;
+        }
+        try {
+            JsonElement parsed = JsonParser.parseString(json);
+            if (!parsed.isJsonObject()) {
+                return false;
+            }
+            return readInt(parsed.getAsJsonObject(), "configVersion", 0) < CURRENT_CONFIG_VERSION;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    public static int resolveChunkUpdateThreads(int configured, int availableProcessors) {
+        if (configured > 0) {
+            return configured;
+        }
+        int cpus = Math.max(1, availableProcessors);
+        if (cpus >= 8) {
+            return Math.max(2, cpus - 4);
+        }
+        return 0;
+    }
+
+    public int configVersion() {
+        return configVersion;
+    }
+
     public static Builder builder() {
         return new Builder();
     }
@@ -160,6 +193,8 @@ public final class AnvilConfig {
         JsonObject obj = parsed.getAsJsonObject();
         Builder b = defaults().toBuilder();
 
+        int parsedVersion = readInt(obj, "configVersion", 0);
+        b.configVersion = Math.max(parsedVersion, CURRENT_CONFIG_VERSION);
         b.showFpsOverlay = readBoolean(obj, "showFpsOverlay", b.showFpsOverlay);
         b.showCoordinatesOverlay = readBoolean(obj, "showCoordinatesOverlay", b.showCoordinatesOverlay);
         b.renderClouds = readBoolean(obj, "renderClouds", b.renderClouds);
@@ -171,6 +206,9 @@ public final class AnvilConfig {
 
         b.chunkUpdateThreads = readInt(obj, "chunkUpdateThreads", b.chunkUpdateThreads);
         b.deferChunkUpdates = readEnum(obj, "deferChunkUpdates", DeferMode.class, b.deferChunkUpdates);
+        if (parsedVersion < CURRENT_CONFIG_VERSION && b.deferChunkUpdates == DeferMode.NEVER) {
+            b.deferChunkUpdates = DeferMode.ALWAYS;
+        }
         b.useBlockFaceCulling = readBoolean(obj, "useBlockFaceCulling", b.useBlockFaceCulling);
         b.useFogOcclusion = readBoolean(obj, "useFogOcclusion", b.useFogOcclusion);
         b.useEntityCulling = readBoolean(obj, "useEntityCulling", b.useEntityCulling);
@@ -458,7 +496,8 @@ public final class AnvilConfig {
         if (!(o instanceof AnvilConfig that)) {
             return false;
         }
-        return showFpsOverlay == that.showFpsOverlay
+        return configVersion == that.configVersion
+            && showFpsOverlay == that.showFpsOverlay
             && showCoordinatesOverlay == that.showCoordinatesOverlay
             && renderClouds == that.renderClouds
             && cloudHeightOffset == that.cloudHeightOffset
@@ -508,6 +547,7 @@ public final class AnvilConfig {
     @Override
     public int hashCode() {
         return Objects.hash(
+            configVersion,
             showFpsOverlay,
             showCoordinatesOverlay,
             renderClouds,
@@ -557,6 +597,7 @@ public final class AnvilConfig {
     }
 
     public static final class Builder {
+        private int configVersion = CURRENT_CONFIG_VERSION;
         private boolean showFpsOverlay = false;
         private boolean showCoordinatesOverlay = false;
         private boolean renderClouds = true;
@@ -567,7 +608,7 @@ public final class AnvilConfig {
         private boolean cullInteriorLeaves = false;
 
         private int chunkUpdateThreads = 0;
-        private DeferMode deferChunkUpdates = DeferMode.NEVER;
+        private DeferMode deferChunkUpdates = DeferMode.ALWAYS;
         private boolean useBlockFaceCulling = true;
         private boolean useFogOcclusion = false;
         private boolean useEntityCulling = true;
@@ -610,6 +651,7 @@ public final class AnvilConfig {
         public Builder() {}
 
         public Builder(AnvilConfig src) {
+            this.configVersion = src.configVersion;
             this.showFpsOverlay = src.showFpsOverlay;
             this.showCoordinatesOverlay = src.showCoordinatesOverlay;
             this.renderClouds = src.renderClouds;
@@ -698,6 +740,11 @@ public final class AnvilConfig {
 
         public Builder cullInteriorLeaves(boolean v) {
             this.cullInteriorLeaves = v;
+            return this;
+        }
+
+        public Builder configVersion(int v) {
+            this.configVersion = v;
             return this;
         }
 

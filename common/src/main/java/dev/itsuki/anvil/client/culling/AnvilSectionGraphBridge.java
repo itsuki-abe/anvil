@@ -75,9 +75,18 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
     private volatile int viewAreaGen;
     private boolean forceSyncNextRebuild;
     private long loadingStamp;
+    private final Object mirrorLock = new Object();
+    private LongOpenHashSet workerLoadedChunks = new LongOpenHashSet();
+    private LongOpenHashSet workerEmptySections = new LongOpenHashSet();
+    private boolean workerMirrorSeeded;
+    private volatile boolean workerMirrorNeedsReseed;
+    private long[] loadedDeltaKeys = new long[256];
+    private byte[] loadedDeltaOps = new byte[256];
+    private int loadedDeltaCount;
+    private long[] emptyDeltaKeys = new long[256];
+    private byte[] emptyDeltaOps = new byte[256];
+    private int emptyDeltaCount;
     private long lastClonedLoadingStamp = -1L;
-    private LongOpenHashSet loadedChunksSnap;
-    private LongOpenHashSet emptySectionsSnap;
     private int lastSnapLoadedSize = -1;
     private int lastSnapEmptySize = -1;
     private final AtomicBoolean propagationDirty = new AtomicBoolean(false);
@@ -226,8 +235,12 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
     private void invalidateGraphCache(boolean clearRefs) {
         this.viewAreaGen++;
         this.pendingSnapshot = null;
-        this.loadedChunksSnap = null;
-        this.emptySectionsSnap = null;
+        synchronized (this.mirrorLock) {
+            this.workerMirrorSeeded = false;
+            this.workerMirrorNeedsReseed = true;
+            this.loadedDeltaCount = 0;
+            this.emptyDeltaCount = 0;
+        }
         this.lastClonedLoadingStamp = -1L;
         this.lastSnapLoadedSize = -1;
         this.lastSnapEmptySize = -1;
@@ -263,6 +276,107 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
 
     public void markLoadingChanged() {
         this.loadingStamp++;
+    }
+
+    public boolean isGraphCacheValid() {
+        return this.graphCacheValid;
+    }
+
+    public void recordLoadingDeltas(
+        LongOpenHashSet addedLoaded,
+        LongOpenHashSet removedLoaded,
+        LongOpenHashSet addedEmpty,
+        LongOpenHashSet removedEmpty
+    ) {
+        synchronized (this.mirrorLock) {
+            if (!this.workerMirrorSeeded || this.workerMirrorNeedsReseed) {
+                return;
+            }
+            if (removedLoaded != null && !removedLoaded.isEmpty()) {
+                var it = removedLoaded.iterator();
+                while (it.hasNext()) {
+                    appendLoadedDelta(it.nextLong(), (byte) 0);
+                }
+            }
+            if (addedLoaded != null && !addedLoaded.isEmpty()) {
+                var it = addedLoaded.iterator();
+                while (it.hasNext()) {
+                    appendLoadedDelta(it.nextLong(), (byte) 1);
+                }
+            }
+            if (removedEmpty != null && !removedEmpty.isEmpty()) {
+                var it = removedEmpty.iterator();
+                while (it.hasNext()) {
+                    appendEmptyDelta(it.nextLong(), (byte) 0);
+                }
+            }
+            if (addedEmpty != null && !addedEmpty.isEmpty()) {
+                var it = addedEmpty.iterator();
+                while (it.hasNext()) {
+                    appendEmptyDelta(it.nextLong(), (byte) 1);
+                }
+            }
+        }
+    }
+
+    private void appendLoadedDelta(long key, byte op) {
+        if (this.loadedDeltaCount == this.loadedDeltaKeys.length) {
+            int newCap = this.loadedDeltaKeys.length << 1;
+            this.loadedDeltaKeys = Arrays.copyOf(this.loadedDeltaKeys, newCap);
+            this.loadedDeltaOps = Arrays.copyOf(this.loadedDeltaOps, newCap);
+        }
+        this.loadedDeltaKeys[this.loadedDeltaCount] = key;
+        this.loadedDeltaOps[this.loadedDeltaCount] = op;
+        this.loadedDeltaCount++;
+    }
+
+    private void appendEmptyDelta(long key, byte op) {
+        if (this.emptyDeltaCount == this.emptyDeltaKeys.length) {
+            int newCap = this.emptyDeltaKeys.length << 1;
+            this.emptyDeltaKeys = Arrays.copyOf(this.emptyDeltaKeys, newCap);
+            this.emptyDeltaOps = Arrays.copyOf(this.emptyDeltaOps, newCap);
+        }
+        this.emptyDeltaKeys[this.emptyDeltaCount] = key;
+        this.emptyDeltaOps[this.emptyDeltaCount] = op;
+        this.emptyDeltaCount++;
+    }
+
+    private void drainMirrorDeltasLocked() {
+        for (int i = 0; i < this.loadedDeltaCount; i++) {
+            long key = this.loadedDeltaKeys[i];
+            if (this.loadedDeltaOps[i] != 0) {
+                this.workerLoadedChunks.add(key);
+            } else {
+                this.workerLoadedChunks.remove(key);
+            }
+        }
+        this.loadedDeltaCount = 0;
+        for (int i = 0; i < this.emptyDeltaCount; i++) {
+            long key = this.emptyDeltaKeys[i];
+            if (this.emptyDeltaOps[i] != 0) {
+                this.workerEmptySections.add(key);
+            } else {
+                this.workerEmptySections.remove(key);
+            }
+        }
+        this.emptyDeltaCount = 0;
+    }
+
+    private void seedMirrorFromRenderThread(LongOpenHashSet loadedChunks, LongOpenHashSet emptySections) {
+        synchronized (this.mirrorLock) {
+            this.loadedDeltaCount = 0;
+            this.emptyDeltaCount = 0;
+            this.workerLoadedChunks.clear();
+            if (loadedChunks != null && !loadedChunks.isEmpty()) {
+                this.workerLoadedChunks.addAll(loadedChunks);
+            }
+            this.workerEmptySections.clear();
+            if (emptySections != null && !emptySections.isEmpty()) {
+                this.workerEmptySections.addAll(emptySections);
+            }
+            this.workerMirrorSeeded = true;
+            this.workerMirrorNeedsReseed = false;
+        }
     }
 
     private boolean isLiveGameplayClient() {
@@ -334,8 +448,12 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
             return false;
         }
         this.frustumCaptured = false;
-        this.loadedChunksSnap = null;
-        this.emptySectionsSnap = null;
+        synchronized (this.mirrorLock) {
+            this.workerMirrorSeeded = false;
+            this.workerMirrorNeedsReseed = false;
+            this.loadedDeltaCount = 0;
+            this.emptyDeltaCount = 0;
+        }
         this.lastClonedLoadingStamp = -1L;
         this.lastSnapLoadedSize = -1;
         this.lastSnapEmptySize = -1;
@@ -777,8 +895,6 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
                 || viewDistance != this.cachedViewDistance
                 || minSecY != this.cachedMinSecY
                 || maxSecY != this.cachedMaxSecY
-                || Math.abs(centerSecX - this.cachedCenterSecX) > 2
-                || Math.abs(centerSecZ - this.cachedCenterSecZ) > 2
                 || !isLiveGameplayClient();
 
             if (runSync) {
@@ -823,20 +939,36 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
                 this.graphDirty = false;
                 this.forceSyncNextRebuild = false;
             } else if (this.bgRebuildInFlight.compareAndSet(false, true)) {
-                if (this.loadingStamp != this.lastClonedLoadingStamp
-                    || this.loadedChunksSnap == null
+                boolean mustSeed;
+                synchronized (this.mirrorLock) {
+                    mustSeed = !this.workerMirrorSeeded || this.workerMirrorNeedsReseed;
+                }
+                if (mustSeed) {
+                    seedMirrorFromRenderThread(loadedChunks, emptySections);
+                    this.lastClonedLoadingStamp = this.loadingStamp;
+                    this.lastSnapLoadedSize = loadedSize;
+                    this.lastSnapEmptySize = emptySize;
+                } else if (this.loadingStamp != this.lastClonedLoadingStamp
                     || loadedSize != this.lastSnapLoadedSize
                     || emptySize != this.lastSnapEmptySize) {
-                    this.loadedChunksSnap = loadedChunks != null ? loadedChunks.clone() : null;
-                    this.emptySectionsSnap = (emptySections != null && !emptySections.isEmpty())
-                        ? emptySections.clone()
-                        : null;
+                    synchronized (this.mirrorLock) {
+                        drainMirrorDeltasLocked();
+                        if (this.workerLoadedChunks.size() != loadedSize
+                            || this.workerEmptySections.size() != emptySize) {
+                            this.workerLoadedChunks.clear();
+                            if (loadedChunks != null && !loadedChunks.isEmpty()) {
+                                this.workerLoadedChunks.addAll(loadedChunks);
+                            }
+                            this.workerEmptySections.clear();
+                            if (emptySections != null && !emptySections.isEmpty()) {
+                                this.workerEmptySections.addAll(emptySections);
+                            }
+                        }
+                    }
                     this.lastClonedLoadingStamp = this.loadingStamp;
                     this.lastSnapLoadedSize = loadedSize;
                     this.lastSnapEmptySize = emptySize;
                 }
-                final LongOpenHashSet bgLoaded = this.loadedChunksSnap;
-                final LongOpenHashSet bgEmpty = this.emptySectionsSnap;
                 final int gen = this.viewAreaGen;
                 this.graphDirty = false;
                 GRAPH_EXECUTOR.execute(() -> {
@@ -845,6 +977,13 @@ public final class AnvilSectionGraphBridge implements AutoCloseable {
                         synchronized (this.bgBufferLock) {
                             if (gen != this.viewAreaGen || this.boundViewArea == null) {
                                 return;
+                            }
+                            final LongOpenHashSet bgLoaded;
+                            final LongOpenHashSet bgEmpty;
+                            synchronized (this.mirrorLock) {
+                                drainMirrorDeltasLocked();
+                                bgLoaded = this.workerLoadedChunks;
+                                bgEmpty = this.workerEmptySections.isEmpty() ? null : this.workerEmptySections;
                             }
                             snap = buildGraphSnapshot(
                                 this.bgBuffer,

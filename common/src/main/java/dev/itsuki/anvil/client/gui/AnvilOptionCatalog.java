@@ -8,9 +8,47 @@ import java.util.Locale;
 import net.minecraft.client.AttackIndicatorStatus;
 
 public final class AnvilOptionCatalog {
+    private static final long HIGH_MEMORY_THRESHOLD_BYTES = 3_500_000_000L;
     private static final List<AnvilOptionEntry> ENTRIES = buildAll();
 
     private AnvilOptionCatalog() {}
+
+    public static int maxRenderDistance() {
+        return maxRenderDistanceForMemory(Runtime.getRuntime().maxMemory());
+    }
+
+    public static int maxRenderDistanceForMemory(long maxMemoryBytes) {
+        return maxMemoryBytes >= HIGH_MEMORY_THRESHOLD_BYTES ? 64 : 32;
+    }
+
+    public static String tabKey(Tab tab) {
+        return "anvil.tab." + tab.name().toLowerCase(Locale.ROOT);
+    }
+
+    public static String tabShortFallback(Tab tab) {
+        return switch (tab) {
+            case GENERAL -> "Gen";
+            case QUALITY -> "Qual";
+            case PERFORMANCE -> "Perf";
+            case ADVANCED -> "Adv";
+            case EXTRAS -> "HUD";
+        };
+    }
+
+    public static String optionKey(AnvilOptionEntry entry) {
+        String slug = entry.label().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "_");
+        if (slug.startsWith("_")) {
+            slug = slug.substring(1);
+        }
+        if (slug.endsWith("_")) {
+            slug = slug.substring(0, slug.length() - 1);
+        }
+        return "anvil.option." + slug;
+    }
+
+    public static String optionTooltipKey(AnvilOptionEntry entry) {
+        return optionKey(entry) + ".tooltip";
+    }
 
     public static List<AnvilOptionEntry> all() {
         return ENTRIES;
@@ -36,7 +74,7 @@ public final class AnvilOptionCatalog {
 
         list.add(AnvilOptionEntry.intSlider(
             Tab.GENERAL, "Render Distance", "Number of chunks visible around the player",
-            false, 2, 32, 1,
+            false, 2, maxRenderDistance(), 1,
             ctx -> ctx.options().renderDistance().get(),
             (ctx, v) -> ctx.options().renderDistance().set(v),
             n -> n.intValue() + " chunks"

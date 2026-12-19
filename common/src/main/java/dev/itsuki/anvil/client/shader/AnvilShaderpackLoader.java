@@ -89,11 +89,11 @@ public final class AnvilShaderpackLoader {
         private Arena arena = Arena.ofAuto();
         private int propsCap = 16384;
         private int blobCap = 65536;
-        private int outCap = 131072;
-        private int filesCap = 128;
+        private int outCap = 262144;
+        private int filesCap = 256;
         private int spansCap = 256;
-        private int uniformsCap = 128;
-        private int uniformNamesCap = 4096;
+        private int uniformsCap = 512;
+        private int uniformNamesCap = 16384;
 
         private MemorySegment propsSeg = arena.allocate(propsCap, 8L);
         private MemorySegment blobSeg = arena.allocate(blobCap, 8L);
@@ -408,14 +408,13 @@ public final class AnvilShaderpackLoader {
         for (int i = 0; i < files.size(); i++) {
             String path = files.get(i).path();
             String lower = path.toLowerCase(Locale.ROOT);
+            if (isInactiveDimensionShaderPath(lower)) {
+                continue;
+            }
             int stageKind;
             if (lower.endsWith(".vsh")) {
                 stageKind = ShaderLayouts.ANVIL_SHADER_STAGE_VERTEX;
-            } else if (lower.endsWith(".fsh")
-                || lower.endsWith(".gsh")
-                || lower.endsWith(".csh")
-                || lower.endsWith(".tcs")
-                || lower.endsWith(".tes")) {
+            } else if (lower.endsWith(".fsh")) {
                 stageKind = ShaderLayouts.ANVIL_SHADER_STAGE_FRAGMENT;
             } else {
                 continue;
@@ -455,6 +454,18 @@ public final class AnvilShaderpackLoader {
             Collections.unmodifiableMap(stages),
             usedNative
         );
+    }
+
+    private static boolean isInactiveDimensionShaderPath(String lowerPath) {
+        if (!lowerPath.startsWith("shaders/world")) {
+            return false;
+        }
+        int slash = lowerPath.indexOf('/', "shaders/".length());
+        if (slash < 0) {
+            return false;
+        }
+        String dimDir = lowerPath.substring("shaders/".length(), slash);
+        return dimDir.startsWith("world") && !"world0".equals(dimDir);
     }
 
     public static List<SpvStageArtifact> compilePackToSpv(
@@ -742,9 +753,9 @@ public final class AnvilShaderpackLoader {
         Objects.requireNonNull(api, "api");
         Objects.requireNonNull(source, "source");
 
-        int outCap = Math.max(8192, source.blobUtf8().length * 2 + 8192);
-        int uniformsCap = 128;
-        int namesCap = 4096;
+        int outCap = Math.max(262144, source.blobUtf8().length * 2 + 16384);
+        int uniformsCap = 512;
+        int namesCap = 16384;
         byte[] blob = source.blobUtf8();
         List<FileEntrySlice> files = source.files();
         NativeScratch scratch = SCRATCH.get();
@@ -921,9 +932,10 @@ public final class AnvilShaderpackLoader {
 
         StringBuilder out = new StringBuilder(source.blobUtf8().length + 2048);
         JavaPass2State pass2 = new JavaPass2State(stageKind, faultMode, flags, true, doAdapt);
+        finalizeVaryingLocations(pass1, pass2);
         if (doAdapt) {
             int ver = targetGlslVersion == 0 ? DEFAULT_TARGET_GLSL_VERSION : targetGlslVersion;
-            emitAdaptedHeaderV4(out, ver, stageKind, flags, pass1.fragOutputsMask, pass1.looseUniforms);
+            emitAdaptedHeaderV4(out, ver, stageKind, flags, pass1);
         }
 
         activeStack.push(entryFileIndex);
@@ -998,9 +1010,10 @@ public final class AnvilShaderpackLoader {
 
         StringBuilder out = new StringBuilder(source.blobUtf8().length + 1024);
         JavaPass2State pass2 = new JavaPass2State(stageKind, faultMode, flags, false, doAdapt);
+        finalizeVaryingLocations(pass1, pass2);
         if (doAdapt) {
             int ver = targetGlslVersion == 0 ? DEFAULT_TARGET_GLSL_VERSION : targetGlslVersion;
-            emitAdaptedHeaderV3(out, ver, stageKind, pass1.fragOutputsMask, pass1.looseUniforms);
+            emitAdaptedHeaderV3(out, ver, stageKind, pass1);
         }
 
         activeStack.push(entryFileIndex);
@@ -1051,6 +1064,7 @@ public final class AnvilShaderpackLoader {
         int sampledShadowtexMask;
         int unsupportedFeatureFlags;
         final Map<String, UniformField> looseUniforms = new LinkedHashMap<>();
+        final Map<String, Integer> varyings = new LinkedHashMap<>();
 
         JavaPass1State(int faultMode) {
             this.faultMode = faultMode;
@@ -1065,6 +1079,7 @@ public final class AnvilShaderpackLoader {
         final boolean doAdapt;
         int nextAttrLocation = 5;
         int usedVaryingMask;
+        final Map<String, Integer> assignedVaryings = new LinkedHashMap<>();
 
         JavaPass2State(int stageKind, int faultMode, int flags, boolean v4Mode, boolean doAdapt) {
             this.stageKind = stageKind;
@@ -1240,6 +1255,7 @@ public final class AnvilShaderpackLoader {
 
             parseConstDirective(trimmed, state);
             collectUniformsAndSamplers(trimmed, state);
+            collectVaryings(trimmed, state);
             scanFragOutputs(trimmed, state);
             scanUnsupportedTokens(trimmed, state);
         }
@@ -1348,13 +1364,56 @@ public final class AnvilShaderpackLoader {
         }
     }
 
+    private static int findDrawbufferLocationJava(JavaPass1State pass1, int slot) {
+        int cnt = Math.min(pass1.drawbuffersCount, 8);
+        for (int idx = 0; idx < cnt; idx++) {
+            if (pass1.renderTargets[idx] == slot) {
+                return idx;
+            }
+        }
+        return -1;
+    }
+
+    private static void emitFragOutputsJava(
+        StringBuilder out,
+        JavaPass1State pass1,
+        boolean pulledTerrain,
+        boolean forceDefaultZero
+    ) {
+        int effMask = (forceDefaultZero && pass1.fragOutputsMask == 0) ? 1 : pass1.fragOutputsMask;
+        if (pulledTerrain) {
+            for (int k = 0; k < 8; k++) {
+                if ((effMask & (1 << k)) != 0) {
+                    out.append("vec4 anvil_fragData").append(k).append(" = vec4(0.0);\n");
+                }
+            }
+            return;
+        }
+        int seqLoc = 0;
+        for (int k = 0; k < 8; k++) {
+            if ((effMask & (1 << k)) != 0) {
+                if (pass1.drawbuffersCount > 0) {
+                    int loc = findDrawbufferLocationJava(pass1, k);
+                    if (loc >= 0) {
+                        out.append("layout(location = ").append(loc).append(") out vec4 anvil_fragData").append(k).append(";\n");
+                    } else {
+                        out.append("vec4 anvil_fragData").append(k).append(" = vec4(0.0);\n");
+                    }
+                } else {
+                    out.append("layout(location = ").append(seqLoc).append(") out vec4 anvil_fragData").append(k).append(";\n");
+                    seqLoc++;
+                }
+            }
+        }
+    }
+
     private static void emitAdaptedHeaderV3(
         StringBuilder out,
         int targetVersion,
         int stageKind,
-        int fragOutputsMask,
-        Map<String, UniformField> looseUniforms
+        JavaPass1State pass1
     ) {
+        Map<String, UniformField> looseUniforms = pass1.looseUniforms;
         out.append("#version ").append(targetVersion).append('\n');
         out.append("layout(std140, binding = 0) uniform AnvilIrisBuiltins {\n");
         out.append("    mat4 anvil_ModelViewMatrix;\n");
@@ -1365,12 +1424,19 @@ public final class AnvilShaderpackLoader {
         out.append("    vec3 anvil_CameraPosition;\n");
         out.append("    float anvil_FrameTimeCounter;\n");
         out.append("};\n");
+        out.append("const mat4 anvil_TextureMatrix[8] = mat4[8](mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0));\n");
         out.append("#define gl_ModelViewMatrix anvil_ModelViewMatrix\n");
         out.append("#define gl_ProjectionMatrix anvil_ProjectionMatrix\n");
         out.append("#define gl_ModelViewProjectionMatrix anvil_ModelViewProjectionMatrix\n");
+        out.append("#define gl_ModelViewMatrixInverse inverse(anvil_ModelViewMatrix)\n");
+        out.append("#define gl_ProjectionMatrixInverse inverse(anvil_ProjectionMatrix)\n");
+        out.append("#define gl_ModelViewProjectionMatrixInverse inverse(anvil_ProjectionMatrix * anvil_ModelViewMatrix)\n");
         out.append("#define gl_NormalMatrix anvil_NormalMatrix\n");
+        out.append("#define gl_TextureMatrix anvil_TextureMatrix\n");
         out.append("vec4 anvil_shadow2D(sampler2DShadow s, vec3 c) { return vec4(texture(s, c)); }\n");
         out.append("vec4 anvil_shadow2DLod(sampler2DShadow s, vec3 c, float l) { return vec4(textureLod(s, c, l)); }\n");
+        out.append("vec4 anvil_shadow2DProj(sampler2DShadow s, vec4 c) { return vec4(textureProj(s, c)); }\n");
+        out.append("vec4 anvil_shadow2DProjLod(sampler2DShadow s, vec4 c, float l) { return vec4(textureProjLod(s, c, l)); }\n");
 
         if (stageKind == ShaderLayouts.ANVIL_SHADER_STAGE_VERTEX) {
             out.append("layout(location = 0) in vec4 anvil_in_Position;\n");
@@ -1383,14 +1449,14 @@ public final class AnvilShaderpackLoader {
             out.append("#define gl_Normal anvil_in_Normal\n");
             out.append("#define gl_MultiTexCoord0 anvil_in_TexCoord0\n");
             out.append("#define gl_MultiTexCoord1 anvil_in_TexCoord1\n");
+            out.append("#define gl_MultiTexCoord2 vec4(0.0, 0.0, 0.0, 1.0)\n");
+            out.append("#define gl_MultiTexCoord3 vec4(0.0, 0.0, 0.0, 1.0)\n");
+            out.append("#define gl_SecondaryColor vec4(0.0, 0.0, 0.0, 1.0)\n");
+            out.append("#define gl_FogCoord 0.0\n");
             out.append("#define ftransform() (anvil_ModelViewProjectionMatrix * anvil_in_Position)\n");
         } else {
             out.append("#define gl_Color vec4(1.0, 1.0, 1.0, 1.0)\n");
-            for (int k = 0; k < 8; k++) {
-                if ((fragOutputsMask & (1 << k)) != 0) {
-                    out.append("layout(location = ").append(k).append(") out vec4 anvil_fragData").append(k).append(";\n");
-                }
-            }
+            emitFragOutputsJava(out, pass1, false, false);
         }
 
         if (!looseUniforms.isEmpty()) {
@@ -1407,9 +1473,9 @@ public final class AnvilShaderpackLoader {
         int targetVersion,
         int stageKind,
         int flags,
-        int fragOutputsMask,
-        Map<String, UniformField> looseUniforms
+        JavaPass1State pass1
     ) {
+        Map<String, UniformField> looseUniforms = pass1.looseUniforms;
         out.append("#version ").append(targetVersion).append('\n');
         out.append("layout(std140, binding = 0) uniform AnvilIrisBuiltins {\n");
         out.append("    mat4 anvil_ModelViewMatrix;\n");
@@ -1425,17 +1491,26 @@ public final class AnvilShaderpackLoader {
         out.append("    vec3 anvil_SunPosition;\n");
         out.append("    float anvil_ShadowBias;\n");
         out.append("};\n");
+        out.append("const mat4 anvil_TextureMatrix[8] = mat4[8](mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0));\n");
         out.append("#define gl_ModelViewMatrix anvil_ModelViewMatrix\n");
         out.append("#define gl_ProjectionMatrix anvil_ProjectionMatrix\n");
         out.append("#define gl_ModelViewProjectionMatrix anvil_ModelViewProjectionMatrix\n");
+        out.append("#define gl_ModelViewMatrixInverse anvil_GbufferModelViewInverse\n");
+        out.append("#define gl_ProjectionMatrixInverse anvil_GbufferProjectionInverse\n");
+        out.append("#define gl_ModelViewProjectionMatrixInverse inverse(anvil_ProjectionMatrix * anvil_ModelViewMatrix)\n");
         out.append("#define gl_NormalMatrix anvil_NormalMatrix\n");
+        out.append("#define gl_TextureMatrix anvil_TextureMatrix\n");
 
         if ((flags & ShaderLayouts.ANVIL_SHADER_V4_FLAG_LOWER_SHADOW_SAMPLER) != 0) {
             out.append("vec4 anvil_shadow2D(sampler2D s, vec3 c) { return vec4(c.z >= texture(s, c.xy).r - anvil_ShadowBias ? 1.0 : 0.0); }\n");
             out.append("vec4 anvil_shadow2DLod(sampler2D s, vec3 c, float l) { return vec4(c.z >= textureLod(s, c.xy, l).r - anvil_ShadowBias ? 1.0 : 0.0); }\n");
+            out.append("vec4 anvil_shadow2DProj(sampler2D s, vec4 c) { vec3 p = c.xyz / max(c.w, 1e-6); return anvil_shadow2D(s, p); }\n");
+            out.append("vec4 anvil_shadow2DProjLod(sampler2D s, vec4 c, float l) { vec3 p = c.xyz / max(c.w, 1e-6); return anvil_shadow2DLod(s, p, l); }\n");
         } else {
             out.append("vec4 anvil_shadow2D(sampler2DShadow s, vec3 c) { return vec4(texture(s, c)); }\n");
             out.append("vec4 anvil_shadow2DLod(sampler2DShadow s, vec3 c, float l) { return vec4(textureLod(s, c, l)); }\n");
+            out.append("vec4 anvil_shadow2DProj(sampler2DShadow s, vec4 c) { return vec4(textureProj(s, c)); }\n");
+            out.append("vec4 anvil_shadow2DProjLod(sampler2DShadow s, vec4 c, float l) { return vec4(textureProjLod(s, c, l)); }\n");
         }
 
         if (stageKind == ShaderLayouts.ANVIL_SHADER_STAGE_VERTEX) {
@@ -1509,16 +1584,19 @@ public final class AnvilShaderpackLoader {
             }
         } else {
             out.append("#define gl_Color vec4(1.0, 1.0, 1.0, 1.0)\n");
-            int effMask = fragOutputsMask == 0 ? 1 : fragOutputsMask;
-            for (int k = 0; k < 8; k++) {
-                if ((effMask & (1 << k)) != 0) {
-                    if ((flags & ShaderLayouts.ANVIL_SHADER_V4_FLAG_PULLED_TERRAIN_PASS) != 0) {
-                        out.append("vec4 anvil_fragData").append(k).append(" = vec4(0.0);\n");
-                    } else {
-                        out.append("layout(location = ").append(k).append(") out vec4 anvil_fragData").append(k).append(";\n");
-                    }
-                }
-            }
+            emitFragOutputsJava(
+                out,
+                pass1,
+                (flags & ShaderLayouts.ANVIL_SHADER_V4_FLAG_PULLED_TERRAIN_PASS) != 0,
+                true
+            );
+        }
+
+        if (stageKind == ShaderLayouts.ANVIL_SHADER_STAGE_VERTEX) {
+            out.append("#define gl_MultiTexCoord2 vec4(0.0, 0.0, 0.0, 1.0)\n");
+            out.append("#define gl_MultiTexCoord3 vec4(0.0, 0.0, 0.0, 1.0)\n");
+            out.append("#define gl_SecondaryColor vec4(0.0, 0.0, 0.0, 1.0)\n");
+            out.append("#define gl_FogCoord 0.0\n");
         }
 
         if (!looseUniforms.isEmpty()) {
@@ -1896,8 +1974,8 @@ public final class AnvilShaderpackLoader {
         return true;
     }
 
-    private static int assignVaryingLocation(String name, int slots, JavaPass2State state) {
-        int preferred = switch (name) {
+    private static int fixedVaryingLocation(String name) {
+        return switch (name) {
             case "texcoord", "vTexCoord" -> 0;
             case "lmcoord", "vLmCoord" -> 1;
             case "color", "glcolor", "vColor" -> 2;
@@ -1906,12 +1984,78 @@ public final class AnvilShaderpackLoader {
             case "binormal" -> 5;
             case "viewVector" -> 6;
             case "worldPos" -> 7;
-            default -> 8 + (Integer.remainderUnsigned(fnv1a32(name), 8));
+            default -> -1;
         };
-        int slotMaskBase = (1 << slots) - 1;
+    }
+
+    private static void collectVaryings(String trimmed, JavaPass1State state) {
+        if (trimmed.isEmpty() || !trimmed.endsWith(";")) {
+            return;
+        }
+        String body = trimHorizontal(trimmed.substring(0, trimmed.length() - 1));
+        String cursor = body;
+        while (true) {
+            int sp = findFirstWhitespace(cursor);
+            if (sp < 0) {
+                return;
+            }
+            String word = cursor.substring(0, sp);
+            if ("varying".equals(word)) {
+                cursor = trimHorizontal(cursor.substring(sp + 1));
+                break;
+            }
+            if ("flat".equals(word) || "noperspective".equals(word) || "smooth".equals(word) || "centroid".equals(word)) {
+                cursor = trimHorizontal(cursor.substring(sp + 1));
+            } else {
+                return;
+            }
+        }
+        cursor = stripPrecisionQualifier(cursor);
+        int sp = findFirstWhitespace(cursor);
+        if (sp < 0) {
+            return;
+        }
+        String type = cursor.substring(0, sp);
+        String decls = trimHorizontal(cursor.substring(sp + 1));
+        int slots = locationSlotsForType(type);
+        int start = 0;
+        int bracketDepth = 0;
+        int parenDepth = 0;
+        for (int i = 0; i <= decls.length(); i++) {
+            char ch = i < decls.length() ? decls.charAt(i) : ',';
+            if (ch == '[') {
+                bracketDepth++;
+            } else if (ch == ']') {
+                bracketDepth--;
+            } else if (ch == '(') {
+                parenDepth++;
+            } else if (ch == ')') {
+                parenDepth--;
+            } else if (ch == ',' && bracketDepth == 0 && parenDepth == 0) {
+                String decl = trimHorizontal(decls.substring(start, i));
+                int eq = decl.indexOf('=');
+                if (eq >= 0) {
+                    decl = trimHorizontal(decl.substring(0, eq));
+                }
+                if (!decl.isEmpty()) {
+                    int br = decl.indexOf('[');
+                    String varName = br >= 0 ? trimHorizontal(decl.substring(0, br)) : decl;
+                    if (!varName.isEmpty()) {
+                        state.varyings.merge(varName, slots, Math::max);
+                    }
+                }
+                start = i + 1;
+            }
+        }
+    }
+
+    private static int allocateCustomVaryingLocation(String name, int slots, JavaPass2State state) {
+        int clampedSlots = Math.max(1, Math.min(8, slots));
+        int slotMaskBase = (1 << clampedSlots) - 1;
+        int preferred = 8 + Integer.remainderUnsigned(fnv1a32(name), 16);
         for (int probe = 0; probe < 16; probe++) {
-            int cand = (preferred + probe) & 15;
-            if (cand + slots > 16) {
+            int cand = 8 + ((preferred - 8 + probe) & 15);
+            if (cand + clampedSlots > 24) {
                 continue;
             }
             int needed = slotMaskBase << cand;
@@ -1920,7 +2064,376 @@ public final class AnvilShaderpackLoader {
                 return cand;
             }
         }
-        return preferred & 15;
+        for (int hi = 24; hi + clampedSlots <= 32; hi++) {
+            int needed = slotMaskBase << hi;
+            if ((state.usedVaryingMask & needed) == 0) {
+                state.usedVaryingMask |= needed;
+                return hi;
+            }
+        }
+        return preferred;
+    }
+
+    private static void finalizeVaryingLocations(JavaPass1State pass1, JavaPass2State pass2) {
+        pass2.usedVaryingMask |= 0xFF;
+        List<String> customNames = new ArrayList<>();
+        for (String name : pass1.varyings.keySet()) {
+            int fixed = fixedVaryingLocation(name);
+            if (fixed >= 0) {
+                pass2.assignedVaryings.put(name, fixed);
+            } else {
+                customNames.add(name);
+            }
+        }
+        Collections.sort(customNames);
+        for (String name : customNames) {
+            int slots = pass1.varyings.get(name);
+            pass2.assignedVaryings.put(name, allocateCustomVaryingLocation(name, slots, pass2));
+        }
+    }
+
+    private static int assignVaryingLocation(String name, int slots, JavaPass2State state) {
+        int fixed = fixedVaryingLocation(name);
+        if (fixed >= 0) {
+            return fixed;
+        }
+        Integer assigned = state.assignedVaryings.get(name);
+        if (assigned != null) {
+            return assigned;
+        }
+        return allocateCustomVaryingLocation(name, slots, state);
+    }
+
+    record LinkedStageGlsl(String vertexGlsl, String fragmentGlsl) {}
+
+    private record ParsedStageVarying(
+        int location,
+        String qualifiers,
+        String type,
+        String name,
+        String arraySuffix,
+        int arrayCount,
+        int slots,
+        int lineIndex
+    ) {
+        int totalSlots() {
+            return slots * Math.max(1, arrayCount);
+        }
+    }
+
+    private static ParsedStageVarying parseStageVaryingLine(String line, String expectedDir, int lineIndex) {
+        String trimmed = trimHorizontal(line);
+        if (!trimmed.startsWith("layout(") || !trimmed.endsWith(";")) {
+            return null;
+        }
+        int closeParen = trimmed.indexOf(')');
+        if (closeParen < 0) {
+            return null;
+        }
+        String layoutBody = trimmed.substring(7, closeParen).replaceAll("\s+", "");
+        if (!layoutBody.startsWith("location=")) {
+            return null;
+        }
+        int loc;
+        try {
+            loc = Integer.parseInt(layoutBody.substring("location=".length()));
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        String cursor = trimHorizontal(trimmed.substring(closeParen + 1, trimmed.length() - 1));
+        StringBuilder quals = new StringBuilder();
+        while (true) {
+            int sp = findFirstWhitespace(cursor);
+            if (sp < 0) {
+                return null;
+            }
+            String word = cursor.substring(0, sp);
+            if (expectedDir.equals(word)) {
+                cursor = trimHorizontal(cursor.substring(sp + 1));
+                break;
+            }
+            if ("flat".equals(word) || "noperspective".equals(word) || "smooth".equals(word) || "centroid".equals(word)) {
+                if (!quals.isEmpty()) {
+                    quals.append(' ');
+                }
+                quals.append(word);
+                cursor = trimHorizontal(cursor.substring(sp + 1));
+            } else {
+                return null;
+            }
+        }
+        int sp = findFirstWhitespace(cursor);
+        if (sp < 0) {
+            return null;
+        }
+        String type = cursor.substring(0, sp);
+        String decl = trimHorizontal(cursor.substring(sp + 1));
+        if (decl.contains(",") || decl.contains("=")) {
+            return null;
+        }
+        int br = decl.indexOf('[');
+        String name = br >= 0 ? trimHorizontal(decl.substring(0, br)) : decl;
+        String arraySuffix = br >= 0 ? trimHorizontal(decl.substring(br)) : "";
+        int arrayCount = 1;
+        if (br >= 0) {
+            int endBr = arraySuffix.indexOf(']');
+            if (endBr > 1) {
+                try {
+                    arrayCount = Math.max(1, Integer.parseInt(trimHorizontal(arraySuffix.substring(1, endBr))));
+                } catch (NumberFormatException e) {
+                    arrayCount = 1;
+                }
+            }
+        }
+        if (name.isEmpty()) {
+            return null;
+        }
+        return new ParsedStageVarying(loc, quals.toString(), type, name, arraySuffix, arrayCount, locationSlotsForType(type), lineIndex);
+    }
+
+    private static long slotMaskFor(int location, int totalSlots) {
+        if (location < 0 || totalSlots <= 0 || location + totalSlots > 64) {
+            return -1L;
+        }
+        long base = totalSlots == 64 ? -1L : ((1L << totalSlots) - 1L);
+        return base << location;
+    }
+
+    private static int allocateFreeStageLocation(int preferred, int totalSlots, long usedMask) {
+        long prefMask = slotMaskFor(preferred, totalSlots);
+        if (preferred >= 0 && preferred + totalSlots <= 32 && prefMask != -1L && (usedMask & prefMask) == 0L) {
+            return preferred;
+        }
+        for (int cand = 8; cand + totalSlots <= 24; cand++) {
+            long mask = slotMaskFor(cand, totalSlots);
+            if ((usedMask & mask) == 0L) {
+                return cand;
+            }
+        }
+        for (int cand = 24; cand + totalSlots <= 32; cand++) {
+            long mask = slotMaskFor(cand, totalSlots);
+            if ((usedMask & mask) == 0L) {
+                return cand;
+            }
+        }
+        for (int cand = 0; cand + totalSlots <= 8; cand++) {
+            long mask = slotMaskFor(cand, totalSlots);
+            if ((usedMask & mask) == 0L) {
+                return cand;
+            }
+        }
+        return Math.max(0, preferred);
+    }
+
+    private static String defaultZeroExpr(String type) {
+        return switch (type) {
+            case "float" -> "0.0";
+            case "double" -> "0.0";
+            case "int" -> "0";
+            case "uint" -> "0u";
+            case "bool" -> "false";
+            default -> {
+                if (type.startsWith("vec") || type.startsWith("mat") || type.startsWith("dvec") || type.startsWith("dmat")) {
+                    yield type + "(0.0)";
+                }
+                if (type.startsWith("ivec")) {
+                    yield type + "(0)";
+                }
+                if (type.startsWith("uvec")) {
+                    yield type + "(0u)";
+                }
+                if (type.startsWith("bvec")) {
+                    yield type + "(false)";
+                }
+                yield type + "(0)";
+            }
+        };
+    }
+
+    private static String texcoordCopyExpr(String varName, String varType) {
+        return switch (varType) {
+            case "vec4" -> varName;
+            case "vec3" -> "vec4(" + varName + ", 1.0)";
+            case "vec2" -> "vec4(" + varName + ", 0.0, 1.0)";
+            default -> "vec4(0.0, 0.0, 0.0, 1.0)";
+        };
+    }
+
+    private static int findMainOpenBrace(String glsl) {
+        int searchFrom = 0;
+        while (searchFrom < glsl.length()) {
+            int idx = glsl.indexOf("main", searchFrom);
+            if (idx < 0) {
+                return -1;
+            }
+            boolean leftOk = idx == 0 || !isIdentPart(glsl.charAt(idx - 1));
+            int after = idx + 4;
+            boolean rightOk = after >= glsl.length() || !isIdentPart(glsl.charAt(after));
+            if (leftOk && rightOk) {
+                int p = after;
+                while (p < glsl.length() && Character.isWhitespace(glsl.charAt(p))) {
+                    p++;
+                }
+                if (p < glsl.length() && glsl.charAt(p) == '(') {
+                    int closeP = glsl.indexOf(')', p + 1);
+                    if (closeP >= 0) {
+                        int b = closeP + 1;
+                        while (b < glsl.length() && Character.isWhitespace(glsl.charAt(b))) {
+                            b++;
+                        }
+                        if (b < glsl.length() && glsl.charAt(b) == '{') {
+                            return b;
+                        }
+                    }
+                }
+            }
+            searchFrom = idx + 4;
+        }
+        return -1;
+    }
+
+    private static int findMainDeclStart(String glsl, int mainOpenBrace) {
+        int idx = glsl.lastIndexOf("void", mainOpenBrace);
+        if (idx >= 0) {
+            return idx;
+        }
+        return Math.max(0, mainOpenBrace);
+    }
+
+    private static int findMatchingCloseBrace(String glsl, int openBrace) {
+        int depth = 0;
+        for (int i = openBrace; i < glsl.length(); i++) {
+            char c = glsl.charAt(i);
+            if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    static LinkedStageGlsl reconcileLinkedStageInterfaces(String vertexGlsl, String fragmentGlsl) {
+        if (vertexGlsl == null || fragmentGlsl == null || vertexGlsl.isEmpty() || fragmentGlsl.isEmpty()) {
+            return new LinkedStageGlsl(vertexGlsl, fragmentGlsl);
+        }
+        String[] vLines = vertexGlsl.split("\n", -1);
+        String[] fLines = fragmentGlsl.split("\n", -1);
+        Map<String, ParsedStageVarying> vOuts = new LinkedHashMap<>();
+        Map<String, ParsedStageVarying> fIns = new LinkedHashMap<>();
+        long usedVertexMask = 0L;
+        for (int i = 0; i < vLines.length; i++) {
+            ParsedStageVarying pv = parseStageVaryingLine(vLines[i], "out", i);
+            if (pv != null) {
+                vOuts.putIfAbsent(pv.name(), pv);
+                long mask = slotMaskFor(pv.location(), pv.totalSlots());
+                if (mask != -1L) {
+                    usedVertexMask |= mask;
+                }
+            }
+        }
+        for (int i = 0; i < fLines.length; i++) {
+            ParsedStageVarying pf = parseStageVaryingLine(fLines[i], "in", i);
+            if (pf != null) {
+                fIns.putIfAbsent(pf.name(), pf);
+            }
+        }
+        if (fIns.isEmpty()) {
+            return new LinkedStageGlsl(vertexGlsl, fragmentGlsl);
+        }
+
+        boolean fragChanged = false;
+        StringBuilder injectedDecls = new StringBuilder();
+        StringBuilder injectedHeadInits = new StringBuilder();
+        StringBuilder injectedTailInits = new StringBuilder();
+        for (ParsedStageVarying pf : fIns.values()) {
+            ParsedStageVarying pv = vOuts.get(pf.name());
+            if (pv != null) {
+                if (pf.location() != pv.location()) {
+                    fLines[pf.lineIndex()] = rewriteLayoutLocation(fLines[pf.lineIndex()], pv.location());
+                    fragChanged = true;
+                }
+            } else {
+                int targetLoc = allocateFreeStageLocation(pf.location(), pf.totalSlots(), usedVertexMask);
+                long mask = slotMaskFor(targetLoc, pf.totalSlots());
+                if (mask != -1L) {
+                    usedVertexMask |= mask;
+                }
+                if (targetLoc != pf.location()) {
+                    fLines[pf.lineIndex()] = rewriteLayoutLocation(fLines[pf.lineIndex()], targetLoc);
+                    fragChanged = true;
+                }
+                injectedDecls.append("layout(location = ").append(targetLoc).append(") ");
+                if (!pf.qualifiers().isEmpty()) {
+                    injectedDecls.append(pf.qualifiers()).append(' ');
+                }
+                injectedDecls.append("out ").append(pf.type()).append(' ').append(pf.name()).append(pf.arraySuffix()).append(";\n");
+                if ("anvil_TexCoord".equals(pf.name()) && "[8]".equals(pf.arraySuffix())) {
+                    ParsedStageVarying tex = vOuts.get("texcoord");
+                    if (tex == null) {
+                        tex = vOuts.get("vTexCoord");
+                    }
+                    if (tex != null) {
+                        injectedHeadInits.append("    anvil_TexCoord[0] = vec4(0.0, 0.0, 0.0, 1.0);\n");
+                        injectedTailInits.append("    anvil_TexCoord[0] = ").append(texcoordCopyExpr(tex.name(), tex.type())).append(";\n");
+                    } else if (vertexGlsl.contains("anvil_fullscreen_uv")) {
+                        injectedHeadInits.append("    anvil_TexCoord[0] = vec4(anvil_fullscreen_uv, 0.0, 1.0);\n");
+                    } else {
+                        injectedHeadInits.append("    anvil_TexCoord[0] = vec4(0.0, 0.0, 0.0, 1.0);\n");
+                    }
+                    for (int k = 1; k < 8; k++) {
+                        injectedHeadInits.append("    anvil_TexCoord[").append(k).append("] = vec4(0.0);\n");
+                    }
+                } else if (pf.arraySuffix().isEmpty()) {
+                    injectedHeadInits.append("    ").append(pf.name()).append(" = ").append(defaultZeroExpr(pf.type())).append(";\n");
+                } else {
+                    for (int k = 0; k < pf.arrayCount(); k++) {
+                        injectedHeadInits.append("    ").append(pf.name()).append("[").append(k).append("] = ").append(defaultZeroExpr(pf.type())).append(";\n");
+                    }
+                }
+            }
+        }
+
+        String outFrag = fragChanged ? String.join("\n", fLines) : fragmentGlsl;
+        String outVert = vertexGlsl;
+        if (!injectedDecls.isEmpty()) {
+            int mainOpen = findMainOpenBrace(outVert);
+            if (mainOpen >= 0) {
+                int mainDecl = findMainDeclStart(outVert, mainOpen);
+                int mainClose = findMatchingCloseBrace(outVert, mainOpen);
+                StringBuilder vb = new StringBuilder(outVert.length() + injectedDecls.length() + injectedHeadInits.length() + injectedTailInits.length());
+                vb.append(outVert, 0, mainDecl);
+                vb.append(injectedDecls);
+                vb.append(outVert, mainDecl, mainOpen + 1);
+                vb.append('\n').append(injectedHeadInits);
+                if (!injectedTailInits.isEmpty() && mainClose > mainOpen) {
+                    vb.append(outVert, mainOpen + 1, mainClose);
+                    vb.append('\n').append(injectedTailInits);
+                    vb.append(outVert, mainClose, outVert.length());
+                } else {
+                    vb.append(outVert, mainOpen + 1, outVert.length());
+                }
+                outVert = vb.toString();
+            } else {
+                outVert = outVert + "\n" + injectedDecls;
+            }
+        }
+        return new LinkedStageGlsl(outVert, outFrag);
+    }
+
+    private static String rewriteLayoutLocation(String line, int newLocation) {
+        int start = line.indexOf("layout(");
+        if (start < 0) {
+            return line;
+        }
+        int end = line.indexOf(')', start);
+        if (end < 0) {
+            return line;
+        }
+        return line.substring(0, start) + "layout(location = " + newLocation + ")" + line.substring(end + 1);
     }
 
     private static int fnv1a32(String s) {
