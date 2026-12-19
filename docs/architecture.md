@@ -195,7 +195,7 @@ Each client benchmark runs inside a live Fabric `26.4` client under headless `we
 | `client-culling-fabric-opengl-26.4.json` | OpenGL `4.6 Core` | `34.2532 ms`, `33.2291` to `35.5595 ms` | `17.4393 ms`, `16.2534` to `27.0667 ms` | `1.9641x`, `448` graph walks, `35840` occluded, `18381` sprites culled, `0.0` MSE |
 | `client-batch-fabric-vulkan-26.4.json` | Vulkan `1.4.363` | `1.1386 ms`, `1.1248` to `1.8453 ms` | `0.5519 ms`, `0.5171` to `0.9251 ms` | `2.0631x`, `89600` quads, `358400` vertices, `6459292` pixels, `0.0` MSE |
 | `client-batch-fabric-opengl-26.4.json` | OpenGL `4.6 Core` | `1.1555 ms`, `1.1308` to `5.1835 ms` | `0.5477 ms`, `0.5223` to `0.6680 ms` | `2.1099x`, `89600` quads, `358400` vertices, `6459292` pixels, `0.0` MSE |
-| `client-shader-fabric-vulkan-26.4.json` | Vulkan `1.4.363` | `8.0184 ms`, `7.3984` to `10.1076 ms` | `3.8281 ms`, `3.4435` to `4.3055 ms` | `2.0946x`, `896` shaders, `917504` shadow boxes, `910.3913` shaded MSE, `0.0` MSE |
+| `client-shader-fabric-vulkan-26.4.json` | Vulkan `1.4.363` | `8.0184 ms`, `7.3984` to `10.1076 ms` | `3.8281 ms`, `3.4431` to `4.3055 ms` | `2.0946x`, `896` shaders, `917504` shadow boxes, `910.3913` shaded MSE, `0.0` MSE |
 | `client-shader-fabric-opengl-26.4.json` | OpenGL `4.6 Core` | `8.0512 ms`, `7.8705` to `8.4519 ms` | `3.6212 ms`, `3.2166` to `4.4025 ms` | `2.2234x`, `896` shaders, `917504` shadow boxes, `910.3912` shaded MSE, `0.0` MSE |
 
 ### Profiled limiters
