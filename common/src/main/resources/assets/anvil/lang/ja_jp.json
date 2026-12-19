@@ -20,6 +20,7 @@
   "anvil.tab.extras.short": "HUD",
   "anvil.shaders.title": "シェーダーパック",
   "anvil.shaders.off": "(オフ)",
+  "anvil.shaders.native_badge": "[Native]",
   "anvil.shaders.toggle.on": "シェーダー: オン",
   "anvil.shaders.toggle.off": "シェーダー: オフ",
   "anvil.shaders.shadow_dist": "影距離: %d",

@@ -3,7 +3,11 @@ package dev.itsuki.anvil.harness.client;
 import dev.itsuki.anvil.client.gui.AnvilOptionCatalog;
 import dev.itsuki.anvil.client.gui.AnvilVideoSettingsScreen;
 import dev.itsuki.anvil.client.shader.AnvilShaderPacksScreen;
+import dev.itsuki.anvil.client.shader.AnvilShaderPackSettingsScreen;
 import dev.itsuki.anvil.client.shader.AnvilShaderPipelineController;
+import dev.itsuki.anvil.client.shader.ir.CompiledShaderGraph;
+import dev.itsuki.anvil.client.shader.ir.PackFrontendKind;
+import dev.itsuki.anvil.client.shader.nativepack.AnvilNativePackLoader;
 import dev.itsuki.anvil.config.AnvilConfig;
 import dev.itsuki.anvil.config.AnvilConfigHolder;
 import java.io.IOException;
@@ -162,8 +166,59 @@ public final class IntegrationE2eProbe {
                     + " (reason=" + AnvilShaderPipelineController.fallbackReason() + ")"
             );
         }
+        verifyNativePackAndSettingsUi(mc, videoScreen);
         verifyRealShaderpacksIfPresent(gameDir);
         mc.gui.setScreen(null);
+    }
+
+    public static void verifyNativePackAndSettingsUi(Minecraft mc, Screen videoScreen) throws IOException {
+        AnvilShaderPacksScreen nativeScreen = new AnvilShaderPacksScreen(videoScreen);
+        nativeScreen.init(SCALE_4K_AUTO_WIDTH, SCALE_4K_AUTO_HEIGHT);
+        assertNoWidgetOverlaps(nativeScreen, "AnvilShaderPacksScreen(native)");
+
+        Button nativeBtn = findButtonContaining(nativeScreen, AnvilNativePackLoader.BUILTIN_NATIVE_4K_DISPLAY);
+        if (nativeBtn == null) {
+            throw new AssertionError("Missing built-in shaderpack button for " + AnvilNativePackLoader.BUILTIN_NATIVE_4K_DISPLAY);
+        }
+        nativeBtn.onPress(new MouseButtonInfo(0, 0));
+        if (!AnvilNativePackLoader.BUILTIN_NATIVE_4K_ID.equals(nativeScreen.selectedPackName())) {
+            throw new AssertionError(
+                "Expected native builtin selected, got " + nativeScreen.selectedPackName()
+            );
+        }
+
+        Button applyBtn = findButtonContaining(nativeScreen, "Apply");
+        if (applyBtn == null) {
+            applyBtn = findButtonContaining(nativeScreen, "\u9069\u7528");
+        }
+        if (applyBtn == null) {
+            throw new AssertionError("Missing Apply button on AnvilShaderPacksScreen(native)");
+        }
+        applyBtn.onPress(new MouseButtonInfo(0, 0));
+
+        AnvilShaderPipelineController.PipelineStatus st = AnvilShaderPipelineController.status();
+        String reason = AnvilShaderPipelineController.fallbackReason();
+        CompiledShaderGraph graph = AnvilShaderPipelineController.activeGraph();
+        if (st != AnvilShaderPipelineController.PipelineStatus.ACTIVE_PACK || (reason != null && !reason.isEmpty())) {
+            throw new AssertionError("Built-in native pack failed activation: status=" + st + " reason=" + reason);
+        }
+        if (graph == null || graph.frontendKind() != PackFrontendKind.NATIVE) {
+            throw new AssertionError("Built-in native pack expected NATIVE frontendKind, got " + graph);
+        }
+
+        AnvilShaderPackSettingsScreen settingsScreen = new AnvilShaderPackSettingsScreen(
+            nativeScreen,
+            null,
+            AnvilNativePackLoader.BUILTIN_NATIVE_4K_ID
+        );
+        settingsScreen.init(SCALE_4K_AUTO_WIDTH, SCALE_4K_AUTO_HEIGHT);
+        assertNoWidgetOverlaps(settingsScreen, "AnvilShaderPackSettingsScreen(native)");
+
+        CompiledShaderGraph cinematic = AnvilNativePackLoader.loadBuiltin("CINEMATIC", java.util.Map.of());
+        if (cinematic.shadowPass() == null || !cinematic.shadowPass().enabled()) {
+            throw new AssertionError("Expected CINEMATIC preset to enable shadow pass");
+        }
+        AnvilShaderPipelineController.deactivatePack();
     }
 
     public static void verifyRealShaderpacksIfPresent(Path gameDir) {
@@ -187,6 +242,12 @@ public final class IntegrationE2eProbe {
             if (st != AnvilShaderPipelineController.PipelineStatus.ACTIVE_PACK || (reason != null && !reason.isEmpty())) {
                 throw new AssertionError(
                     "Real shaderpack " + name + " failed live GPU pipeline compile: status=" + st + " reason=" + reason
+                );
+            }
+            CompiledShaderGraph g = AnvilShaderPipelineController.activeGraph();
+            if (g == null || g.frontendKind() != PackFrontendKind.LEGACY_OPTIFINE) {
+                throw new AssertionError(
+                    "Real shaderpack " + name + " missing LEGACY_OPTIFINE activeGraph: " + g
                 );
             }
             AnvilShaderPipelineController.deactivatePack();

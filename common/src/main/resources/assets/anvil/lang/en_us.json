@@ -20,6 +20,7 @@
   "anvil.tab.extras.short": "HUD",
   "anvil.shaders.title": "Shader Packs",
   "anvil.shaders.off": "(Off)",
+  "anvil.shaders.native_badge": "[Native]",
   "anvil.shaders.toggle.on": "Shaders: ON",
   "anvil.shaders.toggle.off": "Shaders: OFF",
   "anvil.shaders.shadow_dist": "Shadow: %d",
