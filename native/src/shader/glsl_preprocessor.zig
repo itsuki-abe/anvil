@@ -660,6 +660,8 @@ const Pass1State = struct {
     uses_gl_texcoord: bool = false,
     uses_gl_front_color: bool = false,
     uses_gl_fog_frag_coord: bool = false,
+    ext_buf: [2048]u8 = undefined,
+    ext_len: usize = 0,
     macros: MacroTable = .{},
     uniforms: [MAX_UNIFORMS]UniformField = undefined,
     uniform_count: usize = 0,
@@ -1106,6 +1108,49 @@ fn parseVersionDirective(rest: []const u8, state: *Pass1State) void {
     }
 }
 
+fn isCoreIn450Extension(ext_name: []const u8) bool {
+    const list = [_][]const u8{
+        "GL_ARB_shader_texture_lod",
+        "GL_EXT_gpu_shader4",
+        "GL_ARB_gpu_shader5",
+        "GL_ARB_explicit_attrib_location",
+        "GL_ARB_shading_language_420pack",
+        "GL_ARB_uniform_buffer_object",
+        "GL_ARB_draw_buffers",
+        "GL_ARB_texture_rg",
+        "GL_ARB_texture_float",
+        "GL_ARB_framebuffer_object",
+        "GL_ARB_shading_language_packing",
+        "GL_ARB_arrays_of_arrays",
+        "GL_ARB_derivative_control",
+        "GL_ARB_shader_image_load_store",
+        "GL_ARB_shader_storage_buffer_object",
+    };
+    for (list) |item| {
+        if (std.mem.eql(u8, ext_name, item)) return true;
+    }
+    return false;
+}
+
+fn recordHoistedExtension(rest: []const u8, state: *Pass1State) void {
+    const s = trimHorizontal(rest);
+    if (s.len == 0) return;
+    var name_end: usize = 0;
+    while (name_end < s.len and (isIdentPart(s[name_end]) or s[name_end] == '_')) : (name_end += 1) {}
+    const ext_name = s[0..name_end];
+    if (ext_name.len == 0 or isCoreIn450Extension(ext_name)) return;
+    if (std.mem.indexOf(u8, state.ext_buf[0..state.ext_len], ext_name) != null) return;
+    const prefix = "#extension ";
+    const needed = prefix.len + s.len + 1;
+    if (state.ext_len + needed > state.ext_buf.len) return;
+    @memcpy(state.ext_buf[state.ext_len .. state.ext_len + prefix.len], prefix);
+    state.ext_len += prefix.len;
+    @memcpy(state.ext_buf[state.ext_len .. state.ext_len + s.len], s);
+    state.ext_len += s.len;
+    state.ext_buf[state.ext_len] = '\n';
+    state.ext_len += 1;
+}
+
 fn parseExtensionDirective(rest: []const u8, state: *Pass1State) void {
     const s = trimHorizontal(rest);
     if (std.mem.indexOf(u8, s, "geometry_shader") != null) {
@@ -1114,7 +1159,7 @@ fn parseExtensionDirective(rest: []const u8, state: *Pass1State) void {
     if (std.mem.indexOf(u8, s, "tessellation_shader") != null) {
         state.unsupported_feature_flags |= UNSUPPORTED_TESSELLATION;
     }
-    if (std.mem.indexOf(u8, s, "compute_shader") != null or std.mem.indexOf(u8, s, "shader_image_load_store") != null) {
+    if (std.mem.indexOf(u8, s, "compute_shader") != null) {
         state.unsupported_feature_flags |= UNSUPPORTED_COMPUTE;
     }
     if (std.mem.indexOf(u8, s, "ray_tracing") != null or
@@ -1123,6 +1168,7 @@ fn parseExtensionDirective(rest: []const u8, state: *Pass1State) void {
     {
         state.unsupported_feature_flags |= UNSUPPORTED_EXT;
     }
+    recordHoistedExtension(s, state);
 }
 
 fn scanUnsupportedTokens(trimmed: []const u8, state: *Pass1State) void {
@@ -1472,8 +1518,20 @@ fn writeRewrittenExpressions(out: *OutWriter, line: []const u8, lower_shadow_sam
                     try out.writeAll("texture");
                     continue;
                 }
-                if (std.mem.eql(u8, ident, "texture2DLod") or std.mem.eql(u8, ident, "texture3DLod") or std.mem.eql(u8, ident, "textureCubeLod")) {
+                if (std.mem.eql(u8, ident, "texture2DLod") or std.mem.eql(u8, ident, "texture3DLod") or std.mem.eql(u8, ident, "textureCubeLod") or std.mem.eql(u8, ident, "texture2DLodARB") or std.mem.eql(u8, ident, "texture3DLodARB") or std.mem.eql(u8, ident, "textureCubeLodARB") or std.mem.eql(u8, ident, "texture2DLodEXT")) {
                     try out.writeAll("textureLod");
+                    continue;
+                }
+                if (std.mem.eql(u8, ident, "texture2DGradARB") or std.mem.eql(u8, ident, "texture3DGradARB") or std.mem.eql(u8, ident, "textureCubeGradARB") or std.mem.eql(u8, ident, "texture2DGradEXT")) {
+                    try out.writeAll("textureGrad");
+                    continue;
+                }
+                if (std.mem.eql(u8, ident, "texture2DProjLod") or std.mem.eql(u8, ident, "texture2DProjLodARB")) {
+                    try out.writeAll("textureProjLod");
+                    continue;
+                }
+                if (std.mem.eql(u8, ident, "texture2DProjGradARB")) {
+                    try out.writeAll("textureProjGrad");
                     continue;
                 }
                 if (std.mem.eql(u8, ident, "texture2DProj")) {
@@ -1486,6 +1544,10 @@ fn writeRewrittenExpressions(out: *OutWriter, line: []const u8, lower_shadow_sam
                 }
                 if (std.mem.eql(u8, ident, "shadow2DLod")) {
                     try out.writeAll("anvil_shadow2DLod");
+                    continue;
+                }
+                if (std.mem.eql(u8, ident, "shadow2DGradARB")) {
+                    try out.writeAll("anvil_shadow2DGrad");
                     continue;
                 }
                 if (std.mem.eql(u8, ident, "shadow2DProj")) {
@@ -1557,7 +1619,7 @@ fn collectVaryings(trimmed: []const u8, state: *Pass1State) PreprocessError!void
     while (true) {
         const sp = findFirstWhitespace(cursor) orelse return;
         const word = cursor[0..sp];
-        if (std.mem.eql(u8, word, "varying")) {
+        if (std.mem.eql(u8, word, "varying") or std.mem.eql(u8, word, "in") or std.mem.eql(u8, word, "out")) {
             cursor = trimHorizontal(cursor[sp + 1 ..]);
             break;
         }
@@ -1770,10 +1832,11 @@ fn tryRewriteVaryingLine(trimmed: []const u8, state: *Pass2State, out: *OutWrite
     var quals_len: usize = 0;
     var cursor = body;
 
+    const expected_dir = if (state.stage_kind == STAGE_VERTEX) "out" else "in";
     while (true) {
         const sp = findFirstWhitespace(cursor) orelse return false;
         const word = cursor[0..sp];
-        if (std.mem.eql(u8, word, "varying")) {
+        if (std.mem.eql(u8, word, "varying") or (state.v4_mode and std.mem.eql(u8, word, expected_dir))) {
             cursor = trimHorizontal(cursor[sp + 1 ..]);
             break;
         }
@@ -1932,8 +1995,20 @@ fn emitAdaptedHeaderV3(
     try out.writeAll("#version ");
     try out.writeU32(target_version);
     try out.writeByte('\n');
+    if (pass1.ext_len > 0) {
+        try out.writeAll(pass1.ext_buf[0..pass1.ext_len]);
+    }
     try out.writeAll(
-        "layout(std140, binding = 0) uniform AnvilIrisBuiltins {\n" ++
+        "struct anvil_FogParameters {\n" ++
+            "    vec4 color;\n" ++
+            "    float density;\n" ++
+            "    float start;\n" ++
+            "    float end;\n" ++
+            "    float scale;\n" ++
+            "};\n" ++
+            "const anvil_FogParameters anvil_Fog = anvil_FogParameters(vec4(0.7, 0.8, 1.0, 1.0), 0.0, 0.0, 128.0, 1.0 / 128.0);\n" ++
+            "#define gl_Fog anvil_Fog\n" ++
+            "layout(std140, binding = 0) uniform AnvilIrisBuiltins {\n" ++
             "    mat4 anvil_ModelViewMatrix;\n" ++
             "    mat4 anvil_ProjectionMatrix;\n" ++
             "    mat4 anvil_ModelViewProjectionMatrix;\n" ++
@@ -1953,6 +2028,7 @@ fn emitAdaptedHeaderV3(
             "#define gl_TextureMatrix anvil_TextureMatrix\n" ++
             "vec4 anvil_shadow2D(sampler2DShadow s, vec3 c) { return vec4(texture(s, c)); }\n" ++
             "vec4 anvil_shadow2DLod(sampler2DShadow s, vec3 c, float l) { return vec4(textureLod(s, c, l)); }\n" ++
+            "vec4 anvil_shadow2DGrad(sampler2DShadow s, vec3 c, vec2 dx, vec2 dy) { return vec4(textureGrad(s, c, dx, dy)); }\n" ++
             "vec4 anvil_shadow2DProj(sampler2DShadow s, vec4 c) { return vec4(textureProj(s, c)); }\n" ++
             "vec4 anvil_shadow2DProjLod(sampler2DShadow s, vec4 c, float l) { return vec4(textureProjLod(s, c, l)); }\n",
     );
@@ -2007,8 +2083,20 @@ fn emitAdaptedHeaderV4(
     try out.writeAll("#version ");
     try out.writeU32(target_version);
     try out.writeByte('\n');
+    if (pass1.ext_len > 0) {
+        try out.writeAll(pass1.ext_buf[0..pass1.ext_len]);
+    }
     try out.writeAll(
-        "layout(std140, binding = 0) uniform AnvilIrisBuiltins {\n" ++
+        "struct anvil_FogParameters {\n" ++
+            "    vec4 color;\n" ++
+            "    float density;\n" ++
+            "    float start;\n" ++
+            "    float end;\n" ++
+            "    float scale;\n" ++
+            "};\n" ++
+            "const anvil_FogParameters anvil_Fog = anvil_FogParameters(vec4(0.7, 0.8, 1.0, 1.0), 0.0, 0.0, 128.0, 1.0 / 128.0);\n" ++
+            "#define gl_Fog anvil_Fog\n" ++
+            "layout(std140, binding = 0) uniform AnvilIrisBuiltins {\n" ++
             "    mat4 anvil_ModelViewMatrix;\n" ++
             "    mat4 anvil_ProjectionMatrix;\n" ++
             "    mat4 anvil_ModelViewProjectionMatrix;\n" ++
@@ -2037,6 +2125,7 @@ fn emitAdaptedHeaderV4(
         try out.writeAll(
             "vec4 anvil_shadow2D(sampler2D s, vec3 c) { return vec4(c.z >= texture(s, c.xy).r - anvil_ShadowBias ? 1.0 : 0.0); }\n" ++
                 "vec4 anvil_shadow2DLod(sampler2D s, vec3 c, float l) { return vec4(c.z >= textureLod(s, c.xy, l).r - anvil_ShadowBias ? 1.0 : 0.0); }\n" ++
+                "vec4 anvil_shadow2DGrad(sampler2D s, vec3 c, vec2 dx, vec2 dy) { return vec4(c.z >= textureGrad(s, c.xy, dx, dy).r - anvil_ShadowBias ? 1.0 : 0.0); }\n" ++
                 "vec4 anvil_shadow2DProj(sampler2D s, vec4 c) { vec3 p = c.xyz / max(c.w, 1e-6); return anvil_shadow2D(s, p); }\n" ++
                 "vec4 anvil_shadow2DProjLod(sampler2D s, vec4 c, float l) { vec3 p = c.xyz / max(c.w, 1e-6); return anvil_shadow2DLod(s, p, l); }\n",
         );
@@ -2044,6 +2133,7 @@ fn emitAdaptedHeaderV4(
         try out.writeAll(
             "vec4 anvil_shadow2D(sampler2DShadow s, vec3 c) { return vec4(texture(s, c)); }\n" ++
                 "vec4 anvil_shadow2DLod(sampler2DShadow s, vec3 c, float l) { return vec4(textureLod(s, c, l)); }\n" ++
+                "vec4 anvil_shadow2DGrad(sampler2DShadow s, vec3 c, vec2 dx, vec2 dy) { return vec4(textureGrad(s, c, dx, dy)); }\n" ++
                 "vec4 anvil_shadow2DProj(sampler2DShadow s, vec4 c) { return vec4(textureProj(s, c)); }\n" ++
                 "vec4 anvil_shadow2DProjLod(sampler2DShadow s, vec4 c, float l) { return vec4(textureProjLod(s, c, l)); }\n",
         );
@@ -2222,7 +2312,7 @@ fn walkPass2(
                 try walkPass2(blob, files, target_idx, depth + 1, max_depth, active_stack, active_len + 1, state, out);
                 continue;
             }
-            if (startsWithKeyword(after_hash, "version")) {
+            if (startsWithKeyword(after_hash, "version") or startsWithKeyword(after_hash, "extension")) {
                 if (!state.do_adapt) {
                     try out.writeAll(raw_line);
                     try out.writeByte('\n');
