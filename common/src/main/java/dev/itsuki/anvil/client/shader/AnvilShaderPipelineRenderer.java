@@ -3,6 +3,7 @@ package dev.itsuki.anvil.client.shader;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.pipeline.ShaderSource;
+import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
@@ -26,22 +27,31 @@ import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.util.ShaderCompileException;
 import dev.itsuki.anvil.client.shader.AnvilCompiledShaderpack.PreprocessedStage;
+import dev.itsuki.anvil.client.shader.AnvilShaderOptionParser.ParsedPackOptions;
 import dev.itsuki.anvil.client.shader.AnvilShaderProgramLayoutV4Snapshot.ReflectedUniformVar;
 import dev.itsuki.anvil.client.shader.AnvilShaderpackLoader.PreprocessOutcomeV4;
+import dev.itsuki.anvil.config.AnvilConfigHolder;
 import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.module.ModuleRegistry;
 import dev.itsuki.anvil.nativebridge.AnvilLayouts;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.atomic.LongAdder;
+import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.BindGroupLayouts;
 import net.minecraft.client.renderer.MappableRingBuffer;
 import net.minecraft.client.renderer.RenderPassLayouts;
@@ -55,6 +65,10 @@ import net.minecraft.client.renderer.texture.TextureManager;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
@@ -64,7 +78,11 @@ import org.joml.Vector4f;
 import org.joml.Vector4fc;
 
 public final class AnvilShaderPipelineRenderer implements AutoCloseable {
-    private static final int COLOR_SLOT_COUNT = 4;
+    static final int COLOR_SLOT_COUNT = 8;
+    static final int SHADOW_COLOR_SLOT_COUNT = 2;
+    static final int NOISE_TEXTURE_SIZE = 256;
+    private static final long NOISE_TEXTURE_SEED = 0x51A7E290F0B1C3D5L;
+
     private static final int TEXTURE_USAGE_ALL = 15;
     private static final int UBO_RING_USAGE = 130;
     private static final int MIN_SHADOW_RES = 256;
@@ -126,6 +144,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
     private final float sunPathRotationDegrees;
     private final int uboAlignment;
     private final int builtinsAlignedStride;
+    private final GpuFormat[] colorFormats;
 
     private final CompiledPassProgram shadowProgram;
     private final List<CompiledPassProgram> compositePrograms;
@@ -133,8 +152,14 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
 
     private GpuTexture shadowDepthTexture;
     private GpuTextureView shadowDepthView;
+    private final GpuTexture[] shadowColorTextures = new GpuTexture[SHADOW_COLOR_SLOT_COUNT];
+    private final GpuTextureView[] shadowColorViews = new GpuTextureView[SHADOW_COLOR_SLOT_COUNT];
     private GpuTexture fallbackBlackTexture;
     private GpuTextureView fallbackBlackView;
+    private GpuTexture noiseTexture;
+    private GpuTextureView noiseTextureView;
+    private final Map<String, GpuTexture> customTextures = new LinkedHashMap<>();
+    private final Map<String, GpuTextureView> customTextureViews = new LinkedHashMap<>();
 
     private int colorWidth;
     private int colorHeight;
@@ -143,6 +168,10 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
     private final GpuTexture[] colorBankB = new GpuTexture[COLOR_SLOT_COUNT];
     private final GpuTextureView[] colorViewB = new GpuTextureView[COLOR_SLOT_COUNT];
     private final int[] readBank = new int[COLOR_SLOT_COUNT];
+
+    private int frameCounter;
+    private float smoothedWetness;
+    private long lastLevelClock = -1L;
 
     private final MappableRingBuffer passUniformRing;
     private MappableRingBuffer shadowSectionRing;
@@ -187,6 +216,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
         float shadowDistance,
         float sunPathRotationDegrees,
         int uboAlignment,
+        GpuFormat[] colorFormats,
         CompiledPassProgram shadowProgram,
         List<CompiledPassProgram> compositePrograms,
         CompiledPassProgram finalProgram,
@@ -194,12 +224,15 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
         GpuTextureView shadowDepthView,
         GpuTexture fallbackBlackTexture,
         GpuTextureView fallbackBlackView,
+        GpuTexture noiseTexture,
+        GpuTextureView noiseTextureView,
         MappableRingBuffer passUniformRing
     ) {
         this.shadowResolution = shadowResolution;
         this.shadowDistance = shadowDistance;
         this.sunPathRotationDegrees = sunPathRotationDegrees;
         this.uboAlignment = uboAlignment;
+        this.colorFormats = colorFormats;
         this.builtinsAlignedStride = alignUp(ShaderLayouts.ANVIL_IRIS_BUILTINS_STD140_BYTES, uboAlignment);
         this.shadowProgram = shadowProgram;
         this.compositePrograms = compositePrograms;
@@ -208,6 +241,8 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
         this.shadowDepthView = shadowDepthView;
         this.fallbackBlackTexture = fallbackBlackTexture;
         this.fallbackBlackView = fallbackBlackView;
+        this.noiseTexture = noiseTexture;
+        this.noiseTextureView = noiseTextureView;
         this.passUniformRing = passUniformRing;
     }
 
@@ -244,6 +279,83 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
         return lastFrameShadowCasters;
     }
 
+    static GpuFormat parseGpuFormat(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return GpuFormat.RGBA8_UNORM;
+        }
+        String norm = raw.trim().toUpperCase(Locale.ROOT);
+        return switch (norm) {
+            case "RGBA8", "RGBA8_UNORM", "RGBA" -> GpuFormat.RGBA8_UNORM;
+            case "RGBA8_SNORM" -> GpuFormat.RGBA8_SNORM;
+            case "RGBA16", "RGBA16_UNORM" -> GpuFormat.RGBA16_UNORM;
+            case "RGBA16_SNORM" -> GpuFormat.RGBA16_SNORM;
+            case "RGBA16F", "RGBA16_FLOAT" -> GpuFormat.RGBA16_FLOAT;
+            case "RGBA32F", "RGBA32_FLOAT" -> GpuFormat.RGBA32_FLOAT;
+            case "RGB10_A2", "RGB10A2", "RGB10A2_UNORM" -> GpuFormat.RGB10A2_UNORM;
+            case "R11F_G11F_B10F", "RG11B10F", "RG11B10_FLOAT" -> GpuFormat.RG11B10_FLOAT;
+            case "R8", "R8_UNORM" -> GpuFormat.R8_UNORM;
+            case "RG8", "RG8_UNORM" -> GpuFormat.RG8_UNORM;
+            case "R16F", "R16_FLOAT" -> GpuFormat.R16_FLOAT;
+            case "RG16F", "RG16_FLOAT" -> GpuFormat.RG16_FLOAT;
+            case "R32F", "R32_FLOAT" -> GpuFormat.R32_FLOAT;
+            case "RG32F", "RG32_FLOAT" -> GpuFormat.RG32_FLOAT;
+            default -> GpuFormat.RGBA8_UNORM;
+        };
+    }
+
+    static GpuFormat[] resolveColortexFormats(AnvilShaderpackSource source, Map<String, String> properties) {
+        GpuFormat[] formats = new GpuFormat[COLOR_SLOT_COUNT];
+        Arrays.fill(formats, GpuFormat.RGBA8_UNORM);
+        Map<String, String> constants = source != null
+            ? AnvilShaderOptionParser.parse(source).formatConstants()
+            : Map.of();
+        for (int i = 0; i < COLOR_SLOT_COUNT; i++) {
+            String key = "colortex" + i + "Format";
+            String val = properties != null ? properties.get(key) : null;
+            if (val == null) {
+                val = constants.get(key);
+            }
+            if (val != null) {
+                formats[i] = parseGpuFormat(val);
+            }
+        }
+        return formats;
+    }
+
+    static List<String> discoverPassStems(AnvilCompiledShaderpack pack) {
+        List<String> stems = new ArrayList<>(48);
+        addIfPair(pack, stems, "shaders/begin");
+        for (int i = 1; i <= 7; i++) {
+            addIfPair(pack, stems, "shaders/begin" + i);
+        }
+        addIfPair(pack, stems, "shaders/prepare");
+        for (int i = 1; i <= 7; i++) {
+            addIfPair(pack, stems, "shaders/prepare" + i);
+        }
+        addIfPair(pack, stems, "shaders/deferred");
+        for (int i = 1; i <= 15; i++) {
+            addIfPair(pack, stems, "shaders/deferred" + i);
+        }
+        addIfPair(pack, stems, "shaders/composite");
+        for (int i = 1; i <= 15; i++) {
+            addIfPair(pack, stems, "shaders/composite" + i);
+        }
+        return stems;
+    }
+
+    private static void addIfPair(AnvilCompiledShaderpack pack, List<String> out, String stem) {
+        if (pack.stages().get(stem + ".vsh") != null && pack.stages().get(stem + ".fsh") != null) {
+            out.add(stem);
+        }
+    }
+
+    static byte[] generateDeterministicNoiseRgba(int size) {
+        byte[] bytes = new byte[size * size * 4];
+        Random rng = new Random(NOISE_TEXTURE_SEED);
+        rng.nextBytes(bytes);
+        return bytes;
+    }
+
     static AnvilShaderPipelineRenderer compile(
         AnvilShaderpackSource source,
         AnvilCompiledShaderpack pack
@@ -255,6 +367,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
         int shadowRes = resolveShadowResolution(pack);
         float shadowDist = resolveShadowDistance(pack);
         float sunRot = resolveSunPathRotation(pack);
+        GpuFormat[] colorFormats = resolveColortexFormats(source, pack.properties());
 
         ShaderNative api = ModuleRegistry.global().isModuleDispatchNativeActive(AnvilModuleId.SHADER_PIPELINE)
             ? ShaderNative.globalOrNull()
@@ -268,36 +381,30 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
         GpuTextureView shadowView = null;
         GpuTexture blackTex = null;
         GpuTextureView blackView = null;
+        GpuTexture noiseTex = null;
+        GpuTextureView noiseView = null;
         MappableRingBuffer passRing = null;
 
         try {
             shadowProg = compileShadowProgram(source, pack, api, faultMode);
 
-            List<String> compositeStems = new ArrayList<>(16);
-            compositeStems.add("shaders/composite");
-            for (int i = 1; i <= 15; i++) {
-                compositeStems.add("shaders/composite" + i);
-            }
-            for (String stem : compositeStems) {
+            List<String> passStems = discoverPassStems(pack);
+            for (String stem : passStems) {
                 PreprocessedStage vsh = pack.stages().get(stem + ".vsh");
                 PreprocessedStage fsh = pack.stages().get(stem + ".fsh");
-                if (vsh != null && fsh != null) {
-                    String slug = stem.substring("shaders/".length());
-                    int[] targets = resolveTargetSlots(fsh.directives());
-                    RenderPassLayout layout = targets.length == 1
-                        ? RenderPassLayouts.COLOR_ONLY
-                        : RenderPassLayout.simple("Anvil " + slug, GpuFormat.RGBA8_UNORM, targets.length);
-                    composites.add(compileFullscreenProgram(
-                        source,
-                        slug,
-                        vsh,
-                        fsh,
-                        api,
-                        faultMode,
-                        layout,
-                        targets
-                    ));
-                }
+                String slug = stem.substring("shaders/".length());
+                int[] targets = resolveTargetSlots(fsh.directives());
+                RenderPassLayout layout = buildPassLayout(slug, targets, colorFormats);
+                composites.add(compileFullscreenProgram(
+                    source,
+                    slug,
+                    vsh,
+                    fsh,
+                    api,
+                    faultMode,
+                    layout,
+                    targets
+                ));
             }
 
             PreprocessedStage finalVsh = pack.stages().get("shaders/final.vsh");
@@ -316,7 +423,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
             }
 
             if (composites.isEmpty() && finalProg == null) {
-                throw new ShaderCompileException("Pack defines neither composite* nor final post pass");
+                throw new ShaderCompileException("Pack defines no executable post pass");
             }
 
             shadowTex = device.createTexture(
@@ -340,7 +447,23 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
                 1
             );
             blackView = device.createTextureView(blackTex);
-            device.createCommandEncoder().clearColorTexture(blackTex, BLACK_OPAQUE);
+            CommandEncoder initEncoder = device.createCommandEncoder();
+            initEncoder.clearColorTexture(blackTex, BLACK_OPAQUE);
+
+            noiseTex = device.createTexture(
+                () -> "Anvil noisetex",
+                TEXTURE_USAGE_ALL,
+                GpuFormat.RGBA8_UNORM,
+                NOISE_TEXTURE_SIZE,
+                NOISE_TEXTURE_SIZE,
+                1,
+                1
+            );
+            noiseView = device.createTextureView(noiseTex);
+            byte[] noiseBytes = generateDeterministicNoiseRgba(NOISE_TEXTURE_SIZE);
+            ByteBuffer noiseBuf = ByteBuffer.allocateDirect(noiseBytes.length);
+            noiseBuf.put(noiseBytes).flip();
+            initEncoder.writeToTexture(noiseTex, noiseBuf, 0, 0, 0, NOISE_TEXTURE_SIZE, NOISE_TEXTURE_SIZE, 0);
 
             int builtinsStride = alignUp(ShaderLayouts.ANVIL_IRIS_BUILTINS_STD140_BYTES, uboAlign);
             int totalUboBytes = builtinsStride + packAlignedBytes(shadowProg, uboAlign);
@@ -352,11 +475,12 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
             }
             passRing = new MappableRingBuffer(() -> "Anvil Shaderpack UBOs", UBO_RING_USAGE, Math.max(uboAlign, totalUboBytes));
 
-            return new AnvilShaderPipelineRenderer(
+            AnvilShaderPipelineRenderer renderer = new AnvilShaderPipelineRenderer(
                 shadowRes,
                 shadowDist,
                 sunRot,
                 uboAlign,
+                colorFormats,
                 shadowProg,
                 List.copyOf(composites),
                 finalProg,
@@ -364,11 +488,21 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
                 shadowView,
                 blackTex,
                 blackView,
+                noiseTex,
+                noiseView,
                 passRing
             );
+            renderer.initOptionalShadowColorAndCustomTextures(device, initEncoder, source, pack);
+            return renderer;
         } catch (Throwable t) {
             if (passRing != null) {
                 passRing.close();
+            }
+            if (noiseView != null) {
+                noiseView.close();
+            }
+            if (noiseTex != null) {
+                noiseTex.close();
             }
             if (blackView != null) {
                 blackView.close();
@@ -396,6 +530,119 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
             }
             throw new ShaderCompileException("Shaderpack compilation error: " + t.getMessage());
         }
+    }
+
+    private void initOptionalShadowColorAndCustomTextures(
+        GpuDevice device,
+        CommandEncoder encoder,
+        AnvilShaderpackSource source,
+        AnvilCompiledShaderpack pack
+    ) {
+        boolean needsShadowColor0 = referencesSampler("shadowcolor0");
+        boolean needsShadowColor1 = referencesSampler("shadowcolor1");
+        if (needsShadowColor0) {
+            shadowColorTextures[0] = device.createTexture(
+                () -> "Anvil shadowcolor0",
+                TEXTURE_USAGE_ALL,
+                GpuFormat.RGBA8_UNORM,
+                shadowResolution,
+                shadowResolution,
+                1,
+                1
+            );
+            shadowColorViews[0] = device.createTextureView(shadowColorTextures[0]);
+            encoder.clearColorTexture(shadowColorTextures[0], ZERO_COLOR);
+        }
+        if (needsShadowColor1) {
+            shadowColorTextures[1] = device.createTexture(
+                () -> "Anvil shadowcolor1",
+                TEXTURE_USAGE_ALL,
+                GpuFormat.RGBA8_UNORM,
+                shadowResolution,
+                shadowResolution,
+                1,
+                1
+            );
+            shadowColorViews[1] = device.createTextureView(shadowColorTextures[1]);
+            encoder.clearColorTexture(shadowColorTextures[1], ZERO_COLOR);
+        }
+
+        for (Map.Entry<String, String> entry : pack.properties().entrySet()) {
+            String key = entry.getKey();
+            if (!key.startsWith("texture.")) {
+                continue;
+            }
+            int lastDot = key.lastIndexOf('.');
+            if (lastDot < 0 || lastDot >= key.length() - 1) {
+                continue;
+            }
+            String samplerName = key.substring(lastDot + 1).trim();
+            if (samplerName.isEmpty() || customTextureViews.containsKey(samplerName)) {
+                continue;
+            }
+            byte[] pngBytes = source.findTextureBytes(entry.getValue().trim());
+            if (pngBytes == null || pngBytes.length == 0) {
+                continue;
+            }
+            try (NativeImage img = NativeImage.read(pngBytes)) {
+                int tw = img.getWidth();
+                int th = img.getHeight();
+                if (tw <= 0 || th <= 0) {
+                    continue;
+                }
+                GpuTexture tex = device.createTexture(
+                    () -> "Anvil custom " + samplerName,
+                    TEXTURE_USAGE_ALL,
+                    GpuFormat.RGBA8_UNORM,
+                    tw,
+                    th,
+                    1,
+                    1
+                );
+                GpuTextureView view = device.createTextureView(tex);
+                int[] pixels = img.getPixelsABGR();
+                ByteBuffer buf = ByteBuffer.allocateDirect(pixels.length * 4).order(ByteOrder.nativeOrder());
+                buf.asIntBuffer().put(pixels);
+                encoder.writeToTexture(tex, buf, 0, 0, 0, tw, th, 0);
+                customTextures.put(samplerName, tex);
+                customTextureViews.put(samplerName, view);
+            } catch (IOException | RuntimeException ignored) {
+            }
+        }
+    }
+
+    private boolean referencesSampler(String samplerName) {
+        if (shadowProgram.samplerUniforms().contains(samplerName)) {
+            return true;
+        }
+        for (CompiledPassProgram cp : compositePrograms) {
+            if (cp.samplerUniforms().contains(samplerName)) {
+                return true;
+            }
+        }
+        return finalProgram != null && finalProgram.samplerUniforms().contains(samplerName);
+    }
+
+    private static RenderPassLayout buildPassLayout(String slug, int[] targets, GpuFormat[] colorFormats) {
+        boolean allRgba8 = true;
+        for (int slot : targets) {
+            if (slot >= 0 && slot < colorFormats.length && colorFormats[slot] != GpuFormat.RGBA8_UNORM) {
+                allRgba8 = false;
+                break;
+            }
+        }
+        if (allRgba8 && targets.length == 1) {
+            return RenderPassLayouts.COLOR_ONLY;
+        }
+        if (allRgba8) {
+            return RenderPassLayout.simple("Anvil " + slug, GpuFormat.RGBA8_UNORM, targets.length);
+        }
+        GpuFormat first = colorFormats[targets[0]];
+        GpuFormat[] rest = new GpuFormat[targets.length - 1];
+        for (int i = 1; i < targets.length; i++) {
+            rest[i - 1] = colorFormats[targets[i]];
+        }
+        return RenderPassLayout.simple("Anvil " + slug, first, rest);
     }
 
     private static int packAlignedBytes(CompiledPassProgram prog, int uboAlign) {
@@ -742,11 +989,11 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
         };
     }
 
-    private static int[] resolveTargetSlots(AnvilShaderDirectivesSnapshot directives) {
+    static int[] resolveTargetSlots(AnvilShaderDirectivesSnapshot directives) {
         if (directives == null || directives.drawbuffersCount() <= 0 || directives.renderTargets().isEmpty()) {
             return new int[] { 0 };
         }
-        List<Integer> unique = new ArrayList<>(4);
+        List<Integer> unique = new ArrayList<>(COLOR_SLOT_COUNT);
         for (int t : directives.renderTargets()) {
             if (t >= 0 && t < COLOR_SLOT_COUNT && !unique.contains(t)) {
                 unique.add(t);
@@ -785,12 +1032,13 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
     }
 
     private static float resolveShadowDistance(AnvilCompiledShaderpack pack) {
+        float configCap = Math.clamp((float) AnvilConfigHolder.get().maxShadowDistance(), 16.0f, 512.0f);
         String prop = pack.properties().get("shadowDistance");
         if (prop != null) {
             try {
                 float parsed = Float.parseFloat(prop.trim());
                 if (Float.isFinite(parsed) && parsed > 0.0f) {
-                    return Math.clamp(parsed, 32.0f, 256.0f);
+                    return Math.clamp(Math.min(parsed, configCap), 16.0f, 512.0f);
                 }
             } catch (NumberFormatException ignored) {
             }
@@ -799,11 +1047,11 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
             if (st.directives() != null && st.directives().shadowDistanceF32Bits() != 0) {
                 float v = st.directives().shadowDistance();
                 if (Float.isFinite(v) && v > 0.0f) {
-                    return Math.clamp(v, 32.0f, 256.0f);
+                    return Math.clamp(Math.min(v, configCap), 16.0f, 512.0f);
                 }
             }
         }
-        return DEFAULT_SHADOW_DIST;
+        return Math.min(DEFAULT_SHADOW_DIST, configCap);
     }
 
     private static float resolveSunPathRotation(AnvilCompiledShaderpack pack) {
@@ -841,10 +1089,11 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
         CommandEncoder encoder = device.createCommandEncoder();
         for (int i = 0; i < COLOR_SLOT_COUNT; i++) {
             final int slot = i;
+            final GpuFormat fmt = colorFormats[i];
             colorBankA[i] = device.createTexture(
                 () -> "Anvil colortexA" + slot,
                 TEXTURE_USAGE_ALL,
-                GpuFormat.RGBA8_UNORM,
+                fmt,
                 width,
                 height,
                 1,
@@ -856,7 +1105,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
             colorBankB[i] = device.createTexture(
                 () -> "Anvil colortexB" + slot,
                 TEXTURE_USAGE_ALL,
-                GpuFormat.RGBA8_UNORM,
+                fmt,
                 width,
                 height,
                 1,
@@ -904,6 +1153,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
         float camOffY = (float) (camBlockY - camPos.y);
         float camOffZ = (float) (camBlockZ - camPos.z);
         float frameTimeCounter = (float) (levelRenderState.gameTime % 24000L) * 0.05f;
+        LiveFrameUniforms liveUniforms = sampleLiveUniforms(levelRenderState);
 
         GpuBuffer uboBuf = passUniformRing.currentBuffer();
         List<GpuBufferSlice> builtinsSlices = new ArrayList<>(2 + compositePrograms.size());
@@ -929,7 +1179,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
             );
             builtinsSlices.add(uboBuf.slice(cursor, ShaderLayouts.ANVIL_IRIS_BUILTINS_STD140_BYTES));
             cursor += builtinsAlignedStride;
-            packSlices.add(writeProgramPackSlice(uboBuf, data, cursor, shadowProgram, width, height, camPos, frameTimeCounter, levelRenderState, cameraState));
+            packSlices.add(writeProgramPackSlice(uboBuf, data, cursor, shadowProgram, width, height, camPos, frameTimeCounter, levelRenderState, cameraState, liveUniforms));
             cursor += packAlignedBytes(shadowProgram, uboAlignment);
 
             for (CompiledPassProgram cp : compositePrograms) {
@@ -949,7 +1199,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
                 );
                 builtinsSlices.add(uboBuf.slice(cursor, ShaderLayouts.ANVIL_IRIS_BUILTINS_STD140_BYTES));
                 cursor += builtinsAlignedStride;
-                packSlices.add(writeProgramPackSlice(uboBuf, data, cursor, cp, width, height, camPos, frameTimeCounter, levelRenderState, cameraState));
+                packSlices.add(writeProgramPackSlice(uboBuf, data, cursor, cp, width, height, camPos, frameTimeCounter, levelRenderState, cameraState, liveUniforms));
                 cursor += packAlignedBytes(cp, uboAlignment);
             }
 
@@ -970,7 +1220,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
                 );
                 builtinsSlices.add(uboBuf.slice(cursor, ShaderLayouts.ANVIL_IRIS_BUILTINS_STD140_BYTES));
                 cursor += builtinsAlignedStride;
-                packSlices.add(writeProgramPackSlice(uboBuf, data, cursor, finalProgram, width, height, camPos, frameTimeCounter, levelRenderState, cameraState));
+                packSlices.add(writeProgramPackSlice(uboBuf, data, cursor, finalProgram, width, height, camPos, frameTimeCounter, levelRenderState, cameraState, liveUniforms));
             }
         }
 
@@ -1092,7 +1342,108 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
         if (shadowSectionRing != null) {
             shadowSectionRing.rotate();
         }
+        frameCounter++;
         GPU_SHADED_FRAMES.increment();
+    }
+
+    private record LiveFrameUniforms(
+        int worldTime,
+        int moonPhase,
+        float rainStrength,
+        float wetness,
+        float thunderStrength,
+        int eyeBrightnessX,
+        int eyeBrightnessY,
+        float nightVision,
+        float blindness,
+        float darknessFactor,
+        int heldBlockLightValue,
+        int isEyeInWater,
+        int frameCounter
+    ) {}
+
+    private LiveFrameUniforms sampleLiveUniforms(LevelRenderState levelRenderState) {
+        Minecraft mc = Minecraft.getInstance();
+        ClientLevel level = mc != null ? mc.level : null;
+        LocalPlayer player = mc != null ? mc.player : null;
+        float partialTick = mc != null && mc.getDeltaTracker() != null
+            ? mc.getDeltaTracker().getGameTimeDeltaPartialTick(false)
+            : 0.0f;
+
+        int worldTime = 6000;
+        int moonPhase = 0;
+        float rain = levelRenderState.weatherRenderState.intensity;
+        float thunder = 0.0f;
+        int eyeBlock = 15;
+        int eyeSky = 15;
+        float nightVision = 0.0f;
+        float blindness = 0.0f;
+        float darkness = 0.0f;
+        int heldLight = 0;
+        int inWater = 0;
+
+        if (level != null) {
+            long clock = level.getDefaultClockTime();
+            worldTime = (int) Math.floorMod(clock, 24000L);
+            moonPhase = (int) Math.floorMod(clock / 24000L, 8L);
+            rain = level.getRainLevel(partialTick);
+            thunder = level.getThunderLevel(partialTick);
+            if (lastLevelClock != clock) {
+                smoothedWetness += (rain - smoothedWetness) * 0.02f;
+                lastLevelClock = clock;
+            }
+        } else {
+            smoothedWetness = rain;
+        }
+
+        if (player != null) {
+            if (level != null) {
+                BlockPos eyePos = BlockPos.containing(player.getEyePosition(partialTick));
+                eyeBlock = level.getBrightness(LightLayer.BLOCK, eyePos);
+                eyeSky = level.getBrightness(LightLayer.SKY, eyePos);
+            }
+            if (player.hasEffect(MobEffects.NIGHT_VISION)) {
+                nightVision = 1.0f;
+            }
+            if (player.hasEffect(MobEffects.BLINDNESS)) {
+                blindness = 1.0f;
+            }
+            if (player.hasEffect(MobEffects.DARKNESS)) {
+                darkness = 1.0f;
+            }
+            ItemStack main = player.getMainHandItem();
+            ItemStack off = player.getOffhandItem();
+            heldLight = Math.max(itemLightEmission(main), itemLightEmission(off));
+            if (player.isUnderWater()) {
+                inWater = 1;
+            }
+        }
+
+        return new LiveFrameUniforms(
+            worldTime,
+            moonPhase,
+            rain,
+            smoothedWetness,
+            thunder,
+            eyeBlock * 16,
+            eyeSky * 16,
+            nightVision,
+            blindness,
+            darkness,
+            heldLight,
+            inWater,
+            frameCounter
+        );
+    }
+
+    private static int itemLightEmission(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return 0;
+        }
+        if (stack.getItem() instanceof BlockItem bi) {
+            return bi.getBlock().defaultBlockState().getLightEmission();
+        }
+        return 0;
     }
 
     private void executeShadowPass(
@@ -1366,6 +1717,12 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
                 pass.setUniform(name, readBank[2] == 0 ? colorViewA[2] : colorViewB[2], linearSampler);
             } else if ("composite".equals(name)) {
                 pass.setUniform(name, readBank[3] == 0 ? colorViewA[3] : colorViewB[3], linearSampler);
+            } else if ("noisetex".equals(name)) {
+                pass.setUniform(name, noiseTextureView != null ? noiseTextureView : fallbackBlackView, linearSampler);
+            } else if ("shadowcolor0".equals(name) || "shadowcolor".equals(name)) {
+                pass.setUniform(name, shadowColorViews[0] != null ? shadowColorViews[0] : fallbackBlackView, linearSampler);
+            } else if ("shadowcolor1".equals(name)) {
+                pass.setUniform(name, shadowColorViews[1] != null ? shadowColorViews[1] : fallbackBlackView, linearSampler);
             } else if (name.startsWith("depthtex") || "gdepthtex".equals(name)) {
                 pass.setUniform(name, mainDepthView, nearestSampler);
             } else if (name.startsWith("shadowtex") || "shadow".equals(name) || "watershadow".equals(name)) {
@@ -1374,6 +1731,8 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
                 pass.setUniform(name, blockAtlasView, nearestSampler);
             } else if ("lightmap".equals(name)) {
                 pass.setUniform(name, lightmapView, linearSampler);
+            } else if (customTextureViews.containsKey(name)) {
+                pass.setUniform(name, customTextureViews.get(name), linearSampler);
             } else {
                 pass.setUniform(name, fallbackBlackView, nearestSampler);
             }
@@ -1544,7 +1903,8 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
         Vec3 camPos,
         float frameTimeCounter,
         LevelRenderState levelRenderState,
-        CameraRenderState cameraState
+        CameraRenderState cameraState,
+        LiveFrameUniforms live
     ) {
         if (!prog.usesPackUniforms() || prog.packLayout() == null || prog.packLayout().packUboTotalBytes() <= 0) {
             return null;
@@ -1584,15 +1944,21 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
                 case "aspectRatio" -> putFloatIfRoom(buf, off, uv.std140Size(), (float) width / (float) Math.max(1, height));
                 case "near" -> putFloatIfRoom(buf, off, uv.std140Size(), 0.05f);
                 case "far" -> putFloatIfRoom(buf, off, uv.std140Size(), farPlane);
-                case "rainStrength", "wetness" -> putFloatIfRoom(buf, off, uv.std140Size(), levelRenderState.weatherRenderState.intensity);
+                case "rainStrength" -> putFloatIfRoom(buf, off, uv.std140Size(), live.rainStrength());
+                case "wetness" -> putFloatIfRoom(buf, off, uv.std140Size(), live.wetness());
+                case "thunderStrength" -> putFloatIfRoom(buf, off, uv.std140Size(), live.thunderStrength());
+                case "nightVision" -> putFloatIfRoom(buf, off, uv.std140Size(), live.nightVision());
+                case "blindness" -> putFloatIfRoom(buf, off, uv.std140Size(), live.blindness());
+                case "darknessFactor" -> putFloatIfRoom(buf, off, uv.std140Size(), live.darknessFactor());
+                case "eyeBrightness" -> putIvec2IfRoom(buf, off, uv.std140Size(), live.eyeBrightnessX(), live.eyeBrightnessY());
+                case "heldBlockLightValue" -> putIntIfRoom(buf, off, uv.std140Size(), live.heldBlockLightValue());
+                case "isEyeInWater" -> putIntIfRoom(buf, off, uv.std140Size(), live.isEyeInWater());
+                case "moonPhase" -> putIntIfRoom(buf, off, uv.std140Size(), live.moonPhase());
+                case "frameCounter" -> putIntIfRoom(buf, off, uv.std140Size(), live.frameCounter());
                 case "sunAngle", "shadowAngle" -> putFloatIfRoom(buf, off, uv.std140Size(), levelRenderState.skyRenderState.sunAngle);
                 case "frameTimeCounter" -> putFloatIfRoom(buf, off, uv.std140Size(), frameTimeCounter);
                 case "exposure", "shadowLightStrength" -> putFloatIfRoom(buf, off, uv.std140Size(), 1.0f);
-                case "worldTime" -> {
-                    if (uv.std140Size() >= 4) {
-                        buf.putInt(off, 6000);
-                    }
-                }
+                case "worldTime" -> putIntIfRoom(buf, off, uv.std140Size(), live.worldTime());
                 case "gbufferProjection" -> putMat4IfRoom(buf, off, uv.std140Size(), gbufferProj);
                 case "gbufferProjectionInverse" -> putMat4IfRoom(buf, off, uv.std140Size(), gbufferProjInv);
                 case "gbufferModelView" -> putMat4IfRoom(buf, off, uv.std140Size(), gbufferModelView);
@@ -1606,6 +1972,19 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
             }
         }
         return uboBuf.slice(base, totalBytes);
+    }
+
+    private static void putIntIfRoom(ByteBuffer buf, int off, int size, int v) {
+        if (size >= 4) {
+            buf.putInt(off, v);
+        }
+    }
+
+    private static void putIvec2IfRoom(ByteBuffer buf, int off, int size, int x, int y) {
+        if (size >= 8) {
+            buf.putInt(off, x);
+            buf.putInt(off + 4, y);
+        }
     }
 
     private static void putFloatIfRoom(ByteBuffer buf, int off, int size, float v) {
@@ -1692,11 +2071,37 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
         }
         closed = true;
         destroyColorBanks();
+        for (GpuTextureView v : customTextureViews.values()) {
+            v.close();
+        }
+        customTextureViews.clear();
+        for (GpuTexture t : customTextures.values()) {
+            t.close();
+        }
+        customTextures.clear();
+        for (int i = 0; i < SHADOW_COLOR_SLOT_COUNT; i++) {
+            if (shadowColorViews[i] != null) {
+                shadowColorViews[i].close();
+                shadowColorViews[i] = null;
+            }
+            if (shadowColorTextures[i] != null) {
+                shadowColorTextures[i].close();
+                shadowColorTextures[i] = null;
+            }
+        }
         if (shadowSectionRing != null) {
             shadowSectionRing.close();
             shadowSectionRing = null;
         }
         passUniformRing.close();
+        if (noiseTextureView != null) {
+            noiseTextureView.close();
+            noiseTextureView = null;
+        }
+        if (noiseTexture != null) {
+            noiseTexture.close();
+            noiseTexture = null;
+        }
         if (fallbackBlackView != null) {
             fallbackBlackView.close();
             fallbackBlackView = null;

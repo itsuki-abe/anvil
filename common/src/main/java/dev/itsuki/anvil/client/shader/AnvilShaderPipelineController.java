@@ -3,13 +3,18 @@ package dev.itsuki.anvil.client.shader;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import dev.itsuki.anvil.client.shader.AnvilCompiledShaderpack.PreprocessedStage;
+import dev.itsuki.anvil.client.shader.AnvilShaderOptionParser.ParsedPackOptions;
+import dev.itsuki.anvil.config.AnvilConfig;
+import dev.itsuki.anvil.config.AnvilConfigHolder;
 import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.module.ModuleRegistry;
 import dev.itsuki.anvil.module.ModuleState;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.Objects;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.renderer.ViewArea;
 import net.minecraft.client.renderer.chunk.SectionRenderDispatcher;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
@@ -39,6 +44,74 @@ public final class AnvilShaderPipelineController {
     private static AnvilShaderPipelineRenderer activeRenderer;
 
     private AnvilShaderPipelineController() {}
+
+    public static Screen createShaderPacksScreen(Screen parent) {
+        return new AnvilShaderPacksScreen(parent);
+    }
+
+    public static void toggleShadersEnabled(Path gameDirectory) {
+        AnvilConfig next = AnvilConfigHolder.updateAndSave(
+            c -> c.toBuilder().shadersEnabled(!c.shadersEnabled()).build()
+        );
+        if (!next.shadersEnabled()) {
+            deactivatePack();
+        } else {
+            applyConfigAndReload(gameDirectory);
+        }
+    }
+
+    public static void reloadActivePack(Path gameDirectory) {
+        String prop = System.getProperty(SHADERPACK_PROPERTY);
+        if (prop != null && !prop.isBlank()) {
+            Path resolved = resolvePackPath(gameDirectory, prop.trim());
+            if (resolved != null) {
+                activatePackWithOverrides(resolved, gameDirectory);
+                return;
+            }
+        }
+        applyConfigAndReload(gameDirectory);
+    }
+
+    public static void applyConfigAndReload(Path gameDirectory) {
+        String prop = System.getProperty(SHADERPACK_PROPERTY);
+        if (prop != null && !prop.isBlank()) {
+            Path resolved = resolvePackPath(gameDirectory, prop.trim());
+            if (resolved != null) {
+                activatePackWithOverrides(resolved, gameDirectory);
+                return;
+            }
+        }
+        AnvilConfig cfg = AnvilConfigHolder.get();
+        if (!cfg.shadersEnabled() || cfg.selectedShaderpack().isBlank()) {
+            deactivatePack();
+            return;
+        }
+        Path candidate = resolvePackPath(gameDirectory, cfg.selectedShaderpack().trim());
+        if (candidate != null) {
+            activatePackWithOverrides(candidate, gameDirectory);
+        } else {
+            LOGGER.warn("Configured shaderpack '{}' not found; keeping Vanilla rendering", cfg.selectedShaderpack());
+            deactivatePack();
+        }
+    }
+
+    private static Path resolvePackPath(Path gameDirectory, String trimmed) {
+        Path direct = Path.of(trimmed);
+        if (Files.exists(direct)) {
+            return direct;
+        }
+        if (gameDirectory != null) {
+            Path inDir = gameDirectory.resolve("shaderpacks").resolve(trimmed);
+            if (Files.exists(inDir)) {
+                return inDir;
+            }
+            Path withZip = gameDirectory.resolve("shaderpacks").resolve(trimmed + ".zip");
+            if (Files.exists(withZip)) {
+                return withZip;
+            }
+        }
+        return null;
+    }
 
     public static AnvilCompiledShaderpack activePack() {
         return activeCompiledPack;
@@ -96,6 +169,10 @@ public final class AnvilShaderPipelineController {
             if (prop != null && !prop.isBlank()) {
                 return true;
             }
+            AnvilConfig cfg = AnvilConfigHolder.get();
+            if (cfg.shadersEnabled() && !cfg.selectedShaderpack().isBlank()) {
+                return true;
+            }
             configuredPropertyChecked = true;
         }
         return false;
@@ -111,34 +188,31 @@ public final class AnvilShaderPipelineController {
             }
             configuredPropertyChecked = true;
             String raw = System.getProperty(SHADERPACK_PROPERTY);
-            if (raw == null || raw.isBlank()) {
+            if (raw != null && !raw.isBlank()) {
+                String trimmed = raw.trim();
+                Path candidate = resolvePackPath(gameDirectory, trimmed);
+                if (candidate != null) {
+                    activatePackWithOverrides(candidate, gameDirectory);
+                } else {
+                    LOGGER.warn("Configured -D{}={} not found; keeping Vanilla rendering", SHADERPACK_PROPERTY, trimmed);
+                }
                 return;
             }
-            String trimmed = raw.trim();
-            Path direct = Path.of(trimmed);
-            Path candidate = null;
-            if (Files.exists(direct)) {
-                candidate = direct;
-            } else if (gameDirectory != null) {
-                Path inDir = gameDirectory.resolve("shaderpacks").resolve(trimmed);
-                if (Files.exists(inDir)) {
-                    candidate = inDir;
-                } else {
-                    Path withZip = gameDirectory.resolve("shaderpacks").resolve(trimmed + ".zip");
-                    if (Files.exists(withZip)) {
-                        candidate = withZip;
-                    }
+            AnvilConfig cfg = AnvilConfigHolder.get();
+            if (cfg.shadersEnabled() && !cfg.selectedShaderpack().isBlank()) {
+                Path candidate = resolvePackPath(gameDirectory, cfg.selectedShaderpack().trim());
+                if (candidate != null) {
+                    activatePackWithOverrides(candidate, gameDirectory);
                 }
-            }
-            if (candidate != null) {
-                activatePack(candidate);
-            } else {
-                LOGGER.warn("Configured -D{}={} not found; keeping Vanilla rendering", SHADERPACK_PROPERTY, trimmed);
             }
         }
     }
 
     public static PipelineStatus activatePack(Path packPath) {
+        return activatePackWithOverrides(packPath, null);
+    }
+
+    public static PipelineStatus activatePackWithOverrides(Path packPath, Path gameDirectory) {
         Objects.requireNonNull(packPath, "packPath");
         AnvilShaderpackSource source;
         try {
@@ -152,6 +226,15 @@ public final class AnvilShaderPipelineController {
                 lastFallbackReason = "io error loading pack: " + e.getMessage();
                 return currentStatus;
             }
+        }
+        Path cfgPath = AnvilShaderOptionParser.optionConfigPath(
+            gameDirectory != null ? gameDirectory : (packPath.toAbsolutePath().getParent() != null ? packPath.toAbsolutePath().getParent().getParent() : null),
+            source.packName()
+        );
+        Map<String, String> overrides = AnvilShaderOptionParser.loadOverrides(cfgPath);
+        if (!overrides.isEmpty()) {
+            ParsedPackOptions parsed = AnvilShaderOptionParser.parse(source);
+            source = AnvilShaderOptionParser.applyOverridesToSource(source, parsed, overrides, false);
         }
         return activateSource(source);
     }
@@ -338,11 +421,16 @@ public final class AnvilShaderPipelineController {
         if (hasPair(pack, "shaders/final")) {
             return true;
         }
-        if (hasPair(pack, "shaders/composite")) {
+        if (hasPair(pack, "shaders/begin") || hasPair(pack, "shaders/prepare") || hasPair(pack, "shaders/deferred") || hasPair(pack, "shaders/composite")) {
             return true;
         }
+        for (int i = 1; i <= 7; i++) {
+            if (hasPair(pack, "shaders/begin" + i) || hasPair(pack, "shaders/prepare" + i)) {
+                return true;
+            }
+        }
         for (int i = 1; i <= 15; i++) {
-            if (hasPair(pack, "shaders/composite" + i)) {
+            if (hasPair(pack, "shaders/deferred" + i) || hasPair(pack, "shaders/composite" + i)) {
                 return true;
             }
         }
