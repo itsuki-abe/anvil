@@ -93,6 +93,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
     private static final int CHUNK_SECTION_STD140_BYTES = 32;
     private static final Vector4fc ZERO_COLOR = new Vector4f(0.0f, 0.0f, 0.0f, 0.0f);
     private static final Vector4fc BLACK_OPAQUE = new Vector4f(0.0f, 0.0f, 0.0f, 1.0f);
+    private static final Vector4fc DEFAULT_NORMAL_COLOR = new Vector4f(0.5f, 0.5f, 1.0f, 1.0f);
     private static final ChunkSectionLayer[] SHADOW_CASTER_LAYERS = new ChunkSectionLayer[] {
         ChunkSectionLayer.SOLID,
         ChunkSectionLayer.CUTOUT
@@ -1270,7 +1271,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
             height
         );
         for (int s = 1; s < COLOR_SLOT_COUNT; s++) {
-            encoder.clearColorTexture(colorBankA[s], ZERO_COLOR);
+            encoder.clearColorTexture(colorBankA[s], s == 2 ? DEFAULT_NORMAL_COLOR : BLACK_OPAQUE);
         }
 
         GpuTextureView mainDepthView = mainTarget.getDepthTextureView();

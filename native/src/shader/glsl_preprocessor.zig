@@ -115,7 +115,478 @@ pub const PreprocessResultV4 = struct {
 
 const Vec16u8 = @Vector(16, u8);
 const MAX_INCLUDE_STACK: usize = 64;
-const MAX_UNIFORMS: usize = 128;
+const MAX_UNIFORMS: usize = 512;
+const MAX_MACROS: usize = 512;
+const MACRO_ARENA_BYTES: usize = 16384;
+const MAX_COND_DEPTH: usize = 64;
+
+const MacroEntry = struct {
+    name: []const u8,
+    value: []const u8,
+    has_params: bool,
+    defined: bool,
+};
+
+const CondFrame = struct {
+    parent_active: bool,
+    branch_taken: bool,
+    current_active: bool,
+    saw_else: bool,
+};
+
+const MacroTable = struct {
+    entries: [MAX_MACROS]MacroEntry = undefined,
+    count: usize = 0,
+    arena: [MACRO_ARENA_BYTES]u8 = undefined,
+    arena_pos: usize = 0,
+
+    fn copy(self: *MacroTable, s: []const u8) []const u8 {
+        if (s.len == 0) return s[0..0];
+        if (self.arena_pos + s.len > self.arena.len) return s[0..0];
+        const dst = self.arena[self.arena_pos .. self.arena_pos + s.len];
+        @memcpy(dst, s);
+        self.arena_pos += s.len;
+        return dst;
+    }
+
+    fn define(self: *MacroTable, name: []const u8, value: []const u8, has_params: bool) void {
+        if (name.len == 0) return;
+        for (self.entries[0..self.count]) |*e| {
+            if (std.mem.eql(u8, e.name, name)) {
+                if (value.len <= self.arena.len - self.arena_pos or value.len == 0) {
+                    e.value = self.copy(value);
+                } else {
+                    e.value = "";
+                }
+                e.has_params = has_params;
+                e.defined = true;
+                return;
+            }
+        }
+        if (self.count >= MAX_MACROS) return;
+        if (self.arena_pos + name.len > self.arena.len) return;
+        const saved_name = self.copy(name);
+        const saved_val = if (self.arena_pos + value.len <= self.arena.len) self.copy(value) else "";
+        self.entries[self.count] = .{
+            .name = saved_name,
+            .value = saved_val,
+            .has_params = has_params,
+            .defined = true,
+        };
+        self.count += 1;
+    }
+
+    fn undef(self: *MacroTable, name: []const u8) void {
+        for (self.entries[0..self.count]) |*e| {
+            if (std.mem.eql(u8, e.name, name)) {
+                e.defined = false;
+                return;
+            }
+        }
+    }
+
+    fn get(self: *const MacroTable, name: []const u8) ?MacroEntry {
+        for (self.entries[0..self.count]) |e| {
+            if (e.defined and std.mem.eql(u8, e.name, name)) return e;
+        }
+        return null;
+    }
+
+    fn isDefined(self: *const MacroTable, name: []const u8) bool {
+        return self.get(name) != null or builtinMacroValue(name, 450) != null;
+    }
+};
+
+fn builtinMacroValue(name: []const u8, target_version: u32) ?i64 {
+    if (std.mem.eql(u8, name, "__VERSION__")) return @intCast(if (target_version == 0) 450 else target_version);
+    if (std.mem.eql(u8, name, "GL_core_profile")) return 1;
+    if (std.mem.eql(u8, name, "MC_VERSION")) return 12104;
+    if (std.mem.eql(u8, name, "MC_GL_VERSION")) return @intCast(if (target_version == 0) 450 else target_version);
+    if (std.mem.eql(u8, name, "MC_GLSL_VERSION")) return @intCast(if (target_version == 0) 450 else target_version);
+    if (std.mem.eql(u8, name, "MC_RENDER_QUALITY")) return 1;
+    if (std.mem.eql(u8, name, "MC_SHADOW_QUALITY")) return 1;
+    return null;
+}
+
+fn isCondActive(cond_depth: usize, cond_stack: *const [MAX_COND_DEPTH]CondFrame) bool {
+    if (cond_depth == 0) return true;
+    return cond_stack[cond_depth - 1].current_active;
+}
+
+const CondParser = struct {
+    src: []const u8,
+    pos: usize = 0,
+    macros: *const MacroTable,
+    target_version: u32,
+    depth: u32 = 0,
+
+    fn skipWs(self: *CondParser) void {
+        while (self.pos < self.src.len and isTrimSpace(self.src[self.pos])) : (self.pos += 1) {}
+    }
+
+    fn matchStr(self: *CondParser, tok: []const u8) bool {
+        self.skipWs();
+        if (std.mem.startsWith(u8, self.src[self.pos..], tok)) {
+            self.pos += tok.len;
+            return true;
+        }
+        return false;
+    }
+
+    fn parseIdent(self: *CondParser) []const u8 {
+        self.skipWs();
+        const start = self.pos;
+        if (self.pos < self.src.len and isIdentStart(self.src[self.pos])) {
+            self.pos += 1;
+            while (self.pos < self.src.len and isIdentPart(self.src[self.pos])) : (self.pos += 1) {}
+        }
+        return self.src[start..self.pos];
+    }
+
+    fn parseInt(self: *CondParser) i64 {
+        self.skipWs();
+        const start = self.pos;
+        var base: u8 = 10;
+        if (self.pos + 1 < self.src.len and self.src[self.pos] == '0' and (self.src[self.pos + 1] == 'x' or self.src[self.pos + 1] == 'X')) {
+            base = 16;
+            self.pos += 2;
+        } else if (self.pos < self.src.len and self.src[self.pos] == '0') {
+            base = 8;
+        }
+        const num_start = self.pos;
+        while (self.pos < self.src.len) : (self.pos += 1) {
+            const c = self.src[self.pos];
+            const ok = if (base == 16)
+                isDigit(c) or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F')
+            else if (base == 8)
+                c >= '0' and c <= '7'
+            else
+                isDigit(c);
+            if (!ok) break;
+        }
+        const digits = self.src[num_start..self.pos];
+        while (self.pos < self.src.len and (self.src[self.pos] == 'u' or self.src[self.pos] == 'U' or self.src[self.pos] == 'l' or self.src[self.pos] == 'L')) : (self.pos += 1) {}
+        if (digits.len == 0) {
+            if (base == 8 and self.pos > start) return 0;
+            return 0;
+        }
+        return std.fmt.parseInt(i64, digits, base) catch 0;
+    }
+
+    fn evalMacroValue(self: *CondParser, raw: []const u8) i64 {
+        const trimmed = trimHorizontal(raw);
+        if (trimmed.len == 0) return 0;
+        if (self.depth >= 8) return 0;
+        var sub: CondParser = .{
+            .src = trimmed,
+            .macros = self.macros,
+            .target_version = self.target_version,
+            .depth = self.depth + 1,
+        };
+        return sub.parseOr();
+    }
+
+    fn parsePrimary(self: *CondParser) i64 {
+        self.skipWs();
+        if (self.pos >= self.src.len) return 0;
+        const c = self.src[self.pos];
+        if (c == '(') {
+            self.pos += 1;
+            const v = self.parseOr();
+            _ = self.matchStr(")");
+            return v;
+        }
+        if (isDigit(c)) {
+            return self.parseInt();
+        }
+        if (isIdentStart(c)) {
+            const id = self.parseIdent();
+            if (std.mem.eql(u8, id, "defined")) {
+                self.skipWs();
+                const has_paren = self.matchStr("(");
+                const m_name = self.parseIdent();
+                if (has_paren) _ = self.matchStr(")");
+                return if (self.macros.isDefined(m_name)) 1 else 0;
+            }
+            if (self.macros.get(id)) |entry| {
+                if (entry.has_params) {
+                    return 1;
+                }
+                return self.evalMacroValue(entry.value);
+            }
+            if (builtinMacroValue(id, self.target_version)) |bv| {
+                return bv;
+            }
+            return 0;
+        }
+        self.pos += 1;
+        return 0;
+    }
+
+    fn parseUnary(self: *CondParser) i64 {
+        self.skipWs();
+        if (self.matchStr("!")) return if (self.parseUnary() == 0) 1 else 0;
+        if (self.matchStr("~")) return ~self.parseUnary();
+        if (self.matchStr("+")) return self.parseUnary();
+        if (self.matchStr("-")) return -%self.parseUnary();
+        return self.parsePrimary();
+    }
+
+    fn parseMul(self: *CondParser) i64 {
+        var left = self.parseUnary();
+        while (true) {
+            if (self.matchStr("*")) {
+                left = left *% self.parseUnary();
+            } else if (self.matchStr("/")) {
+                const rhs = self.parseUnary();
+                left = if (rhs == 0) 0 else @divTrunc(left, rhs);
+            } else if (self.matchStr("%")) {
+                const rhs = self.parseUnary();
+                left = if (rhs == 0) 0 else @rem(left, rhs);
+            } else break;
+        }
+        return left;
+    }
+
+    fn parseAdd(self: *CondParser) i64 {
+        var left = self.parseMul();
+        while (true) {
+            if (self.matchStr("+")) {
+                left = left +% self.parseMul();
+            } else if (self.matchStr("-")) {
+                left = left -% self.parseMul();
+            } else break;
+        }
+        return left;
+    }
+
+    fn parseShift(self: *CondParser) i64 {
+        var left = self.parseAdd();
+        while (true) {
+            if (self.matchStr("<<")) {
+                const rhs = self.parseAdd();
+                const sh: u6 = @intCast(@max(@as(i64, 0), @min(rhs, @as(i64, 63))));
+                left = left << sh;
+            } else if (self.matchStr(">>")) {
+                const rhs = self.parseAdd();
+                const sh: u6 = @intCast(@max(@as(i64, 0), @min(rhs, @as(i64, 63))));
+                left = left >> sh;
+            } else break;
+        }
+        return left;
+    }
+
+    fn parseRel(self: *CondParser) i64 {
+        var left = self.parseShift();
+        while (true) {
+            if (self.matchStr("<=")) {
+                left = if (left <= self.parseShift()) 1 else 0;
+            } else if (self.matchStr(">=")) {
+                left = if (left >= self.parseShift()) 1 else 0;
+            } else if (self.matchStr("<")) {
+                left = if (left < self.parseShift()) 1 else 0;
+            } else if (self.matchStr(">")) {
+                left = if (left > self.parseShift()) 1 else 0;
+            } else break;
+        }
+        return left;
+    }
+
+    fn parseEq(self: *CondParser) i64 {
+        var left = self.parseRel();
+        while (true) {
+            if (self.matchStr("==")) {
+                left = if (left == self.parseRel()) 1 else 0;
+            } else if (self.matchStr("!=")) {
+                left = if (left != self.parseRel()) 1 else 0;
+            } else break;
+        }
+        return left;
+    }
+
+    fn parseBitAnd(self: *CondParser) i64 {
+        var left = self.parseEq();
+        while (true) {
+            self.skipWs();
+            if (std.mem.startsWith(u8, self.src[self.pos..], "&") and !std.mem.startsWith(u8, self.src[self.pos..], "&&")) {
+                self.pos += 1;
+                left = left & self.parseEq();
+            } else break;
+        }
+        return left;
+    }
+
+    fn parseBitXor(self: *CondParser) i64 {
+        var left = self.parseBitAnd();
+        while (self.matchStr("^")) {
+            left = left ^ self.parseBitAnd();
+        }
+        return left;
+    }
+
+    fn parseBitOr(self: *CondParser) i64 {
+        var left = self.parseBitXor();
+        while (true) {
+            self.skipWs();
+            if (std.mem.startsWith(u8, self.src[self.pos..], "|") and !std.mem.startsWith(u8, self.src[self.pos..], "||")) {
+                self.pos += 1;
+                left = left | self.parseBitXor();
+            } else break;
+        }
+        return left;
+    }
+
+    fn parseAnd(self: *CondParser) i64 {
+        var left = self.parseBitOr();
+        while (self.matchStr("&&")) {
+            const rhs = self.parseBitOr();
+            left = if (left != 0 and rhs != 0) 1 else 0;
+        }
+        return left;
+    }
+
+    fn parseOr(self: *CondParser) i64 {
+        var left = self.parseAnd();
+        while (self.matchStr("||")) {
+            const rhs = self.parseAnd();
+            left = if (left != 0 or rhs != 0) 1 else 0;
+        }
+        return left;
+    }
+};
+
+fn evalCondExpr(expr: []const u8, macros: *const MacroTable, target_version: u32) bool {
+    var parser: CondParser = .{
+        .src = trimHorizontal(expr),
+        .macros = macros,
+        .target_version = target_version,
+    };
+    return parser.parseOr() != 0;
+}
+
+fn handleDefineDirective(rest: []const u8, macros: *MacroTable) void {
+    const s = trimLeadingHorizontal(rest);
+    if (s.len == 0 or !isIdentStart(s[0])) return;
+    var i: usize = 1;
+    while (i < s.len and isIdentPart(s[i])) : (i += 1) {}
+    const name = s[0..i];
+    if (i < s.len and s[i] == '(') {
+        var p_depth: i32 = 0;
+        var j = i;
+        while (j < s.len) : (j += 1) {
+            if (s[j] == '(') p_depth += 1 else if (s[j] == ')') {
+                p_depth -= 1;
+                if (p_depth == 0) {
+                    j += 1;
+                    break;
+                }
+            }
+        }
+        const body = trimHorizontal(if (j <= s.len) s[j..] else "");
+        macros.define(name, body, true);
+    } else {
+        const val = trimHorizontal(s[i..]);
+        macros.define(name, if (val.len == 0) "1" else val, false);
+    }
+}
+
+fn handleUndefDirective(rest: []const u8, macros: *MacroTable) void {
+    const s = trimLeadingHorizontal(rest);
+    if (s.len == 0 or !isIdentStart(s[0])) return;
+    var i: usize = 1;
+    while (i < s.len and isIdentPart(s[i])) : (i += 1) {}
+    macros.undef(s[0..i]);
+}
+
+fn handleCondDirective(
+    after_hash: []const u8,
+    cond_stack: *[MAX_COND_DEPTH]CondFrame,
+    cond_depth: *usize,
+    macros: *const MacroTable,
+    target_version: u32,
+) bool {
+    if (startsWithKeyword(after_hash, "ifdef")) {
+        const parent_act = isCondActive(cond_depth.*, cond_stack);
+        const name_s = trimLeadingHorizontal(after_hash[5..]);
+        var len: usize = 0;
+        while (len < name_s.len and isIdentPart(name_s[len])) : (len += 1) {}
+        const cond_ok = parent_act and len > 0 and macros.isDefined(name_s[0..len]);
+        if (cond_depth.* < MAX_COND_DEPTH) {
+            cond_stack[cond_depth.*] = .{
+                .parent_active = parent_act,
+                .branch_taken = cond_ok,
+                .current_active = cond_ok,
+                .saw_else = false,
+            };
+            cond_depth.* += 1;
+        }
+        return true;
+    }
+    if (startsWithKeyword(after_hash, "ifndef")) {
+        const parent_act = isCondActive(cond_depth.*, cond_stack);
+        const name_s = trimLeadingHorizontal(after_hash[6..]);
+        var len: usize = 0;
+        while (len < name_s.len and isIdentPart(name_s[len])) : (len += 1) {}
+        const cond_ok = parent_act and (len == 0 or !macros.isDefined(name_s[0..len]));
+        if (cond_depth.* < MAX_COND_DEPTH) {
+            cond_stack[cond_depth.*] = .{
+                .parent_active = parent_act,
+                .branch_taken = cond_ok,
+                .current_active = cond_ok,
+                .saw_else = false,
+            };
+            cond_depth.* += 1;
+        }
+        return true;
+    }
+    if (startsWithKeyword(after_hash, "if")) {
+        const parent_act = isCondActive(cond_depth.*, cond_stack);
+        const cond_ok = parent_act and evalCondExpr(after_hash[2..], macros, target_version);
+        if (cond_depth.* < MAX_COND_DEPTH) {
+            cond_stack[cond_depth.*] = .{
+                .parent_active = parent_act,
+                .branch_taken = cond_ok,
+                .current_active = cond_ok,
+                .saw_else = false,
+            };
+            cond_depth.* += 1;
+        }
+        return true;
+    }
+    if (startsWithKeyword(after_hash, "elif")) {
+        if (cond_depth.* > 0) {
+            var frame = &cond_stack[cond_depth.* - 1];
+            if (!frame.saw_else and frame.parent_active and !frame.branch_taken) {
+                const cond_ok = evalCondExpr(after_hash[4..], macros, target_version);
+                frame.current_active = cond_ok;
+                if (cond_ok) frame.branch_taken = true;
+            } else {
+                frame.current_active = false;
+            }
+        }
+        return true;
+    }
+    if (startsWithKeyword(after_hash, "else")) {
+        if (cond_depth.* > 0) {
+            var frame = &cond_stack[cond_depth.* - 1];
+            if (!frame.saw_else) {
+                frame.saw_else = true;
+                frame.current_active = frame.parent_active and !frame.branch_taken;
+                if (frame.current_active) frame.branch_taken = true;
+            } else {
+                frame.current_active = false;
+            }
+        }
+        return true;
+    }
+    if (startsWithKeyword(after_hash, "endif")) {
+        if (cond_depth.* > 0) {
+            cond_depth.* -= 1;
+        }
+        return true;
+    }
+    return false;
+}
 
 const OutWriter = struct {
     buf: []u8,
@@ -173,9 +644,14 @@ const Pass1State = struct {
     sampled_depthtex_mask: u32 = 0,
     sampled_shadowtex_mask: u32 = 0,
     unsupported_feature_flags: u32 = 0,
+    target_version: u32 = 450,
+    uses_gl_texcoord: bool = false,
+    uses_gl_front_color: bool = false,
+    uses_gl_fog_frag_coord: bool = false,
+    macros: MacroTable = .{},
     uniforms: [MAX_UNIFORMS]UniformField = undefined,
     uniform_count: usize = 0,
-    uniform_arena: [8192]u8 = undefined,
+    uniform_arena: [32768]u8 = undefined,
     uniform_arena_pos: usize = 0,
 
     fn copyToArena(self: *Pass1State, s: []const u8) PreprocessError![]const u8 {
@@ -216,6 +692,8 @@ const Pass2State = struct {
     flags: u32,
     v4_mode: bool,
     do_adapt: bool,
+    target_version: u32 = 450,
+    macros: MacroTable = .{},
     next_attr_location: u32 = 5,
     used_varying_mask: u32 = 0,
 };
@@ -871,14 +1349,29 @@ fn walkPass1(
     var cursor: usize = 0;
     var in_block = false;
     var code_buf: [8192]u8 = undefined;
+    var cond_stack: [MAX_COND_DEPTH]CondFrame = undefined;
+    var cond_depth: usize = 0;
 
     while (nextPhysicalLine(content, &cursor)) |raw_line| {
-        const stripped = try stripCommentsAndScanDirectives(raw_line, &in_block, &code_buf, state);
+        const active = isCondActive(cond_depth, &cond_stack);
+        const stripped = try stripCommentsAndScanDirectives(raw_line, &in_block, &code_buf, if (active) state else null);
         const trimmed = trimHorizontal(stripped);
         if (trimmed.len == 0) continue;
 
         if (trimmed[0] == '#') {
             const after_hash = trimLeadingHorizontal(trimmed[1..]);
+            if (handleCondDirective(after_hash, &cond_stack, &cond_depth, &state.macros, state.target_version)) {
+                continue;
+            }
+            if (!active) continue;
+            if (startsWithKeyword(after_hash, "define")) {
+                handleDefineDirective(after_hash[6..], &state.macros);
+                continue;
+            }
+            if (startsWithKeyword(after_hash, "undef")) {
+                handleUndefDirective(after_hash[5..], &state.macros);
+                continue;
+            }
             if (startsWithKeyword(after_hash, "include")) {
                 const inc_target = parseIncludeTarget(after_hash[7..]) orelse return error.InvalidArg;
                 if (state.fault_mode == FAULT_SKIP_INCLUDES) continue;
@@ -904,6 +1397,10 @@ fn walkPass1(
             continue;
         }
 
+        if (!active) continue;
+        if (containsIdentifier(trimmed, "gl_TexCoord")) state.uses_gl_texcoord = true;
+        if (containsIdentifier(trimmed, "gl_FrontColor")) state.uses_gl_front_color = true;
+        if (containsIdentifier(trimmed, "gl_FogFragCoord")) state.uses_gl_fog_frag_coord = true;
         parseConstDirective(trimmed, state);
         try collectUniformsAndSamplers(trimmed, state);
         scanFragOutputs(trimmed, state);
@@ -972,6 +1469,14 @@ fn writeRewrittenExpressions(out: *OutWriter, line: []const u8, lower_shadow_sam
                 }
                 if (std.mem.eql(u8, ident, "shadow2DLod")) {
                     try out.writeAll("anvil_shadow2DLod");
+                    continue;
+                }
+                if (std.mem.eql(u8, ident, "shadow2DProj")) {
+                    try out.writeAll("anvil_shadow2DProj");
+                    continue;
+                }
+                if (std.mem.eql(u8, ident, "shadow2DProjLod")) {
+                    try out.writeAll("anvil_shadow2DProjLod");
                     continue;
                 }
             }
@@ -1067,31 +1572,52 @@ fn tryRewriteAttributeLine(trimmed: []const u8, state: *Pass2State, out: *OutWri
     rest = stripPrecisionQualifier(rest);
     const sp = findFirstWhitespace(rest) orelse return false;
     const type_name = rest[0..sp];
-    var decl = trimHorizontal(rest[sp + 1 ..]);
-    if (std.mem.indexOfScalar(u8, decl, '=')) |eq| {
-        decl = trimHorizontal(decl[0..eq]);
-    }
+    const decls = trimHorizontal(rest[sp + 1 ..]);
     const lower_shadow = state.v4_mode and ((state.flags & FLAG_V4_LOWER_SHADOW_SAMPLER) != 0);
     const vbo_free = state.v4_mode and ((state.flags & (FLAG_V4_FULLSCREEN_PASS | FLAG_V4_PULLED_TERRAIN_PASS)) != 0);
-    if (vbo_free) {
-        try out.writeAll(type_name);
-        try out.writeByte(' ');
-        try writeRewrittenExpressions(out, decl, lower_shadow);
-        try out.writeAll(" = ");
-        try out.writeAll(type_name);
-        try out.writeAll("(0.0);\n");
-        return true;
-    }
 
-    const loc = state.next_attr_location;
-    state.next_attr_location += locationSlotsForType(type_name);
-    try out.writeAll("layout(location = ");
-    try out.writeU32(loc);
-    try out.writeAll(") in ");
-    try out.writeAll(type_name);
-    try out.writeByte(' ');
-    try writeRewrittenExpressions(out, decl, lower_shadow);
-    try out.writeAll(";\n");
+    var start: usize = 0;
+    var bracket_depth: i32 = 0;
+    var paren_depth: i32 = 0;
+    var i: usize = 0;
+    while (i <= decls.len) : (i += 1) {
+        const ch: u8 = if (i < decls.len) decls[i] else ',';
+        if (ch == '[') {
+            bracket_depth += 1;
+        } else if (ch == ']') {
+            bracket_depth -= 1;
+        } else if (ch == '(') {
+            paren_depth += 1;
+        } else if (ch == ')') {
+            paren_depth -= 1;
+        } else if (ch == ',' and bracket_depth == 0 and paren_depth == 0) {
+            var decl = trimHorizontal(decls[start..i]);
+            if (std.mem.indexOfScalar(u8, decl, '=')) |eq| {
+                decl = trimHorizontal(decl[0..eq]);
+            }
+            if (decl.len > 0) {
+                if (vbo_free) {
+                    try out.writeAll(type_name);
+                    try out.writeByte(' ');
+                    try writeRewrittenExpressions(out, decl, lower_shadow);
+                    try out.writeAll(" = ");
+                    try out.writeAll(type_name);
+                    try out.writeAll("(0.0);\n");
+                } else {
+                    const loc = state.next_attr_location;
+                    state.next_attr_location += locationSlotsForType(type_name);
+                    try out.writeAll("layout(location = ");
+                    try out.writeU32(loc);
+                    try out.writeAll(") in ");
+                    try out.writeAll(type_name);
+                    try out.writeByte(' ');
+                    try writeRewrittenExpressions(out, decl, lower_shadow);
+                    try out.writeAll(";\n");
+                }
+            }
+            start = i + 1;
+        }
+    }
     return true;
 }
 
@@ -1127,35 +1653,139 @@ fn tryRewriteVaryingLine(trimmed: []const u8, state: *Pass2State, out: *OutWrite
     cursor = stripPrecisionQualifier(cursor);
     const sp = findFirstWhitespace(cursor) orelse return false;
     const type_name = cursor[0..sp];
-    const decl = trimHorizontal(cursor[sp + 1 ..]);
-    const var_name = if (std.mem.indexOfScalar(u8, decl, '[')) |br| trimHorizontal(decl[0..br]) else decl;
+    const decls = trimHorizontal(cursor[sp + 1 ..]);
     const slots = locationSlotsForType(type_name);
-    const loc = assignVaryingLocation(var_name, slots, state);
     const dir = if (state.stage_kind == STAGE_VERTEX) "out" else "in";
     const lower_shadow = state.v4_mode and ((state.flags & FLAG_V4_LOWER_SHADOW_SAMPLER) != 0);
 
-    try out.writeAll("layout(location = ");
-    try out.writeU32(loc);
-    try out.writeAll(") ");
-    if (quals_len > 0) {
-        try out.writeAll(quals_buf[0..quals_len]);
-        try out.writeByte(' ');
+    var start: usize = 0;
+    var bracket_depth: i32 = 0;
+    var paren_depth: i32 = 0;
+    var i: usize = 0;
+    while (i <= decls.len) : (i += 1) {
+        const ch: u8 = if (i < decls.len) decls[i] else ',';
+        if (ch == '[') {
+            bracket_depth += 1;
+        } else if (ch == ']') {
+            bracket_depth -= 1;
+        } else if (ch == '(') {
+            paren_depth += 1;
+        } else if (ch == ')') {
+            paren_depth -= 1;
+        } else if (ch == ',' and bracket_depth == 0 and paren_depth == 0) {
+            var decl = trimHorizontal(decls[start..i]);
+            if (std.mem.indexOfScalar(u8, decl, '=')) |eq| {
+                decl = trimHorizontal(decl[0..eq]);
+            }
+            if (decl.len > 0) {
+                const var_name = if (std.mem.indexOfScalar(u8, decl, '[')) |br| trimHorizontal(decl[0..br]) else decl;
+                const loc = assignVaryingLocation(var_name, slots, state);
+                try out.writeAll("layout(location = ");
+                try out.writeU32(loc);
+                try out.writeAll(") ");
+                if (quals_len > 0) {
+                    try out.writeAll(quals_buf[0..quals_len]);
+                    try out.writeByte(' ');
+                }
+                try out.writeAll(dir);
+                try out.writeByte(' ');
+                try out.writeAll(type_name);
+                try out.writeByte(' ');
+                try writeRewrittenExpressions(out, decl, lower_shadow);
+                try out.writeAll(";\n");
+            }
+            start = i + 1;
+        }
     }
-    try out.writeAll(dir);
-    try out.writeByte(' ');
-    try out.writeAll(type_name);
-    try out.writeByte(' ');
-    try writeRewrittenExpressions(out, decl, lower_shadow);
-    try out.writeAll(";\n");
     return true;
+}
+
+fn emitOptionalLegacyVaryings(
+    out: *OutWriter,
+    stage_kind: u32,
+    pass1: *const Pass1State,
+) PreprocessError!void {
+    const dir = if (stage_kind == STAGE_VERTEX) "out" else "in";
+    if (pass1.uses_gl_fog_frag_coord) {
+        try out.writeAll("layout(location = 16) ");
+        try out.writeAll(dir);
+        try out.writeAll(" float anvil_FogFragCoord;\n#define gl_FogFragCoord anvil_FogFragCoord\n");
+    }
+    if (pass1.uses_gl_front_color) {
+        try out.writeAll("layout(location = 17) ");
+        try out.writeAll(dir);
+        try out.writeAll(" vec4 anvil_FrontColor;\n#define gl_FrontColor anvil_FrontColor\n");
+    }
+    if (pass1.uses_gl_texcoord) {
+        try out.writeAll("layout(location = 18) ");
+        try out.writeAll(dir);
+        try out.writeAll(" vec4 anvil_TexCoord[8];\n#define gl_TexCoord anvil_TexCoord\n");
+    }
+}
+
+fn findDrawbufferLocation(directives: *const Directives, slot: u32) ?u32 {
+    const cnt = @min(directives.drawbuffers_count, @as(u32, 8));
+    var idx: u32 = 0;
+    while (idx < cnt) : (idx += 1) {
+        if (directives.render_targets[idx] == @as(u8, @intCast(slot))) {
+            return idx;
+        }
+    }
+    return null;
+}
+
+fn emitFragOutputs(
+    out: *OutWriter,
+    directives: *const Directives,
+    frag_outputs_mask: u8,
+    pulled_terrain: bool,
+    force_default_zero: bool,
+) PreprocessError!void {
+    const eff_mask: u8 = if (force_default_zero and frag_outputs_mask == 0) 1 else frag_outputs_mask;
+    if (pulled_terrain) {
+        var k: u32 = 0;
+        while (k < 8) : (k += 1) {
+            if ((eff_mask & (@as(u8, 1) << @intCast(k))) != 0) {
+                try out.writeAll("vec4 anvil_fragData");
+                try out.writeU32(k);
+                try out.writeAll(" = vec4(0.0);\n");
+            }
+        }
+        return;
+    }
+    var seq_loc: u32 = 0;
+    var k: u32 = 0;
+    while (k < 8) : (k += 1) {
+        if ((eff_mask & (@as(u8, 1) << @intCast(k))) != 0) {
+            if (directives.drawbuffers_count > 0) {
+                if (findDrawbufferLocation(directives, k)) |loc| {
+                    try out.writeAll("layout(location = ");
+                    try out.writeU32(loc);
+                    try out.writeAll(") out vec4 anvil_fragData");
+                    try out.writeU32(k);
+                    try out.writeAll(";\n");
+                } else {
+                    try out.writeAll("vec4 anvil_fragData");
+                    try out.writeU32(k);
+                    try out.writeAll(" = vec4(0.0);\n");
+                }
+            } else {
+                try out.writeAll("layout(location = ");
+                try out.writeU32(seq_loc);
+                try out.writeAll(") out vec4 anvil_fragData");
+                try out.writeU32(k);
+                try out.writeAll(";\n");
+                seq_loc += 1;
+            }
+        }
+    }
 }
 
 fn emitAdaptedHeaderV3(
     out: *OutWriter,
     target_version: u32,
     stage_kind: u32,
-    frag_outputs_mask: u8,
-    uniforms: []const UniformField,
+    pass1: *const Pass1State,
 ) PreprocessError!void {
     try out.writeAll("#version ");
     try out.writeU32(target_version);
@@ -1170,12 +1800,19 @@ fn emitAdaptedHeaderV3(
             "    vec3 anvil_CameraPosition;\n" ++
             "    float anvil_FrameTimeCounter;\n" ++
             "};\n" ++
+            "const mat4 anvil_TextureMatrix[8] = mat4[8](mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0));\n" ++
             "#define gl_ModelViewMatrix anvil_ModelViewMatrix\n" ++
             "#define gl_ProjectionMatrix anvil_ProjectionMatrix\n" ++
             "#define gl_ModelViewProjectionMatrix anvil_ModelViewProjectionMatrix\n" ++
+            "#define gl_ModelViewMatrixInverse inverse(anvil_ModelViewMatrix)\n" ++
+            "#define gl_ProjectionMatrixInverse inverse(anvil_ProjectionMatrix)\n" ++
+            "#define gl_ModelViewProjectionMatrixInverse inverse(anvil_ProjectionMatrix * anvil_ModelViewMatrix)\n" ++
             "#define gl_NormalMatrix anvil_NormalMatrix\n" ++
+            "#define gl_TextureMatrix anvil_TextureMatrix\n" ++
             "vec4 anvil_shadow2D(sampler2DShadow s, vec3 c) { return vec4(texture(s, c)); }\n" ++
-            "vec4 anvil_shadow2DLod(sampler2DShadow s, vec3 c, float l) { return vec4(textureLod(s, c, l)); }\n",
+            "vec4 anvil_shadow2DLod(sampler2DShadow s, vec3 c, float l) { return vec4(textureLod(s, c, l)); }\n" ++
+            "vec4 anvil_shadow2DProj(sampler2DShadow s, vec4 c) { return vec4(textureProj(s, c)); }\n" ++
+            "vec4 anvil_shadow2DProjLod(sampler2DShadow s, vec4 c, float l) { return vec4(textureProjLod(s, c, l)); }\n",
     );
 
     if (stage_kind == STAGE_VERTEX) {
@@ -1190,22 +1827,20 @@ fn emitAdaptedHeaderV3(
                 "#define gl_Normal anvil_in_Normal\n" ++
                 "#define gl_MultiTexCoord0 anvil_in_TexCoord0\n" ++
                 "#define gl_MultiTexCoord1 anvil_in_TexCoord1\n" ++
+                "#define gl_MultiTexCoord2 vec4(0.0, 0.0, 0.0, 1.0)\n" ++
+                "#define gl_MultiTexCoord3 vec4(0.0, 0.0, 0.0, 1.0)\n" ++
+                "#define gl_SecondaryColor vec4(0.0, 0.0, 0.0, 1.0)\n" ++
+                "#define gl_FogCoord 0.0\n" ++
                 "#define ftransform() (anvil_ModelViewProjectionMatrix * anvil_in_Position)\n",
         );
     } else {
         try out.writeAll("#define gl_Color vec4(1.0, 1.0, 1.0, 1.0)\n");
-        var k: u32 = 0;
-        while (k < 8) : (k += 1) {
-            if ((frag_outputs_mask & (@as(u8, 1) << @intCast(k))) != 0) {
-                try out.writeAll("layout(location = ");
-                try out.writeU32(k);
-                try out.writeAll(") out vec4 anvil_fragData");
-                try out.writeU32(k);
-                try out.writeAll(";\n");
-            }
-        }
+        try emitFragOutputs(out, &pass1.directives, pass1.frag_outputs_mask, false, false);
     }
 
+    try emitOptionalLegacyVaryings(out, stage_kind, pass1);
+
+    const uniforms = pass1.uniforms[0..pass1.uniform_count];
     if (uniforms.len > 0) {
         try out.writeAll("layout(std140, binding = 1) uniform AnvilPackUniforms {\n");
         for (uniforms) |uf| {
@@ -1225,8 +1860,7 @@ fn emitAdaptedHeaderV4(
     target_version: u32,
     stage_kind: u32,
     flags: u32,
-    frag_outputs_mask: u8,
-    uniforms: []const UniformField,
+    pass1: *const Pass1State,
 ) PreprocessError!void {
     try out.writeAll("#version ");
     try out.writeU32(target_version);
@@ -1246,21 +1880,30 @@ fn emitAdaptedHeaderV4(
             "    vec3 anvil_SunPosition;\n" ++
             "    float anvil_ShadowBias;\n" ++
             "};\n" ++
+            "const mat4 anvil_TextureMatrix[8] = mat4[8](mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0));\n" ++
             "#define gl_ModelViewMatrix anvil_ModelViewMatrix\n" ++
             "#define gl_ProjectionMatrix anvil_ProjectionMatrix\n" ++
             "#define gl_ModelViewProjectionMatrix anvil_ModelViewProjectionMatrix\n" ++
-            "#define gl_NormalMatrix anvil_NormalMatrix\n",
+            "#define gl_ModelViewMatrixInverse anvil_GbufferModelViewInverse\n" ++
+            "#define gl_ProjectionMatrixInverse anvil_GbufferProjectionInverse\n" ++
+            "#define gl_ModelViewProjectionMatrixInverse inverse(anvil_ProjectionMatrix * anvil_ModelViewMatrix)\n" ++
+            "#define gl_NormalMatrix anvil_NormalMatrix\n" ++
+            "#define gl_TextureMatrix anvil_TextureMatrix\n",
     );
 
     if ((flags & FLAG_V4_LOWER_SHADOW_SAMPLER) != 0) {
         try out.writeAll(
             "vec4 anvil_shadow2D(sampler2D s, vec3 c) { return vec4(c.z >= texture(s, c.xy).r - anvil_ShadowBias ? 1.0 : 0.0); }\n" ++
-                "vec4 anvil_shadow2DLod(sampler2D s, vec3 c, float l) { return vec4(c.z >= textureLod(s, c.xy, l).r - anvil_ShadowBias ? 1.0 : 0.0); }\n",
+                "vec4 anvil_shadow2DLod(sampler2D s, vec3 c, float l) { return vec4(c.z >= textureLod(s, c.xy, l).r - anvil_ShadowBias ? 1.0 : 0.0); }\n" ++
+                "vec4 anvil_shadow2DProj(sampler2D s, vec4 c) { vec3 p = c.xyz / max(c.w, 1e-6); return anvil_shadow2D(s, p); }\n" ++
+                "vec4 anvil_shadow2DProjLod(sampler2D s, vec4 c, float l) { vec3 p = c.xyz / max(c.w, 1e-6); return anvil_shadow2DLod(s, p, l); }\n",
         );
     } else {
         try out.writeAll(
             "vec4 anvil_shadow2D(sampler2DShadow s, vec3 c) { return vec4(texture(s, c)); }\n" ++
-                "vec4 anvil_shadow2DLod(sampler2DShadow s, vec3 c, float l) { return vec4(textureLod(s, c, l)); }\n",
+                "vec4 anvil_shadow2DLod(sampler2DShadow s, vec3 c, float l) { return vec4(textureLod(s, c, l)); }\n" ++
+                "vec4 anvil_shadow2DProj(sampler2DShadow s, vec4 c) { return vec4(textureProj(s, c)); }\n" ++
+                "vec4 anvil_shadow2DProjLod(sampler2DShadow s, vec4 c, float l) { return vec4(textureProjLod(s, c, l)); }\n",
         );
     }
 
@@ -1341,25 +1984,26 @@ fn emitAdaptedHeaderV4(
         }
     } else {
         try out.writeAll("#define gl_Color vec4(1.0, 1.0, 1.0, 1.0)\n");
-        const eff_mask: u8 = if (frag_outputs_mask == 0) 1 else frag_outputs_mask;
-        var k: u32 = 0;
-        while (k < 8) : (k += 1) {
-            if ((eff_mask & (@as(u8, 1) << @intCast(k))) != 0) {
-                if ((flags & FLAG_V4_PULLED_TERRAIN_PASS) != 0) {
-                    try out.writeAll("vec4 anvil_fragData");
-                    try out.writeU32(k);
-                    try out.writeAll(" = vec4(0.0);\n");
-                } else {
-                    try out.writeAll("layout(location = ");
-                    try out.writeU32(k);
-                    try out.writeAll(") out vec4 anvil_fragData");
-                    try out.writeU32(k);
-                    try out.writeAll(";\n");
-                }
-            }
-        }
+        try emitFragOutputs(
+            out,
+            &pass1.directives,
+            pass1.frag_outputs_mask,
+            (flags & FLAG_V4_PULLED_TERRAIN_PASS) != 0,
+            true,
+        );
     }
 
+    if (stage_kind == STAGE_VERTEX) {
+        try out.writeAll(
+            "#define gl_MultiTexCoord2 vec4(0.0, 0.0, 0.0, 1.0)\n" ++
+                "#define gl_MultiTexCoord3 vec4(0.0, 0.0, 0.0, 1.0)\n" ++
+                "#define gl_SecondaryColor vec4(0.0, 0.0, 0.0, 1.0)\n" ++
+                "#define gl_FogCoord 0.0\n",
+        );
+    }
+    try emitOptionalLegacyVaryings(out, stage_kind, pass1);
+
+    const uniforms = pass1.uniforms[0..pass1.uniform_count];
     if (uniforms.len > 0) {
         try out.writeAll("layout(std140, binding = 1) uniform AnvilPackUniforms {\n");
         for (uniforms) |uf| {
@@ -1394,14 +2038,35 @@ fn walkPass2(
     var cursor: usize = 0;
     var in_block = false;
     var code_buf: [8192]u8 = undefined;
+    var cond_stack: [MAX_COND_DEPTH]CondFrame = undefined;
+    var cond_depth: usize = 0;
     const lower_shadow = state.v4_mode and ((state.flags & FLAG_V4_LOWER_SHADOW_SAMPLER) != 0);
 
     while (nextPhysicalLine(content, &cursor)) |raw_line| {
+        const active = if (state.do_adapt) isCondActive(cond_depth, &cond_stack) else true;
         const stripped = try stripCommentsAndScanDirectives(raw_line, &in_block, &code_buf, null);
         const trimmed = trimHorizontal(stripped);
 
         if (trimmed.len > 0 and trimmed[0] == '#') {
             const after_hash = trimLeadingHorizontal(trimmed[1..]);
+            if (state.do_adapt) {
+                if (handleCondDirective(after_hash, &cond_stack, &cond_depth, &state.macros, state.target_version)) {
+                    continue;
+                }
+                if (!active) continue;
+                if (startsWithKeyword(after_hash, "define")) {
+                    handleDefineDirective(after_hash[6..], &state.macros);
+                    try writeRewrittenExpressions(out, trimmed, lower_shadow);
+                    try out.writeByte('\n');
+                    continue;
+                }
+                if (startsWithKeyword(after_hash, "undef")) {
+                    handleUndefDirective(after_hash[5..], &state.macros);
+                    try writeRewrittenExpressions(out, trimmed, lower_shadow);
+                    try out.writeByte('\n');
+                    continue;
+                }
+            }
             if (startsWithKeyword(after_hash, "include")) {
                 const inc_target = parseIncludeTarget(after_hash[7..]) orelse return error.InvalidArg;
                 if (state.fault_mode == FAULT_SKIP_INCLUDES) continue;
@@ -1438,7 +2103,7 @@ fn walkPass2(
             continue;
         }
 
-        if (trimmed.len == 0) continue;
+        if (!active or trimmed.len == 0) continue;
 
         if (try tryRewriteUniformLine(trimmed, state, out)) continue;
         if (try tryRewriteAttributeLine(trimmed, state, out)) continue;
@@ -1533,7 +2198,8 @@ pub fn preprocessGlsl(
     cfg: PreprocessConfig,
     out_glsl: []u8,
 ) PreprocessError!PreprocessResult {
-    var pass1: Pass1State = .{ .fault_mode = cfg.fault_mode };
+    const target_ver: u32 = if (cfg.target_glsl_version == 0) 450 else cfg.target_glsl_version;
+    var pass1: Pass1State = .{ .fault_mode = cfg.fault_mode, .target_version = target_ver };
     const eff_max_depth = try validateInputsAndRunPass1(blob, files, cfg, &pass1);
 
     const ver = pass1.directives.detected_source_version;
@@ -1546,13 +2212,11 @@ pub fn preprocessGlsl(
 
     var writer: OutWriter = .{ .buf = out_glsl };
     if (do_adapt) {
-        const target_ver: u32 = if (cfg.target_glsl_version == 0) 450 else cfg.target_glsl_version;
         try emitAdaptedHeaderV3(
             &writer,
             target_ver,
             cfg.stage_kind,
-            pass1.frag_outputs_mask,
-            pass1.uniforms[0..pass1.uniform_count],
+            &pass1,
         );
     }
 
@@ -1562,6 +2226,7 @@ pub fn preprocessGlsl(
         .flags = cfg.flags,
         .v4_mode = false,
         .do_adapt = do_adapt,
+        .target_version = target_ver,
     };
     var active_stack: [MAX_INCLUDE_STACK]u32 = undefined;
     active_stack[0] = cfg.entry_file_index;
@@ -1583,7 +2248,8 @@ pub fn preprocessGlslV4(
     out_uniforms: []UniformVarV4,
     out_uniform_names: []u8,
 ) PreprocessError!PreprocessResultV4 {
-    var pass1: Pass1State = .{ .fault_mode = cfg.fault_mode };
+    const target_ver: u32 = if (cfg.target_glsl_version == 0) 450 else cfg.target_glsl_version;
+    var pass1: Pass1State = .{ .fault_mode = cfg.fault_mode, .target_version = target_ver };
     const eff_max_depth = try validateInputsAndRunPass1(blob, files, cfg, &pass1);
 
     const v4_flags = cfg.flags & (FLAG_V4_FULLSCREEN_PASS | FLAG_V4_LOWER_SHADOW_SAMPLER | FLAG_V4_PULLED_TERRAIN_PASS);
@@ -1655,14 +2321,12 @@ pub fn preprocessGlslV4(
 
     var writer: OutWriter = .{ .buf = out_glsl };
     if (do_adapt) {
-        const target_ver: u32 = if (cfg.target_glsl_version == 0) 450 else cfg.target_glsl_version;
         try emitAdaptedHeaderV4(
             &writer,
             target_ver,
             cfg.stage_kind,
             cfg.flags,
-            pass1.frag_outputs_mask,
-            pass1.uniforms[0..pass1.uniform_count],
+            &pass1,
         );
     }
 
@@ -1672,6 +2336,7 @@ pub fn preprocessGlslV4(
         .flags = cfg.flags,
         .v4_mode = true,
         .do_adapt = do_adapt,
+        .target_version = target_ver,
     };
     var active_stack: [MAX_INCLUDE_STACK]u32 = undefined;
     active_stack[0] = cfg.entry_file_index;
