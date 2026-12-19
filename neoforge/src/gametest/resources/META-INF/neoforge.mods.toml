@@ -4,7 +4,7 @@ license = "MIT"
 
 [[mods]]
 modId = "anvil_gametest"
-version = "0.1.0"
+version = "0.2.0"
 displayName = "Anvil GameTests"
 authors = "Itsuki Abe"
 description = '''Headless parity and benchmark harness for Anvil.'''
@@ -12,6 +12,6 @@ description = '''Headless parity and benchmark harness for Anvil.'''
 [[dependencies.anvil_gametest]]
 modId = "anvil"
 type = "required"
-versionRange = "[0.1.0,)"
+versionRange = "[0.2.0,)"
 ordering = "AFTER"
 side = "BOTH"
