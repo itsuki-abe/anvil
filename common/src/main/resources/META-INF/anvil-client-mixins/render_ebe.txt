@@ -1,0 +1,10 @@
+client.ebe.BellBlockEntityAccessor
+client.ebe.BlockEntityRenderDispatcherMixin
+client.ebe.SectionCompilerEbeMixin
+client.ebe.ParticleEngineMixin
+client.ebe.QuadParticleGroupMixin
+client.ebe.AbstractSignRendererMixin
+client.ebe.EntityRendererMixin
+client.ebe.BeaconRendererMixin
+client.ebe.LightmapMixin
+client.ebe.DebugRendererMixin
