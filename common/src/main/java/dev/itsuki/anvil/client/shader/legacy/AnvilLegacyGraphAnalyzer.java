@@ -235,6 +235,17 @@ public final class AnvilLegacyGraphAnalyzer {
                 }
             }
         }
+        if (source != null) {
+            if (findFirstFileByExtension(source, ".csh") != null) {
+                flags |= ShaderLayouts.ANVIL_SHADER_UNSUPPORTED_COMPUTE;
+            }
+            if (findFirstFileByExtension(source, ".gsh") != null) {
+                flags |= ShaderLayouts.ANVIL_SHADER_UNSUPPORTED_GEOMETRY;
+            }
+            if (findFirstFileByExtension(source, ".tcs") != null || findFirstFileByExtension(source, ".tes") != null) {
+                flags |= ShaderLayouts.ANVIL_SHADER_UNSUPPORTED_TESSELLATION;
+            }
+        }
         List<String> reasons = new ArrayList<>();
         if ((flags & ShaderLayouts.ANVIL_SHADER_UNSUPPORTED_COMPUTE) != 0) {
             String offender = findFirstFileByExtension(source, ".csh");

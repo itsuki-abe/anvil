@@ -30,6 +30,7 @@ import dev.itsuki.anvil.client.shader.AnvilCompiledShaderpack.PreprocessedStage;
 import dev.itsuki.anvil.client.shader.AnvilShaderProgramLayoutV4Snapshot.ReflectedUniformVar;
 import dev.itsuki.anvil.client.shader.AnvilShaderpackLoader.PreprocessOutcomeV4;
 import dev.itsuki.anvil.client.shader.ir.CompiledShaderGraph;
+import dev.itsuki.anvil.client.shader.ir.ExternalTextureDesc;
 import dev.itsuki.anvil.client.shader.ir.PostPassDesc;
 import dev.itsuki.anvil.client.shader.ir.ResolutionScale;
 import dev.itsuki.anvil.client.shader.ir.ShadowPassDesc;
@@ -679,6 +680,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
             renderer.activeColorSlotMask = slotMask;
             System.arraycopy(scales, 0, renderer.targetScales, 0, COLOR_SLOT_COUNT);
             System.arraycopy(doubleBuf, 0, renderer.doubleBufferSlots, 0, COLOR_SLOT_COUNT);
+            renderer.initExternalTexturesFromGraph(device, initEncoder, graph);
             return renderer;
         } catch (Throwable t) {
             if (passRing != null) {
@@ -903,6 +905,77 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
         }
     }
 
+    private void initExternalTexturesFromGraph(GpuDevice device, CommandEncoder encoder, CompiledShaderGraph graph) {
+        if (graph == null || graph.externalTextures().isEmpty()) {
+            return;
+        }
+        for (ExternalTextureDesc desc : graph.externalTextures()) {
+            if (desc.kind() != ExternalTextureDesc.Kind.PNG_RESOURCE) {
+                continue;
+            }
+            String samplerName = desc.uniformName();
+            String resourcePath = desc.resourcePath();
+            if (samplerName.isBlank() || resourcePath.isBlank() || customTextureViews.containsKey(samplerName)) {
+                continue;
+            }
+            byte[] pngBytes = readExternalTextureBytes(resourcePath);
+            if (pngBytes == null || pngBytes.length == 0) {
+                continue;
+            }
+            try (NativeImage img = NativeImage.read(pngBytes)) {
+                int tw = img.getWidth();
+                int th = img.getHeight();
+                if (tw <= 0 || th <= 0) {
+                    continue;
+                }
+                GpuTexture tex = device.createTexture(
+                    () -> "Anvil external " + samplerName,
+                    TEXTURE_USAGE_ALL,
+                    GpuFormat.RGBA8_UNORM,
+                    tw,
+                    th,
+                    1,
+                    1
+                );
+                GpuTextureView view = null;
+                try {
+                    view = device.createTextureView(tex);
+                    int[] pixels = img.getPixelsABGR();
+                    ByteBuffer buf = ByteBuffer.allocateDirect(pixels.length * 4).order(ByteOrder.nativeOrder());
+                    buf.asIntBuffer().put(pixels);
+                    encoder.writeToTexture(tex, buf, 0, 0, 0, tw, th, 0);
+                    customTextures.put(samplerName, tex);
+                    customTextureViews.put(samplerName, view);
+                } catch (RuntimeException ex) {
+                    if (view != null) {
+                        view.close();
+                    }
+                    tex.close();
+                    throw ex;
+                }
+            } catch (IOException | RuntimeException ignored) {
+            }
+        }
+    }
+
+    private static byte[] readExternalTextureBytes(String resourcePath) {
+        try {
+            java.nio.file.Path asPath = java.nio.file.Path.of(resourcePath);
+            if (java.nio.file.Files.isRegularFile(asPath)) {
+                return java.nio.file.Files.readAllBytes(asPath);
+            }
+        } catch (RuntimeException | IOException ignored) {
+        }
+        String cpPath = resourcePath.startsWith("/") ? resourcePath.substring(1) : resourcePath;
+        try (java.io.InputStream in = AnvilShaderPipelineRenderer.class.getClassLoader().getResourceAsStream(cpPath)) {
+            if (in != null) {
+                return in.readAllBytes();
+            }
+        } catch (IOException ignored) {
+        }
+        return null;
+    }
+
     private boolean referencesSampler(String samplerName) {
         if (shadowProgram != null && shadowProgram.samplerUniforms().contains(samplerName)) {
             return true;
@@ -938,7 +1011,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
     }
 
     private static int packAlignedBytes(CompiledPassProgram prog, int uboAlign) {
-        if (!prog.usesPackUniforms() || prog.packLayout() == null || prog.packLayout().packUboTotalBytes() <= 0) {
+        if (prog == null || !prog.usesPackUniforms() || prog.packLayout() == null || prog.packLayout().packUboTotalBytes() <= 0) {
             return 0;
         }
         return alignUp(prog.packLayout().packUboTotalBytes(), uboAlign);

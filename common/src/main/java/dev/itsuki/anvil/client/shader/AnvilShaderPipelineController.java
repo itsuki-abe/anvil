@@ -13,6 +13,9 @@ import dev.itsuki.anvil.client.shader.ir.ShaderOptionSchema;
 import dev.itsuki.anvil.client.shader.ir.ShadowPassDesc;
 import dev.itsuki.anvil.client.shader.ir.TargetDesc;
 import dev.itsuki.anvil.client.shader.ir.TextureFormatSpec;
+import dev.itsuki.anvil.client.shader.legacy.AnvilCustomTextureLoader;
+import dev.itsuki.anvil.client.shader.legacy.AnvilLegacyGraphAnalyzer;
+import dev.itsuki.anvil.client.shader.legacy.AnvilMrtSplitter;
 import dev.itsuki.anvil.client.shader.nativepack.AnvilNativePackLoader;
 import com.mojang.renderpearl.api.GpuFormat;
 import java.util.ArrayList;
@@ -318,15 +321,76 @@ public final class AnvilShaderPipelineController {
         return currentStatus;
     }
 
+    private static TextureFormatSpec toTextureFormatSpec(AnvilLegacyGraphAnalyzer.ColorFormat fmt) {
+        if (fmt == null) {
+            return TextureFormatSpec.RGBA8;
+        }
+        return switch (fmt) {
+            case RGBA16F -> TextureFormatSpec.RGBA16F;
+            case RGBA32F -> TextureFormatSpec.RGBA32F;
+            case RG11B10F -> TextureFormatSpec.RG11B10F;
+            case RGB10_A2 -> TextureFormatSpec.RGB10A2;
+            case R8 -> TextureFormatSpec.R8;
+            case RG16F -> TextureFormatSpec.RG16F;
+            case R16F -> TextureFormatSpec.R16F;
+            case R32F -> TextureFormatSpec.R32F;
+            default -> TextureFormatSpec.RGBA8;
+        };
+    }
+
+    private static ResolutionScale toResolutionScale(AnvilLegacyGraphAnalyzer.ResolutionScale scale) {
+        if (scale == null) {
+            return ResolutionScale.full();
+        }
+        return switch (scale) {
+            case HALF -> ResolutionScale.half();
+            case QUARTER -> ResolutionScale.quarter();
+            case EIGHTH -> ResolutionScale.eighth();
+            default -> ResolutionScale.full();
+        };
+    }
+
     public static CompiledShaderGraph lowerLegacyToGraph(AnvilShaderpackSource source, AnvilCompiledShaderpack pack) {
-        GpuFormat[] formats = AnvilShaderPipelineRenderer.resolveColortexFormats(source, pack.properties());
+        Map<String, String> props = pack.properties();
+        AnvilLegacyGraphAnalyzer.GraphAnalysis analysis = AnvilLegacyGraphAnalyzer.analyze(pack, props);
+        AnvilLegacyGraphAnalyzer.ColorTargetInfo[] analyzedTargets = analysis.colorTargets();
+        Map<String, AnvilLegacyGraphAnalyzer.ResolutionScale> passScales = analysis.passScales();
+        GpuFormat[] fallbackFormats = AnvilShaderPipelineRenderer.resolveColortexFormats(source, props);
         List<TargetDesc> targets = new ArrayList<>();
         for (int i = 0; i < AnvilShaderPipelineRenderer.COLOR_SLOT_COUNT; i++) {
-            targets.add(new TargetDesc(i, "colortex" + i, TextureFormatSpec.fromGpuFormat(formats[i]), ResolutionScale.full(), true));
+            AnvilLegacyGraphAnalyzer.ColorTargetInfo info = i < analyzedTargets.length ? analyzedTargets[i] : null;
+            TextureFormatSpec fmt = info != null && info.format() != AnvilLegacyGraphAnalyzer.ColorFormat.RGBA8
+                ? toTextureFormatSpec(info.format())
+                : TextureFormatSpec.fromGpuFormat(fallbackFormats[i]);
+            boolean persistentHistory = info != null && info.persistentHistory();
+            boolean clearEachFrame = info == null || info.clearEachFrame();
+            float[] clearColor = info != null ? info.clearColorCopy() : new float[] { 0.0f, 0.0f, 0.0f, 1.0f };
+            ResolutionScale targetScale = toResolutionScale(passScales.get("colortex" + i));
+            targets.add(new TargetDesc(i, "colortex" + i, fmt, targetScale, persistentHistory, clearEachFrame, clearColor));
         }
-        List<ExternalTextureDesc> ext = List.of(
-            new ExternalTextureDesc("noisetex", "", ExternalTextureDesc.Kind.PROCEDURAL_NOISE_256, 256, 256, true, true)
-        );
+        int noiseRes = AnvilCustomTextureLoader.resolveNoiseResolution(props);
+        List<ExternalTextureDesc> ext = new ArrayList<>();
+        ext.add(new ExternalTextureDesc("noisetex", "", ExternalTextureDesc.Kind.PROCEDURAL_NOISE_256, noiseRes, noiseRes, true, true));
+        if (source != null) {
+            java.util.Set<String> seenSamplers = new java.util.LinkedHashSet<>();
+            seenSamplers.add("noisetex");
+            for (AnvilCustomTextureLoader.CustomTextureBinding binding : AnvilCustomTextureLoader.parseTextureBindings(props)) {
+                String sampler = binding.samplerName();
+                String rel = binding.relativePath();
+                if (sampler == null || sampler.isBlank() || seenSamplers.contains(sampler)) {
+                    continue;
+                }
+                if (rel.startsWith("minecraft:") || rel.startsWith("assets/")) {
+                    continue;
+                }
+                byte[] bytes = source.findTextureBytes(rel);
+                if (bytes == null || bytes.length == 0) {
+                    continue;
+                }
+                seenSamplers.add(sampler);
+                ext.add(new ExternalTextureDesc(sampler, rel, ExternalTextureDesc.Kind.PNG_RESOURCE, 0, 0, false, false));
+            }
+        }
         List<PostPassDesc> postPasses = new ArrayList<>();
         for (String stem : AnvilShaderPipelineRenderer.discoverPassStems(pack)) {
             PreprocessedStage vsh = pack.stages().get(stem + ".vsh");
@@ -335,22 +399,24 @@ public final class AnvilShaderPipelineController {
                 continue;
             }
             int[] rawTargets = AnvilShaderPipelineRenderer.resolveTargetSlots(fsh.directives());
-            int[] clamped = rawTargets.length > PostPassDesc.MAX_MRT_OUTPUTS
-                ? java.util.Arrays.copyOf(rawTargets, PostPassDesc.MAX_MRT_OUTPUTS)
-                : rawTargets;
             String slug = stem.substring(stem.lastIndexOf('/') + 1);
-            postPasses.add(new PostPassDesc(
-                slug,
-                vsh.glslSource(),
-                fsh.glslSource(),
-                vsh.path(),
-                fsh.path(),
-                clamped,
-                List.of(),
-                false,
-                true,
-                ResolutionScale.full()
-            ));
+            ResolutionScale passScale = toResolutionScale(passScales.get(slug));
+            List<AnvilMrtSplitter.MrtSlice> slices = AnvilMrtSplitter.split(vsh.glslSource(), fsh.glslSource(), rawTargets);
+            for (AnvilMrtSplitter.MrtSlice slice : slices) {
+                String passName = slices.size() == 1 ? slug : slug + "_mrt" + slice.sliceIndex();
+                postPasses.add(new PostPassDesc(
+                    passName,
+                    slice.vertexGlsl(),
+                    slice.fragmentGlsl(),
+                    vsh.path(),
+                    fsh.path(),
+                    slice.targetSlots(),
+                    List.of(),
+                    false,
+                    true,
+                    passScale
+                ));
+            }
         }
         String finalStem = resolveStageStem(pack, "final");
         PostPassDesc finalPass = null;
@@ -481,8 +547,13 @@ public final class AnvilShaderPipelineController {
             if (unsupported != 0) {
                 activeCompiledPack = null;
                 activePackSource = null;
+                activeGraph = null;
                 currentStatus = PipelineStatus.FALLBACK_UNSUPPORTED;
-                lastFallbackReason = "unsupported_feature_flags=0x" + Integer.toHexString(unsupported);
+                String formatted = AnvilLegacyGraphAnalyzer.formatUnsupportedReason(source, compiled);
+                String flagSuffix = "unsupported_feature_flags=0x" + Integer.toHexString(unsupported);
+                lastFallbackReason = (formatted != null && !formatted.isBlank())
+                    ? formatted + " (" + flagSuffix + ")"
+                    : flagSuffix;
                 LOGGER.warn("Shaderpack {} uses unsupported shader features ({}); falling back to Vanilla", source.packName(), lastFallbackReason);
                 return currentStatus;
             }
@@ -611,9 +682,11 @@ public final class AnvilShaderPipelineController {
                 closeRendererLocked();
                 activeCompiledPack = null;
                 activePackSource = null;
+                activeGraph = null;
                 currentStatus = PipelineStatus.FALLBACK_UNSUPPORTED;
                 lastFallbackReason = "gpu execution fallback: " + ex.getMessage();
-                LOGGER.warn("Shaderpack {} failed during GPU execution; falling back to Vanilla", pack.packName(), ex);
+                String failedName = graph != null ? graph.packId() : (pack != null ? pack.packName() : "unknown");
+                LOGGER.warn("Shaderpack {} failed during GPU execution; falling back to Vanilla", failedName, ex);
             }
         }
     }
