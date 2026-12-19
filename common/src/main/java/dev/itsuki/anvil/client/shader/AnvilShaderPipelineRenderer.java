@@ -714,8 +714,9 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
             fsh = unified.fsh();
         }
 
-        String vshGlsl = vsh.glslSource();
-        String fshGlsl = fsh.glslSource();
+        AnvilShaderpackLoader.LinkedStageGlsl linked = AnvilShaderpackLoader.reconcileLinkedStageInterfaces(vsh.glslSource(), fsh.glslSource());
+        String vshGlsl = linked.vertexGlsl();
+        String fshGlsl = linked.fragmentGlsl();
         AnvilShaderProgramLayoutV4Snapshot packLayout = pickPackLayout(vsh, fsh);
         boolean usesPackUbo = packLayout != null && packLayout.packUboTotalBytes() > 0;
 
@@ -779,8 +780,9 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
         PreprocessedStage vsh = unified.vsh();
         PreprocessedStage fsh = unified.fsh();
 
-        String vshGlsl = vsh.glslSource();
-        String fshGlsl = fsh.glslSource();
+        AnvilShaderpackLoader.LinkedStageGlsl linked = AnvilShaderpackLoader.reconcileLinkedStageInterfaces(vsh.glslSource(), fsh.glslSource());
+        String vshGlsl = linked.vertexGlsl();
+        String fshGlsl = linked.fragmentGlsl();
         AnvilShaderProgramLayoutV4Snapshot packLayout = pickPackLayout(vsh, fsh);
         boolean usesPackUbo = packLayout != null && packLayout.packUboTotalBytes() > 0;
 

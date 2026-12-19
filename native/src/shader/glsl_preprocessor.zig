@@ -620,10 +620,22 @@ const OutWriter = struct {
     }
 };
 
+const MAX_VARYINGS: usize = 64;
+
 const UniformField = struct {
     type_name: []const u8,
     name: []const u8,
     array_suffix: []const u8,
+};
+
+const VaryingEntry = struct {
+    name: []const u8,
+    slots: u32,
+};
+
+const AssignedVarying = struct {
+    name: []const u8,
+    location: u32,
 };
 
 const Std140TypeInfo = struct {
@@ -653,6 +665,8 @@ const Pass1State = struct {
     uniform_count: usize = 0,
     uniform_arena: [32768]u8 = undefined,
     uniform_arena_pos: usize = 0,
+    varyings: [MAX_VARYINGS]VaryingEntry = undefined,
+    varying_count: usize = 0,
 
     fn copyToArena(self: *Pass1State, s: []const u8) PreprocessError![]const u8 {
         if (s.len == 0) return s[0..0];
@@ -696,6 +710,8 @@ const Pass2State = struct {
     macros: MacroTable = .{},
     next_attr_location: u32 = 5,
     used_varying_mask: u32 = 0,
+    assigned_varyings: [MAX_VARYINGS]AssignedVarying = undefined,
+    assigned_varying_count: usize = 0,
 };
 
 fn alignUp(v: u32, alignment: u32) u32 {
@@ -1403,6 +1419,7 @@ fn walkPass1(
         if (containsIdentifier(trimmed, "gl_FogFragCoord")) state.uses_gl_fog_frag_coord = true;
         parseConstDirective(trimmed, state);
         try collectUniformsAndSamplers(trimmed, state);
+        try collectVaryings(trimmed, state);
         scanFragOutputs(trimmed, state);
         scanUnsupportedTokens(trimmed, state);
     }
@@ -1508,38 +1525,163 @@ fn fnv1a32(s: []const u8) u32 {
     return h;
 }
 
-fn assignVaryingLocation(name: []const u8, slots: u32, state: *Pass2State) u32 {
-    const preferred: u32 = if (std.mem.eql(u8, name, "texcoord") or std.mem.eql(u8, name, "vTexCoord"))
-        0
-    else if (std.mem.eql(u8, name, "lmcoord") or std.mem.eql(u8, name, "vLmCoord"))
-        1
-    else if (std.mem.eql(u8, name, "color") or std.mem.eql(u8, name, "glcolor") or std.mem.eql(u8, name, "vColor"))
-        2
-    else if (std.mem.eql(u8, name, "normal") or std.mem.eql(u8, name, "vNormal"))
-        3
-    else if (std.mem.eql(u8, name, "tangent") or std.mem.eql(u8, name, "vTangent"))
-        4
-    else if (std.mem.eql(u8, name, "binormal"))
-        5
-    else if (std.mem.eql(u8, name, "viewVector"))
-        6
-    else if (std.mem.eql(u8, name, "worldPos"))
-        7
-    else
-        8 + (fnv1a32(name) % 8);
+fn fixedVaryingLocation(name: []const u8) ?u32 {
+    if (std.mem.eql(u8, name, "texcoord") or std.mem.eql(u8, name, "vTexCoord")) return 0;
+    if (std.mem.eql(u8, name, "lmcoord") or std.mem.eql(u8, name, "vLmCoord")) return 1;
+    if (std.mem.eql(u8, name, "color") or std.mem.eql(u8, name, "glcolor") or std.mem.eql(u8, name, "vColor")) return 2;
+    if (std.mem.eql(u8, name, "normal") or std.mem.eql(u8, name, "vNormal")) return 3;
+    if (std.mem.eql(u8, name, "tangent") or std.mem.eql(u8, name, "vTangent")) return 4;
+    if (std.mem.eql(u8, name, "binormal")) return 5;
+    if (std.mem.eql(u8, name, "viewVector")) return 6;
+    if (std.mem.eql(u8, name, "worldPos")) return 7;
+    return null;
+}
 
-    const slot_mask_base: u32 = (@as(u32, 1) << @intCast(slots)) - 1;
+fn addVaryingIfAbsent(state: *Pass1State, name: []const u8, slots: u32) PreprocessError!void {
+    for (state.varyings[0..state.varying_count]) |*existing| {
+        if (std.mem.eql(u8, existing.name, name)) {
+            if (slots > existing.slots) existing.slots = slots;
+            return;
+        }
+    }
+    if (state.varying_count >= MAX_VARYINGS) return;
+    const saved = try state.copyToArena(name);
+    state.varyings[state.varying_count] = .{ .name = saved, .slots = slots };
+    state.varying_count += 1;
+}
+
+fn collectVaryings(trimmed: []const u8, state: *Pass1State) PreprocessError!void {
+    if (trimmed.len == 0 or trimmed[trimmed.len - 1] != ';') return;
+    const body = trimHorizontal(trimmed[0 .. trimmed.len - 1]);
+    var cursor = body;
+    while (true) {
+        const sp = findFirstWhitespace(cursor) orelse return;
+        const word = cursor[0..sp];
+        if (std.mem.eql(u8, word, "varying")) {
+            cursor = trimHorizontal(cursor[sp + 1 ..]);
+            break;
+        }
+        if (std.mem.eql(u8, word, "flat") or std.mem.eql(u8, word, "noperspective") or std.mem.eql(u8, word, "smooth") or std.mem.eql(u8, word, "centroid")) {
+            cursor = trimHorizontal(cursor[sp + 1 ..]);
+        } else {
+            return;
+        }
+    }
+    cursor = stripPrecisionQualifier(cursor);
+    const sp = findFirstWhitespace(cursor) orelse return;
+    const type_name = cursor[0..sp];
+    const decls = trimHorizontal(cursor[sp + 1 ..]);
+    const slots = locationSlotsForType(type_name);
+    var start: usize = 0;
+    var bracket_depth: i32 = 0;
+    var paren_depth: i32 = 0;
+    var i: usize = 0;
+    while (i <= decls.len) : (i += 1) {
+        const ch: u8 = if (i < decls.len) decls[i] else ',';
+        if (ch == '[') {
+            bracket_depth += 1;
+        } else if (ch == ']') {
+            bracket_depth -= 1;
+        } else if (ch == '(') {
+            paren_depth += 1;
+        } else if (ch == ')') {
+            paren_depth -= 1;
+        } else if (ch == ',' and bracket_depth == 0 and paren_depth == 0) {
+            var decl = trimHorizontal(decls[start..i]);
+            if (std.mem.indexOfScalar(u8, decl, '=')) |eq| {
+                decl = trimHorizontal(decl[0..eq]);
+            }
+            if (decl.len > 0) {
+                const var_name = if (std.mem.indexOfScalar(u8, decl, '[')) |br| trimHorizontal(decl[0..br]) else decl;
+                if (var_name.len > 0) {
+                    try addVaryingIfAbsent(state, var_name, slots);
+                }
+            }
+            start = i + 1;
+        }
+    }
+}
+
+fn allocateCustomVaryingLocation(name: []const u8, slots: u32, state: *Pass2State) u32 {
+    const clamped_slots: u32 = if (slots == 0) 1 else if (slots > 8) 8 else slots;
+    const slot_mask_base: u32 = (@as(u32, 1) << @intCast(clamped_slots)) - 1;
+    const preferred: u32 = 8 + (fnv1a32(name) % 16);
     var probe: u32 = 0;
     while (probe < 16) : (probe += 1) {
-        const cand = (preferred + probe) & 15;
-        if (cand + slots > 16) continue;
+        const cand = 8 + ((preferred - 8 + probe) & 15);
+        if (cand + clamped_slots > 24) continue;
         const needed: u32 = slot_mask_base << @intCast(cand);
         if ((state.used_varying_mask & needed) == 0) {
             state.used_varying_mask |= needed;
             return cand;
         }
     }
-    return preferred & 15;
+    var hi: u32 = 24;
+    while (hi + clamped_slots <= 32) : (hi += 1) {
+        const needed: u32 = slot_mask_base << @intCast(hi);
+        if ((state.used_varying_mask & needed) == 0) {
+            state.used_varying_mask |= needed;
+            return hi;
+        }
+    }
+    return preferred;
+}
+
+fn finalizeVaryingLocations(pass1: *const Pass1State, pass2: *Pass2State) void {
+    pass2.used_varying_mask |= 0xFF;
+    if (pass1.uses_gl_fog_frag_coord) pass2.used_varying_mask |= (@as(u32, 1) << 16);
+    if (pass1.uses_gl_front_color) pass2.used_varying_mask |= (@as(u32, 1) << 17);
+    if (pass1.uses_gl_texcoord) pass2.used_varying_mask |= (@as(u32, 0xFF) << 18);
+
+    var custom: [MAX_VARYINGS]VaryingEntry = undefined;
+    var custom_count: usize = 0;
+    for (pass1.varyings[0..pass1.varying_count]) |v| {
+        if (fixedVaryingLocation(v.name)) |fixed_loc| {
+            if (pass2.assigned_varying_count < MAX_VARYINGS) {
+                pass2.assigned_varyings[pass2.assigned_varying_count] = .{
+                    .name = v.name,
+                    .location = fixed_loc,
+                };
+                pass2.assigned_varying_count += 1;
+            }
+        } else {
+            custom[custom_count] = v;
+            custom_count += 1;
+        }
+    }
+
+    var a: usize = 1;
+    while (a < custom_count) : (a += 1) {
+        const key = custom[a];
+        var b: usize = a;
+        while (b > 0 and std.mem.lessThan(u8, key.name, custom[b - 1].name)) : (b -= 1) {
+            custom[b] = custom[b - 1];
+        }
+        custom[b] = key;
+    }
+
+    for (custom[0..custom_count]) |v| {
+        const loc = allocateCustomVaryingLocation(v.name, v.slots, pass2);
+        if (pass2.assigned_varying_count < MAX_VARYINGS) {
+            pass2.assigned_varyings[pass2.assigned_varying_count] = .{
+                .name = v.name,
+                .location = loc,
+            };
+            pass2.assigned_varying_count += 1;
+        }
+    }
+}
+
+fn assignVaryingLocation(name: []const u8, slots: u32, state: *Pass2State) u32 {
+    if (fixedVaryingLocation(name)) |fixed_loc| {
+        return fixed_loc;
+    }
+    for (state.assigned_varyings[0..state.assigned_varying_count]) |entry| {
+        if (std.mem.eql(u8, entry.name, name)) {
+            return entry.location;
+        }
+    }
+    return allocateCustomVaryingLocation(name, slots, state);
 }
 
 fn tryRewriteUniformLine(trimmed: []const u8, state: *const Pass2State, out: *OutWriter) PreprocessError!bool {
@@ -2228,6 +2370,7 @@ pub fn preprocessGlsl(
         .do_adapt = do_adapt,
         .target_version = target_ver,
     };
+    finalizeVaryingLocations(&pass1, &pass2);
     var active_stack: [MAX_INCLUDE_STACK]u32 = undefined;
     active_stack[0] = cfg.entry_file_index;
     try walkPass2(blob, files, cfg.entry_file_index, 0, eff_max_depth, &active_stack, 1, &pass2, &writer);
@@ -2338,6 +2481,7 @@ pub fn preprocessGlslV4(
         .do_adapt = do_adapt,
         .target_version = target_ver,
     };
+    finalizeVaryingLocations(&pass1, &pass2);
     var active_stack: [MAX_INCLUDE_STACK]u32 = undefined;
     active_stack[0] = cfg.entry_file_index;
     try walkPass2(blob, files, cfg.entry_file_index, 0, eff_max_depth, &active_stack, 1, &pass2, &writer);

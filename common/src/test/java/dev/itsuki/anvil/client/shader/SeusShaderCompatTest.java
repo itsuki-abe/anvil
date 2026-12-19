@@ -20,6 +20,8 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -230,6 +232,188 @@ class SeusShaderCompatTest {
         ParsedPackOptions second = AnvilShaderOptionParser.parse(source);
         assertSame(first, second);
         assertTrue(first.options().containsKey("SHADOW_QUALITY"));
+    }
+
+
+    @Test
+    void varyingOrderIndependenceAndCrossStageReconciliationCompileToSpirv(@TempDir Path tempDir) throws Exception {
+        NativeLoadResult loaded = NativeLoader.load(tempDir, SeusShaderCompatTest.class.getClassLoader());
+        ShaderNative api = ShaderNative.bind(loaded.lookup());
+        String vsh = ""
+            + "#version 120\n"
+            + "varying vec4 texcoord;\n"
+            + "varying vec2 lmCoord;\n"
+            + "varying vec3 upVector;\n"
+            + "varying vec3 extraUnused;\n"
+            + "void main() {\n"
+            + "    texcoord = gl_MultiTexCoord0;\n"
+            + "    lmCoord = gl_MultiTexCoord1.xy;\n"
+            + "    upVector = vec3(0.0, 1.0, 0.0);\n"
+            + "    extraUnused = vec3(1.0);\n"
+            + "    gl_Position = ftransform();\n"
+            + "}\n";
+        String fsh = ""
+            + "#version 120\n"
+            + "varying vec3 upVector;\n"
+            + "varying vec2 lmCoord;\n"
+            + "varying vec4 texcoord;\n"
+            + "void main() {\n"
+            + "    gl_FragColor = vec4(texcoord.xy + lmCoord, upVector.y, 1.0);\n"
+            + "}\n";
+
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        files.put("shaders/composite.vsh", vsh.getBytes(StandardCharsets.UTF_8));
+        files.put("shaders/composite.fsh", fsh.getBytes(StandardCharsets.UTF_8));
+        AnvilShaderpackSource source = AnvilShaderpackSource.fromMap("varying-order-probe", null, files);
+        int flags = ShaderLayouts.ANVIL_SHADER_FLAG_ADAPT_LEGACY_GLSL
+            | ShaderLayouts.ANVIL_SHADER_V4_FLAG_FULLSCREEN_PASS
+            | ShaderLayouts.ANVIL_SHADER_V4_FLAG_LOWER_SHADOW_SAMPLER;
+
+        AnvilShaderpackLoader.PreprocessOutcomeV4 vsNative = AnvilShaderpackLoader.preprocessGlslV4Native(
+            api, source, source.findFileIndex("shaders/composite.vsh"),
+            ShaderLayouts.ANVIL_SHADER_STAGE_VERTEX, 32, 450, flags, ShaderLayouts.ANVIL_SHADER_FAULT_NONE
+        );
+        AnvilShaderpackLoader.PreprocessOutcomeV4 vsJava = AnvilShaderpackLoader.preprocessGlslV4Java(
+            source, source.findFileIndex("shaders/composite.vsh"),
+            ShaderLayouts.ANVIL_SHADER_STAGE_VERTEX, 32, 450, flags, ShaderLayouts.ANVIL_SHADER_FAULT_NONE
+        );
+        AnvilShaderpackLoader.PreprocessOutcomeV4 fsNative = AnvilShaderpackLoader.preprocessGlslV4Native(
+            api, source, source.findFileIndex("shaders/composite.fsh"),
+            ShaderLayouts.ANVIL_SHADER_STAGE_FRAGMENT, 32, 450, flags, ShaderLayouts.ANVIL_SHADER_FAULT_NONE
+        );
+        AnvilShaderpackLoader.PreprocessOutcomeV4 fsJava = AnvilShaderpackLoader.preprocessGlslV4Java(
+            source, source.findFileIndex("shaders/composite.fsh"),
+            ShaderLayouts.ANVIL_SHADER_STAGE_FRAGMENT, 32, 450, flags, ShaderLayouts.ANVIL_SHADER_FAULT_NONE
+        );
+
+        assertEquals(vsJava.glslSource(), vsNative.glslSource());
+        assertEquals(fsJava.glslSource(), fsNative.glslSource());
+
+        int vsTex = findVaryingLocation(vsNative.glslSource(), "out", "texcoord");
+        int fsTex = findVaryingLocation(fsNative.glslSource(), "in", "texcoord");
+        int vsLm = findVaryingLocation(vsNative.glslSource(), "out", "lmCoord");
+        int fsLm = findVaryingLocation(fsNative.glslSource(), "in", "lmCoord");
+        int vsUp = findVaryingLocation(vsNative.glslSource(), "out", "upVector");
+        int fsUp = findVaryingLocation(fsNative.glslSource(), "in", "upVector");
+
+        assertEquals(0, vsTex);
+        assertEquals(0, fsTex);
+        assertTrue(vsLm >= 8 && vsLm < 24);
+        assertTrue(vsUp >= 8 && vsUp < 24);
+        assertTrue(fsLm >= 8 && fsLm < 24);
+        assertTrue(fsUp >= 8 && fsUp < 24);
+        assertTrue(vsLm != vsUp);
+        assertTrue(fsLm != fsUp);
+
+        Map<String, byte[]> symFiles = new LinkedHashMap<>();
+        symFiles.put("shaders/composite.vsh", vsh.replace("varying vec3 extraUnused;\n", "").replace("    extraUnused = vec3(1.0);\n", "").getBytes(StandardCharsets.UTF_8));
+        symFiles.put("shaders/composite.fsh", fsh.getBytes(StandardCharsets.UTF_8));
+        AnvilShaderpackSource symSource = AnvilShaderpackSource.fromMap("varying-order-sym", null, symFiles);
+        AnvilShaderpackLoader.PreprocessOutcomeV4 symVs = AnvilShaderpackLoader.preprocessGlslV4Native(
+            api, symSource, symSource.findFileIndex("shaders/composite.vsh"),
+            ShaderLayouts.ANVIL_SHADER_STAGE_VERTEX, 32, 450, flags, ShaderLayouts.ANVIL_SHADER_FAULT_NONE
+        );
+        AnvilShaderpackLoader.PreprocessOutcomeV4 symFs = AnvilShaderpackLoader.preprocessGlslV4Native(
+            api, symSource, symSource.findFileIndex("shaders/composite.fsh"),
+            ShaderLayouts.ANVIL_SHADER_STAGE_FRAGMENT, 32, 450, flags, ShaderLayouts.ANVIL_SHADER_FAULT_NONE
+        );
+        assertEquals(
+            findVaryingLocation(symVs.glslSource(), "out", "lmCoord"),
+            findVaryingLocation(symFs.glslSource(), "in", "lmCoord")
+        );
+        assertEquals(
+            findVaryingLocation(symVs.glslSource(), "out", "upVector"),
+            findVaryingLocation(symFs.glslSource(), "in", "upVector")
+        );
+
+        AnvilShaderpackLoader.LinkedStageGlsl linked = AnvilShaderpackLoader.reconcileLinkedStageInterfaces(
+            vsNative.glslSource(),
+            fsNative.glslSource()
+        );
+        assertEquals(findVaryingLocation(linked.vertexGlsl(), "out", "lmCoord"), findVaryingLocation(linked.fragmentGlsl(), "in", "lmCoord"));
+        assertEquals(findVaryingLocation(linked.vertexGlsl(), "out", "upVector"), findVaryingLocation(linked.fragmentGlsl(), "in", "upVector"));
+
+        DeviceInfo deviceInfo = createTestDeviceInfo();
+        try (GlslCompiler compiler = new GlslCompiler()) {
+            SpvStageArtifact vsSpv = AnvilShaderpackLoader.compileStageToSpv(
+                compiler, deviceInfo, "shaders/composite.vsh",
+                ShaderLayouts.ANVIL_SHADER_STAGE_VERTEX, linked.vertexGlsl(), vsNative.directives()
+            );
+            SpvStageArtifact fsSpv = AnvilShaderpackLoader.compileStageToSpv(
+                compiler, deviceInfo, "shaders/composite.fsh",
+                ShaderLayouts.ANVIL_SHADER_STAGE_FRAGMENT, linked.fragmentGlsl(), fsNative.directives()
+            );
+            assertTrue(vsSpv.byteLength() > 20);
+            assertTrue(fsSpv.byteLength() > 20);
+        }
+    }
+
+    @Test
+    void glTexCoordMissingFromVertexIsInjectedAndCompilesToSpirv(@TempDir Path tempDir) throws Exception {
+        NativeLoadResult loaded = NativeLoader.load(tempDir, SeusShaderCompatTest.class.getClassLoader());
+        ShaderNative api = ShaderNative.bind(loaded.lookup());
+        String vsh = ""
+            + "#version 120\n"
+            + "varying vec4 texcoord;\n"
+            + "void main() {\n"
+            + "    texcoord = gl_MultiTexCoord0;\n"
+            + "    gl_Position = ftransform();\n"
+            + "}\n";
+        String fsh = ""
+            + "#version 120\n"
+            + "void main() {\n"
+            + "    gl_FragColor = vec4(gl_TexCoord[0].st, 0.0, 1.0);\n"
+            + "}\n";
+
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        files.put("shaders/composite.vsh", vsh.getBytes(StandardCharsets.UTF_8));
+        files.put("shaders/composite.fsh", fsh.getBytes(StandardCharsets.UTF_8));
+        AnvilShaderpackSource source = AnvilShaderpackSource.fromMap("texcoord-inject-probe", null, files);
+        int flags = ShaderLayouts.ANVIL_SHADER_FLAG_ADAPT_LEGACY_GLSL
+            | ShaderLayouts.ANVIL_SHADER_V4_FLAG_FULLSCREEN_PASS
+            | ShaderLayouts.ANVIL_SHADER_V4_FLAG_LOWER_SHADOW_SAMPLER;
+
+        AnvilShaderpackLoader.PreprocessOutcomeV4 vs = AnvilShaderpackLoader.preprocessGlslV4Native(
+            api, source, source.findFileIndex("shaders/composite.vsh"),
+            ShaderLayouts.ANVIL_SHADER_STAGE_VERTEX, 32, 450, flags, ShaderLayouts.ANVIL_SHADER_FAULT_NONE
+        );
+        AnvilShaderpackLoader.PreprocessOutcomeV4 fs = AnvilShaderpackLoader.preprocessGlslV4Native(
+            api, source, source.findFileIndex("shaders/composite.fsh"),
+            ShaderLayouts.ANVIL_SHADER_STAGE_FRAGMENT, 32, 450, flags, ShaderLayouts.ANVIL_SHADER_FAULT_NONE
+        );
+
+        assertFalse(vs.glslSource().contains("anvil_TexCoord"));
+        assertTrue(fs.glslSource().contains("anvil_TexCoord"));
+
+        AnvilShaderpackLoader.LinkedStageGlsl linked = AnvilShaderpackLoader.reconcileLinkedStageInterfaces(
+            vs.glslSource(),
+            fs.glslSource()
+        );
+        int vsLoc = findVaryingLocation(linked.vertexGlsl(), "out", "anvil_TexCoord");
+        int fsLoc = findVaryingLocation(linked.fragmentGlsl(), "in", "anvil_TexCoord");
+        assertTrue(vsLoc >= 0);
+        assertEquals(vsLoc, fsLoc);
+
+        DeviceInfo deviceInfo = createTestDeviceInfo();
+        try (GlslCompiler compiler = new GlslCompiler()) {
+            SpvStageArtifact vsSpv = AnvilShaderpackLoader.compileStageToSpv(
+                compiler, deviceInfo, "shaders/composite.vsh",
+                ShaderLayouts.ANVIL_SHADER_STAGE_VERTEX, linked.vertexGlsl(), vs.directives()
+            );
+            SpvStageArtifact fsSpv = AnvilShaderpackLoader.compileStageToSpv(
+                compiler, deviceInfo, "shaders/composite.fsh",
+                ShaderLayouts.ANVIL_SHADER_STAGE_FRAGMENT, linked.fragmentGlsl(), fs.directives()
+            );
+            assertTrue(vsSpv.byteLength() > 20);
+            assertTrue(fsSpv.byteLength() > 20);
+        }
+    }
+
+    private static int findVaryingLocation(String glsl, String dir, String name) {
+        Pattern p = Pattern.compile("layout\\(location\\s*=\\s*(\\d+)\\)\\s+" + Pattern.quote(dir) + "\\s+\\S+\\s+" + Pattern.quote(name) + "(?:\\[\\d+\\])?;");
+        Matcher m = p.matcher(glsl);
+        assertTrue(m.find(), "Missing " + dir + " varying " + name + " in:\n" + glsl);
+        return Integer.parseInt(m.group(1));
     }
 
     private static DeviceInfo createTestDeviceInfo() {
