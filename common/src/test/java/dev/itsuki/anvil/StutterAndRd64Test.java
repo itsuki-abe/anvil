@@ -1,4 +1,7 @@
-package dev.itsuki.anvil.config;
+package dev.itsuki.anvil;
+
+import dev.itsuki.anvil.config.AnvilConfig;
+import dev.itsuki.anvil.config.AnvilConfigHolder;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;

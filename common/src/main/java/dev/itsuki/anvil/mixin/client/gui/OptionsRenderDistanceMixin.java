@@ -1,17 +1,14 @@
 package dev.itsuki.anvil.mixin.client.gui;
 
+import dev.itsuki.anvil.client.gui.AnvilOptionCatalog;
 import net.minecraft.client.Options;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.ModifyArg;
 import org.spongepowered.asm.mixin.injection.Slice;
 
 @Mixin(Options.class)
 public abstract class OptionsRenderDistanceMixin {
-    @Unique
-    private static final long ANVIL$MIN_MAX_HEAP_FOR_RD64 = 3_500_000_000L;
-
     @ModifyArg(
         method = "<init>",
         slice = @Slice(
@@ -25,8 +22,8 @@ public abstract class OptionsRenderDistanceMixin {
         index = 1
     )
     private int anvil$expandRenderDistanceMax(int originalMax) {
-        if (originalMax >= 32 && Runtime.getRuntime().maxMemory() >= ANVIL$MIN_MAX_HEAP_FOR_RD64) {
-            return 64;
+        if (originalMax >= 32) {
+            return Math.max(originalMax, AnvilOptionCatalog.maxRenderDistance());
         }
         return originalMax;
     }

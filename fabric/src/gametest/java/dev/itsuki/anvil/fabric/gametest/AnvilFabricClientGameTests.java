@@ -5,7 +5,10 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.device.DeviceInfo;
 import dev.itsuki.anvil.harness.client.AnvilClientHarnessRunner;
 import dev.itsuki.anvil.harness.client.ClientSliceSuite;
+import dev.itsuki.anvil.config.AnvilConfig;
+import dev.itsuki.anvil.config.AnvilConfigHolder;
 import dev.itsuki.anvil.harness.client.DeterministicClientScene;
+import dev.itsuki.anvil.harness.client.IntegrationE2eProbe;
 import dev.itsuki.anvil.harness.client.ScreenshotParityValidator;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -66,6 +69,33 @@ public final class AnvilFabricClientGameTests implements FabricClientGameTest {
             connection.waitForChunksDownload();
             connection.waitForChunksRender();
             context.waitTicks(4);
+
+            AnvilConfig preProbeConfig = AnvilConfigHolder.get();
+            try {
+                context.runOnClient(mc -> {
+                    try {
+                        IntegrationE2eProbe.verify4kUiAndActivateSeusProbe(mc);
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                });
+                context.waitTicks(3);
+                context.runOnClient(mc -> IntegrationE2eProbe.cleanupSeusProbe(mc, preProbeConfig));
+                context.runOnClient(IntegrationE2eProbe::verifyClientRenderDistance);
+                server.runOnServer(mcServer -> {
+                    try {
+                        IntegrationE2eProbe.verifyServerViewDistance(mcServer);
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                });
+                connection.waitForClientboundPackets();
+                connection.waitForChunksDownload();
+                connection.waitForChunksRender();
+                context.waitTicks(2);
+            } finally {
+                context.runOnClient(mc -> IntegrationE2eProbe.cleanupSeusProbe(mc, preProbeConfig));
+            }
 
             FabricSliceContext initialCtx = new FabricSliceContext(
                 context,

@@ -10,6 +10,7 @@ import dev.itsuki.anvil.client.shader.AnvilShaderPacksScreen;
 import dev.itsuki.anvil.config.AnvilConfig;
 import dev.itsuki.anvil.config.AnvilConfigHolder;
 import dev.itsuki.anvil.harness.client.DeterministicClientScene;
+import dev.itsuki.anvil.harness.client.IntegrationE2eProbe;
 import dev.itsuki.anvil.module.AnvilModuleDescriptor;
 import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.module.ModuleRegistry;
@@ -52,6 +53,7 @@ final class AnvilNeoForgeClientSmokeTest {
         POPULATE_AND_DEFER_ALWAYS,
         CHECK_DEFER_NEARBY,
         CHECK_DEFER_OFF_AND_REPORT,
+        RUN_E2E_PROBE,
         DONE
     }
 
@@ -67,6 +69,9 @@ final class AnvilNeoForgeClientSmokeTest {
     private boolean mixinAuditPassed;
     private boolean videoScreenOpened;
     private boolean shaderScreenOpened;
+    private boolean e2eSeusUiVerified;
+    private boolean e2eRd48Verified;
+    private final AtomicBoolean e2eServerRd48Done = new AtomicBoolean(false);
     private int maxRenderedSections;
     private long terrainMesherCompiledSections;
     private long terrainMesherQuadsEmitted;
@@ -277,19 +282,9 @@ final class AnvilNeoForgeClientSmokeTest {
                     if (terrainMesherCompiledSections <= 0L || terrainMesherQuadsEmitted <= 0L) {
                         throw new AssertionError("Expected positive native terrain mesher stats, got " + tmStats + " / " + crStats);
                     }
-                    AnvilConfigHolder.setCurrentForTest(originalConfig);
-                    writeReport();
-                    LOGGER.info(
-                        "NeoForge client smoke test PASSED (backend={}, device={}, activeModules={}, renderedSections={}, meshedSections={})",
-                        activeBackend,
-                        deviceName,
-                        activeClientModules,
-                        maxRenderedSections,
-                        terrainMesherCompiledSections
-                    );
-                    this.finished = true;
-                    this.phase = Phase.DONE;
-                    mc.stop();
+                    IntegrationE2eProbe.verify4kUiAndActivateSeusProbe(mc);
+                    this.e2eSeusUiVerified = true;
+                    transition(Phase.RUN_E2E_PROBE);
                 } else if (phaseTicks >= 80) {
                     if (maxRenderedSections <= 0) {
                         throw new AssertionError("Timed out waiting for rendered sections (queue empty="
@@ -303,8 +298,41 @@ final class AnvilNeoForgeClientSmokeTest {
                     if (terrainMesherCompiledSections <= 0L || terrainMesherQuadsEmitted <= 0L) {
                         throw new AssertionError("Expected positive native terrain mesher stats, got " + tmStats + " / " + crStats);
                     }
+                    IntegrationE2eProbe.verify4kUiAndActivateSeusProbe(mc);
+                    this.e2eSeusUiVerified = true;
+                    transition(Phase.RUN_E2E_PROBE);
+                }
+            }
+            case RUN_E2E_PROBE -> {
+                if (phaseTicks == 3) {
+                    IntegrationE2eProbe.cleanupSeusProbe(mc, originalConfig);
+                    IntegrationE2eProbe.verifyClientRenderDistance(mc);
+                    IntegratedServer server = mc.getSingleplayerServer();
+                    if (server == null) {
+                        throw new AssertionError("Expected non-null IntegratedServer during RD=48 E2E check");
+                    }
+                    server.execute(() -> {
+                        try {
+                            IntegrationE2eProbe.verifyServerViewDistance(server);
+                            e2eServerRd48Done.set(true);
+                        } catch (Throwable t) {
+                            asyncFailure.set(t);
+                        }
+                    });
+                } else if (phaseTicks > 3 && e2eServerRd48Done.get()) {
+                    this.e2eRd48Verified = true;
                     AnvilConfigHolder.setCurrentForTest(originalConfig);
                     writeReport();
+                    LOGGER.info(
+                        "NeoForge client smoke test PASSED (backend={}, device={}, activeModules={}, renderedSections={}, meshedSections={}, e2eSeusUi={}, e2eRd48={})",
+                        activeBackend,
+                        deviceName,
+                        activeClientModules,
+                        maxRenderedSections,
+                        terrainMesherCompiledSections,
+                        e2eSeusUiVerified,
+                        e2eRd48Verified
+                    );
                     this.finished = true;
                     this.phase = Phase.DONE;
                     mc.stop();
@@ -332,6 +360,8 @@ final class AnvilNeoForgeClientSmokeTest {
             + "  \"mixin_audit_passed\": " + mixinAuditPassed + ",\n"
             + "  \"video_screen_opened\": " + videoScreenOpened + ",\n"
             + "  \"shader_screen_opened\": " + shaderScreenOpened + ",\n"
+            + "  \"e2e_seus_ui_verified\": " + e2eSeusUiVerified + ",\n"
+            + "  \"e2e_rd48_verified\": " + e2eRd48Verified + ",\n"
             + "  \"defer_modes_tested\": [\"ALWAYS\", \"NEARBY\", \"OFF\"],\n"
             + "  \"work_counters\": {\n"
             + "    \"active_client_modules\": " + activeClientModules + ",\n"
