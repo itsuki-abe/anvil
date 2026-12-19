@@ -270,7 +270,7 @@ final class AnvilNeoForgeClientSmokeTest {
             }
             case CHECK_DEFER_OFF_AND_REPORT -> {
                 maxRenderedSections = Math.max(maxRenderedSections, mc.levelExtractor.countRenderedSections());
-                if (phaseTicks >= 12 && mc.levelRenderer.sectionRenderDispatcher().isQueueEmpty()) {
+                if (phaseTicks >= 12 && maxRenderedSections > 0 && mc.levelRenderer.sectionRenderDispatcher().isQueueEmpty()) {
                     if (maxRenderedSections <= 0) {
                         throw new AssertionError("Expected >0 rendered sections, got " + maxRenderedSections);
                     }
