@@ -1,5 +1,7 @@
 package dev.itsuki.anvil.mixin.server.tick;
 
+import dev.itsuki.anvil.module.ModuleRegistry;
+import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.config.AnvilConfigHolder;
 import dev.itsuki.anvil.server.tick.AnvilGoalSelectorHelper;
 import java.util.EnumSet;
@@ -86,6 +88,9 @@ public abstract class GoalSelectorMixin {
         if (!AnvilConfigHolder.get().optimizeMobAiAndPoi()) {
             return;
         }
+        if (!ModuleRegistry.isModuleActive(AnvilModuleId.ENTITY_SPATIAL)) {
+            return;
+        }
         int disabledMask = AnvilGoalSelectorHelper.toMask(this.disabledFlags);
         this.anvil$disabledFlagsMask = disabledMask;
         WrappedGoal[] snapshot = this.anvil$getGoalSnapshot();
@@ -146,7 +151,7 @@ public abstract class GoalSelectorMixin {
 
     @Inject(method = "tickRunningGoals", at = @At("HEAD"), cancellable = true)
     private void anvil$fastTickRunningGoals(boolean forceTickAllRunningGoals, CallbackInfo ci) {
-        if (!AnvilConfigHolder.get().optimizeMobAiAndPoi()) {
+        if (!ModuleRegistry.isModuleActive(AnvilModuleId.ENTITY_SPATIAL) || !AnvilConfigHolder.get().optimizeMobAiAndPoi()) {
             return;
         }
         WrappedGoal[] snapshot = this.anvil$getGoalSnapshot();

@@ -1,5 +1,7 @@
 package dev.itsuki.anvil.mixin.worldgen.pipeline;
 
+import dev.itsuki.anvil.module.ModuleRegistry;
+import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.config.AnvilConfigHolder;
 import dev.itsuki.anvil.worldgen.pipeline.AquiferLayouts;
 import dev.itsuki.anvil.worldgen.pipeline.AquiferNative;
@@ -150,7 +152,7 @@ public abstract class NoiseBasedAquiferMixin {
         double substance,
         CallbackInfoReturnable<BlockState> cir
     ) {
-        if (!AnvilConfigHolder.get().nativeAquifer()) {
+        if (!ModuleRegistry.isModuleActive(AnvilModuleId.WORLDGEN_IO) || !AnvilConfigHolder.get().nativeAquifer()) {
             return;
         }
         AquiferNative api = AquiferNative.global();

@@ -1,5 +1,7 @@
 package dev.itsuki.anvil.mixin.server.tick;
 
+import dev.itsuki.anvil.module.ModuleRegistry;
+import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.config.AnvilConfigHolder;
 import dev.itsuki.anvil.server.tick.AnvilTickScheduleHelper;
 import java.util.ArrayList;
@@ -42,7 +44,7 @@ public abstract class LevelChunkTicksMixin<T> {
     @Inject(method = "schedule", at = @At("HEAD"), cancellable = true)
     @SuppressWarnings("unchecked")
     private void anvil$fastSchedule(ScheduledTick<T> tick, CallbackInfo ci) {
-        if (!AnvilConfigHolder.get().optimizeScheduledTicks()) {
+        if (!ModuleRegistry.isModuleActive(AnvilModuleId.ENTITY_SPATIAL) || !AnvilConfigHolder.get().optimizeScheduledTicks()) {
             return;
         }
         if (this.ticksPerPosition.add(tick)) {
@@ -57,7 +59,7 @@ public abstract class LevelChunkTicksMixin<T> {
 
     @Inject(method = "pack", at = @At("HEAD"), cancellable = true)
     private void anvil$fastPack(long gameTime, CallbackInfoReturnable<List<SavedTick<T>>> cir) {
-        if (!AnvilConfigHolder.get().optimizeScheduledTicks()) {
+        if (!ModuleRegistry.isModuleActive(AnvilModuleId.ENTITY_SPATIAL) || !AnvilConfigHolder.get().optimizeScheduledTicks()) {
             return;
         }
         int queueSize = this.tickQueue.size();

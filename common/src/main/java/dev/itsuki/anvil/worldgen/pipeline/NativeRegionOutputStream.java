@@ -101,6 +101,7 @@ public final class NativeRegionOutputStream extends OutputStream {
         long engineAddress = AnvilBootstrap.engineHandle();
         if (api != null
             && engineAddress != 0L
+            && ModuleRegistry.isModuleActive(AnvilModuleId.NETWORK_CODEC)
             && raw.length <= NetworkLayouts.ANVIL_NET_MAX_UNCOMPRESSED_LEN) {
             int maxCompressed = NetworkNative.maxCompressedBound(raw.length);
             try (Arena arena = Arena.ofConfined()) {

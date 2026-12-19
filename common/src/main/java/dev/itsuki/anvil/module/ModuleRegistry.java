@@ -398,7 +398,13 @@ public final class ModuleRegistry {
                 return clientSide
                     && descriptors.get(AnvilModuleId.CHUNK_RENDER).state().allowsMixinInjection()
                     && !this.modLoadedPredicate.test("sodium")
-                    && !this.modLoadedPredicate.test("embeddium");
+                    && !this.modLoadedPredicate.test("embeddium")
+                    && !this.modLoadedPredicate.test("enhancedblockentities");
+            }
+            if (rel.equals("client.ebe.BlockEntityRenderDispatcherMixin")) {
+                return clientSide
+                    && descriptors.get(AnvilModuleId.CLIENT_CULLING).state().allowsMixinInjection()
+                    && !this.modLoadedPredicate.test("enhancedblockentities");
             }
             if (rel.equals("client.ebe.AbstractSignRendererMixin")
                 || rel.equals("client.ebe.EntityRendererMixin")

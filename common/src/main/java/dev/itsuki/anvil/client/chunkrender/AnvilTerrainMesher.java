@@ -1,5 +1,6 @@
 package dev.itsuki.anvil.client.chunkrender;
 
+import dev.itsuki.anvil.client.ebe.AnvilEbeBakedMeshEmitter;
 import dev.itsuki.anvil.client.ebe.AnvilEbeController;
 
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
@@ -144,6 +145,8 @@ public final class AnvilTerrainMesher {
             return null;
         }
 
+        AnvilEbeBakedMeshEmitter.invalidateSection(sectionPos.asLong());
+
         ChunkRenderScratchPool.ThreadScratch scratch = ChunkRenderScratchPool.current();
         SectionCopy centerCopy = sections[13];
         PalettedContainer<BlockState> centerContainer = ((SectionCopyAccessor) centerCopy).anvil$section();
@@ -233,6 +236,7 @@ public final class AnvilTerrainMesher {
             };
 
             int[] multiTintValues = scratch.multiTintValues;
+            List<BlockEntity> ebeCandidates = null;
 
             if (centerContainer != null) {
                 for (int lz = 0; lz < 16; lz++) {
@@ -263,9 +267,13 @@ public final class AnvilTerrainMesher {
                                             && AnvilEbeController.isStaticCandidate(be)
                                             && AnvilEbeController.isCurrentlyStatic(be)
                                             && !AnvilEbeController.isInDynamicHandoff(be.getBlockPos())) {
-                                            return null;
+                                            if (ebeCandidates == null) {
+                                                ebeCandidates = new ArrayList<>();
+                                            }
+                                            ebeCandidates.add(be);
+                                        } else {
+                                            results.blockEntities.add(be);
                                         }
-                                        results.blockEntities.add(be);
                                     }
                                 }
 
@@ -384,7 +392,8 @@ public final class AnvilTerrainMesher {
                 AnvilChunkRenderBridge.recordMesherStatsFromSegment(statsSeg);
             }
 
-            if (scratch.exoticFallbackCount == 0 && !hasAdditional) {
+            boolean hasEbe = ebeCandidates != null && !ebeCandidates.isEmpty();
+            if (scratch.exoticFallbackCount == 0 && !hasAdditional && !hasEbe) {
                 emitDirectLayerMeshes(scratch, hooks, builders, vertexSorting, bucketFaces, results);
             } else {
                 emitHybridLayerMeshesWithFallback(
@@ -394,6 +403,7 @@ public final class AnvilTerrainMesher {
                     cutoutLeaves,
                     blockModelSet,
                     blockColors,
+                    sectionPos,
                     region,
                     states,
                     originX,
@@ -403,6 +413,7 @@ public final class AnvilTerrainMesher {
                     vertexSorting,
                     bucketFaces,
                     additionalRenderers,
+                    ebeCandidates,
                     results
                 );
             }
@@ -1220,6 +1231,7 @@ public final class AnvilTerrainMesher {
         boolean cutoutLeaves,
         BlockStateModelSet blockModelSet,
         BlockColors blockColors,
+        SectionPos sectionPos,
         RenderSectionRegion region,
         BlockState[] states,
         int originX,
@@ -1229,6 +1241,7 @@ public final class AnvilTerrainMesher {
         VertexSorting vertexSorting,
         boolean bucketFaces,
         List<?> additionalRenderers,
+        List<BlockEntity> ebeCandidates,
         SectionCompiler.Results results
     ) {
         Map<ChunkSectionLayer, SectionBufferBuilder> startedLayers = new EnumMap<>(ChunkSectionLayer.class);
@@ -1302,6 +1315,20 @@ public final class AnvilTerrainMesher {
                 region,
                 blockRenderer
             );
+            if (ebeCandidates != null && !ebeCandidates.isEmpty()) {
+                if (AnvilEbeController.isActive()) {
+                    SectionBufferBuilder solidBuilder = getOrBeginLayer(startedLayers, builders, ChunkSectionLayer.SOLID);
+                    for (BlockEntity be : ebeCandidates) {
+                        if (!AnvilEbeController.isCurrentlyStatic(be)
+                            || AnvilEbeController.isInDynamicHandoff(be.getBlockPos())
+                            || !AnvilEbeBakedMeshEmitter.emitBlockEntityIntoSection(sectionPos, region, solidBuilder, be)) {
+                            results.blockEntities.add(be);
+                        }
+                    }
+                } else {
+                    results.blockEntities.addAll(ebeCandidates);
+                }
+            }
         } finally {
             BlockModelLighter.clearCache();
         }

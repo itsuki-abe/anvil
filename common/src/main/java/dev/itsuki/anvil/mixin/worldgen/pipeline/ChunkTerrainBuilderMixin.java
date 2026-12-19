@@ -1,5 +1,7 @@
 package dev.itsuki.anvil.mixin.worldgen.pipeline;
 
+import dev.itsuki.anvil.module.ModuleRegistry;
+import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.config.AnvilConfigHolder;
 import dev.itsuki.anvil.worldgen.pipeline.DirectPaletteSectionWriter;
 import net.minecraft.world.level.block.state.BlockState;
@@ -25,7 +27,7 @@ public abstract class ChunkTerrainBuilderMixin {
         BlockState state,
         CallbackInfo ci
     ) {
-        if (!AnvilConfigHolder.get().directPaletteWorldgen()) {
+        if (!ModuleRegistry.isModuleActive(AnvilModuleId.WORLDGEN_IO) || !AnvilConfigHolder.get().directPaletteWorldgen()) {
             return;
         }
         DirectPaletteSectionWriter.setBlockFromChunkTerrain(chunk, x, y, z, state);

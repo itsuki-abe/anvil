@@ -144,6 +144,58 @@ public abstract class SectionCompilerEbeMixin {
         }
     }
 
+    @Inject(
+        method = "compile(Lnet/minecraft/core/SectionPos;Lnet/minecraft/client/renderer/chunk/RenderSectionRegion;Lcom/mojang/blaze3d/vertex/VertexSorting;Lnet/minecraft/client/renderer/SectionBufferBuilderPack;Ljava/util/List;)Lnet/minecraft/client/renderer/chunk/SectionCompiler$Results;",
+        at = @At("HEAD"),
+        remap = false,
+        require = 0
+    )
+    private void anvil$ebeBeginCompileNeoForge(
+        SectionPos sectionPos,
+        RenderSectionRegion region,
+        VertexSorting vertexSorting,
+        SectionBufferBuilderPack builders,
+        List<?> additionalRenderers,
+        CallbackInfoReturnable<SectionCompiler.Results> cir
+    ) {
+        if (AnvilEbeController.isActive()) {
+            AnvilEbeBakedMeshEmitter.invalidateSection(sectionPos.asLong());
+            ANVIL_EBE_COMPILE_STATE.set(new CompileState(sectionPos, region, builders));
+        } else {
+            ANVIL_EBE_COMPILE_STATE.remove();
+        }
+    }
+
+    @Redirect(
+        method = "compile(Lnet/minecraft/core/SectionPos;Lnet/minecraft/client/renderer/chunk/RenderSectionRegion;Lcom/mojang/blaze3d/vertex/VertexSorting;Lnet/minecraft/client/renderer/SectionBufferBuilderPack;Ljava/util/List;)Lnet/minecraft/client/renderer/chunk/SectionCompiler$Results;",
+        at = @At(
+            value = "INVOKE",
+            target = "Lcom/mojang/blaze3d/vertex/SectionBufferBuilder;build()Lcom/mojang/blaze3d/vertex/MeshData;"
+        ),
+        remap = false,
+        require = 0
+    )
+    private MeshData anvil$ebeEmitBeforeSolidBuildNeoForge(SectionBufferBuilder builder) {
+        return anvil$ebeEmitBeforeSolidBuild(builder);
+    }
+
+    @Inject(
+        method = "compile(Lnet/minecraft/core/SectionPos;Lnet/minecraft/client/renderer/chunk/RenderSectionRegion;Lcom/mojang/blaze3d/vertex/VertexSorting;Lnet/minecraft/client/renderer/SectionBufferBuilderPack;Ljava/util/List;)Lnet/minecraft/client/renderer/chunk/SectionCompiler$Results;",
+        at = @At("RETURN"),
+        remap = false,
+        require = 0
+    )
+    private void anvil$ebeEndCompileNeoForge(
+        SectionPos sectionPos,
+        RenderSectionRegion region,
+        VertexSorting vertexSorting,
+        SectionBufferBuilderPack builders,
+        List<?> additionalRenderers,
+        CallbackInfoReturnable<SectionCompiler.Results> cir
+    ) {
+        anvil$ebeEndCompile(sectionPos, region, vertexSorting, builders, cir);
+    }
+
     @Unique
     private static int anvil$emitCandidates(CompileState state, SectionBufferBuilder solidBuilder) {
         if (!AnvilEbeController.isActive()) {

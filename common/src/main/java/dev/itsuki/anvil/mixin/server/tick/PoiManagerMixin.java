@@ -1,5 +1,7 @@
 package dev.itsuki.anvil.mixin.server.tick;
 
+import dev.itsuki.anvil.module.ModuleRegistry;
+import dev.itsuki.anvil.module.AnvilModuleId;
 import com.mojang.datafixers.DataFixer;
 import dev.itsuki.anvil.config.AnvilConfigHolder;
 import dev.itsuki.anvil.server.tick.AnvilPoiSearchHelper;
@@ -115,7 +117,7 @@ public abstract class PoiManagerMixin extends SectionStorage<PoiSection, PoiSect
         PoiManager.Occupancy occupancy,
         CallbackInfoReturnable<Optional<BlockPos>> cir
     ) {
-        if (!AnvilConfigHolder.get().optimizeMobAiAndPoi()) {
+        if (!ModuleRegistry.isModuleActive(AnvilModuleId.ENTITY_SPATIAL) || !AnvilConfigHolder.get().optimizeMobAiAndPoi()) {
             return;
         }
         cir.setReturnValue(this.anvil$findClosestDirect(typePredicate, null, origin, range, occupancy));
@@ -134,7 +136,7 @@ public abstract class PoiManagerMixin extends SectionStorage<PoiSection, PoiSect
         PoiManager.Occupancy occupancy,
         CallbackInfoReturnable<Optional<BlockPos>> cir
     ) {
-        if (!AnvilConfigHolder.get().optimizeMobAiAndPoi()) {
+        if (!ModuleRegistry.isModuleActive(AnvilModuleId.ENTITY_SPATIAL) || !AnvilConfigHolder.get().optimizeMobAiAndPoi()) {
             return;
         }
         cir.setReturnValue(this.anvil$findClosestDirect(typePredicate, posPredicate, origin, range, occupancy));

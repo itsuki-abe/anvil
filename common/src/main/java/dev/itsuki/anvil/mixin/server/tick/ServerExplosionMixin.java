@@ -1,5 +1,7 @@
 package dev.itsuki.anvil.mixin.server.tick;
 
+import dev.itsuki.anvil.module.ModuleRegistry;
+import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.config.AnvilConfigHolder;
 import dev.itsuki.anvil.server.tick.AnvilExplosionHelper;
 import java.util.List;
@@ -35,7 +37,7 @@ public abstract class ServerExplosionMixin {
 
     @Inject(method = "calculateExplodedPositions", at = @At("HEAD"), cancellable = true)
     private void anvil$nativeRaycast(CallbackInfoReturnable<List<BlockPos>> cir) {
-        if (!AnvilConfigHolder.get().nativeExplosionRaycast()) {
+        if (!ModuleRegistry.isModuleActive(AnvilModuleId.ENTITY_SPATIAL) || !AnvilConfigHolder.get().nativeExplosionRaycast()) {
             return;
         }
         if (!AnvilExplosionHelper.canUseNative(this.damageCalculator, this.radius)) {

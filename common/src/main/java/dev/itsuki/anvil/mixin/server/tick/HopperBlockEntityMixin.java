@@ -1,5 +1,7 @@
 package dev.itsuki.anvil.mixin.server.tick;
 
+import dev.itsuki.anvil.module.ModuleRegistry;
+import dev.itsuki.anvil.module.AnvilModuleId;
 import dev.itsuki.anvil.config.AnvilConfigHolder;
 import dev.itsuki.anvil.server.tick.AnvilHopperCacheAccess;
 import dev.itsuki.anvil.server.tick.AnvilHopperSleepTracker;
@@ -109,7 +111,7 @@ public abstract class HopperBlockEntityMixin implements AnvilHopperCacheAccess {
         BlockPos pos,
         HopperBlockEntity hopper
     ) {
-        if (!AnvilConfigHolder.get().optimizeHoppers()) {
+        if (!ModuleRegistry.isModuleActive(AnvilModuleId.ENTITY_SPATIAL) || !AnvilConfigHolder.get().optimizeHoppers()) {
             return isFullContainer(target, direction);
         }
         AnvilHopperCacheAccess access = (AnvilHopperCacheAccess) hopper;
@@ -139,7 +141,7 @@ public abstract class HopperBlockEntityMixin implements AnvilHopperCacheAccess {
         Level level,
         Hopper hopper
     ) {
-        if (!AnvilConfigHolder.get().optimizeHoppers() || !(hopper instanceof HopperBlockEntity)) {
+        if (!ModuleRegistry.isModuleActive(AnvilModuleId.ENTITY_SPATIAL) || !AnvilConfigHolder.get().optimizeHoppers() || !(hopper instanceof HopperBlockEntity)) {
             return getSlots(source, direction);
         }
         AnvilHopperCacheAccess access = (AnvilHopperCacheAccess) hopper;
