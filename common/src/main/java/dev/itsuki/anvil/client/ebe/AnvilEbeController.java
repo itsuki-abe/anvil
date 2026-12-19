@@ -5,7 +5,9 @@ import dev.itsuki.anvil.mixin.client.ebe.BellBlockEntityAccessor;
 import dev.itsuki.anvil.platform.PlatformBridge;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.concurrent.atomic.LongAdder;
+import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BellBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -25,6 +27,7 @@ public final class AnvilEbeController {
     private static final LongAdder STATIC_EVALUATIONS = new LongAdder();
     private static final LongAdder DYNAMIC_HANDOFFS = new LongAdder();
     private static final LongAdder STATIC_RETURNS = new LongAdder();
+    private static final LongAdder SECTION_REBUILDS_REQUESTED = new LongAdder();
 
     private AnvilEbeController() {}
 
@@ -102,17 +105,33 @@ public final class AnvilEbeController {
         STATIC_EVALUATIONS.increment();
         long key = pos.asLong();
         boolean useStatic = currentlyStatic && !hasCrumblingOverlay;
+        boolean changed = false;
         synchronized (DYNAMIC_HANDOFF_POSITIONS) {
             if (!useStatic) {
                 if (DYNAMIC_HANDOFF_POSITIONS.add(key)) {
                     DYNAMIC_HANDOFFS.increment();
+                    changed = true;
                 }
-                return false;
-            }
-            if (DYNAMIC_HANDOFF_POSITIONS.remove(key)) {
+            } else if (DYNAMIC_HANDOFF_POSITIONS.remove(key)) {
                 STATIC_RETURNS.increment();
+                changed = true;
             }
-            return true;
+        }
+        if (changed) {
+            markSectionDirtyIfClient(pos);
+        }
+        return useStatic;
+    }
+
+    private static void markSectionDirtyIfClient(BlockPos pos) {
+        SECTION_REBUILDS_REQUESTED.increment();
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null && mc.levelExtractor != null) {
+            mc.levelExtractor.setSectionDirty(
+                SectionPos.blockToSectionCoord(pos.getX()),
+                SectionPos.blockToSectionCoord(pos.getY()),
+                SectionPos.blockToSectionCoord(pos.getZ())
+            );
         }
     }
 
@@ -130,6 +149,7 @@ public final class AnvilEbeController {
         STATIC_EVALUATIONS.reset();
         DYNAMIC_HANDOFFS.reset();
         STATIC_RETURNS.reset();
+        SECTION_REBUILDS_REQUESTED.reset();
     }
 
     public static long staticEvaluations() {
@@ -142,5 +162,9 @@ public final class AnvilEbeController {
 
     public static long staticReturns() {
         return STATIC_RETURNS.sum();
+    }
+
+    public static long sectionRebuildsRequested() {
+        return SECTION_REBUILDS_REQUESTED.sum();
     }
 }

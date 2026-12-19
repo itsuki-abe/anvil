@@ -1,0 +1,19 @@
+{
+  "sources": [
+    {
+      "type": "minecraft:directory",
+      "prefix": "entity/chest/",
+      "source": "entity/chest"
+    },
+    {
+      "type": "minecraft:directory",
+      "prefix": "entity/shulker/",
+      "source": "entity/shulker"
+    },
+    {
+      "type": "minecraft:directory",
+      "prefix": "entity/decorated_pot/",
+      "source": "entity/decorated_pot"
+    }
+  ]
+}
