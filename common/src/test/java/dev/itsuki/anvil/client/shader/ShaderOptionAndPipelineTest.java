@@ -155,7 +155,7 @@ class ShaderOptionAndPipelineTest {
 
         Map<String, String> props = AnvilShaderpackLoader.parsePropertiesJava(source.propertiesUtf8());
         GpuFormat[] formats = AnvilShaderPipelineRenderer.resolveColortexFormats(source, props);
-        assertEquals(8, formats.length);
+        assertEquals(16, formats.length);
         assertEquals(GpuFormat.RGBA16_FLOAT, formats[0]);
         assertEquals(GpuFormat.RGBA32_FLOAT, formats[1]);
         assertEquals(GpuFormat.RGB10A2_UNORM, formats[2]);

@@ -417,26 +417,39 @@ public final class AnvilShaderPipelineController {
         }
     }
 
+    static String resolveStageStem(AnvilCompiledShaderpack pack, String baseName) {
+        String world0 = "shaders/world0/" + baseName;
+        if (hasPair(pack, world0)) {
+            return world0;
+        }
+        String root = "shaders/" + baseName;
+        if (hasPair(pack, root)) {
+            return root;
+        }
+        return null;
+    }
+
     private static int combinedActivePostPassUnsupportedFlags(AnvilShaderpackSource source, AnvilCompiledShaderpack pack) {
         int mask = 0;
-        mask |= unsupportedFlagsForStem(source, pack, "shaders/final");
-        mask |= unsupportedFlagsForStem(source, pack, "shaders/begin");
-        mask |= unsupportedFlagsForStem(source, pack, "shaders/prepare");
-        mask |= unsupportedFlagsForStem(source, pack, "shaders/deferred");
-        mask |= unsupportedFlagsForStem(source, pack, "shaders/composite");
+        mask |= unsupportedFlagsForBase(source, pack, "final");
+        mask |= unsupportedFlagsForBase(source, pack, "begin");
+        mask |= unsupportedFlagsForBase(source, pack, "prepare");
+        mask |= unsupportedFlagsForBase(source, pack, "deferred");
+        mask |= unsupportedFlagsForBase(source, pack, "composite");
         for (int i = 1; i <= 7; i++) {
-            mask |= unsupportedFlagsForStem(source, pack, "shaders/begin" + i);
-            mask |= unsupportedFlagsForStem(source, pack, "shaders/prepare" + i);
+            mask |= unsupportedFlagsForBase(source, pack, "begin" + i);
+            mask |= unsupportedFlagsForBase(source, pack, "prepare" + i);
         }
         for (int i = 1; i <= 15; i++) {
-            mask |= unsupportedFlagsForStem(source, pack, "shaders/deferred" + i);
-            mask |= unsupportedFlagsForStem(source, pack, "shaders/composite" + i);
+            mask |= unsupportedFlagsForBase(source, pack, "deferred" + i);
+            mask |= unsupportedFlagsForBase(source, pack, "composite" + i);
         }
         return mask;
     }
 
-    private static int unsupportedFlagsForStem(AnvilShaderpackSource source, AnvilCompiledShaderpack pack, String stem) {
-        if (!hasPair(pack, stem)) {
+    private static int unsupportedFlagsForBase(AnvilShaderpackSource source, AnvilCompiledShaderpack pack, String baseName) {
+        String stem = resolveStageStem(pack, baseName);
+        if (stem == null) {
             return 0;
         }
         int mask = 0;
@@ -461,19 +474,22 @@ public final class AnvilShaderPipelineController {
     }
 
     private static boolean hasExecutablePostPass(AnvilCompiledShaderpack pack) {
-        if (hasPair(pack, "shaders/final")) {
+        if (resolveStageStem(pack, "final") != null) {
             return true;
         }
-        if (hasPair(pack, "shaders/begin") || hasPair(pack, "shaders/prepare") || hasPair(pack, "shaders/deferred") || hasPair(pack, "shaders/composite")) {
+        if (resolveStageStem(pack, "begin") != null
+            || resolveStageStem(pack, "prepare") != null
+            || resolveStageStem(pack, "deferred") != null
+            || resolveStageStem(pack, "composite") != null) {
             return true;
         }
         for (int i = 1; i <= 7; i++) {
-            if (hasPair(pack, "shaders/begin" + i) || hasPair(pack, "shaders/prepare" + i)) {
+            if (resolveStageStem(pack, "begin" + i) != null || resolveStageStem(pack, "prepare" + i) != null) {
                 return true;
             }
         }
         for (int i = 1; i <= 15; i++) {
-            if (hasPair(pack, "shaders/deferred" + i) || hasPair(pack, "shaders/composite" + i)) {
+            if (resolveStageStem(pack, "deferred" + i) != null || resolveStageStem(pack, "composite" + i) != null) {
                 return true;
             }
         }

@@ -162,7 +162,35 @@ public final class IntegrationE2eProbe {
                     + " (reason=" + AnvilShaderPipelineController.fallbackReason() + ")"
             );
         }
+        verifyRealShaderpacksIfPresent(gameDir);
         mc.gui.setScreen(null);
+    }
+
+    public static void verifyRealShaderpacksIfPresent(Path gameDir) {
+        Path realDir = Path.of("/tmp/real-shaderpacks");
+        if (!Files.isDirectory(realDir)) {
+            return;
+        }
+        String[] packNames = {
+            "SEUS-Renewed-v1.0.1-dry.zip",
+            "BSL_v10.1.9.zip",
+            "ComplementaryReimagined_r5.10.1.zip"
+        };
+        for (String name : packNames) {
+            Path zip = realDir.resolve(name);
+            if (!Files.isRegularFile(zip)) {
+                continue;
+            }
+            AnvilShaderPipelineController.PipelineStatus st = AnvilShaderPipelineController.activatePack(zip);
+            String reason = AnvilShaderPipelineController.fallbackReason();
+            System.out.println("[AnvilE2E] Real pack " + name + " -> status=" + st + " reason=" + reason);
+            if (st != AnvilShaderPipelineController.PipelineStatus.ACTIVE_PACK || (reason != null && !reason.isEmpty())) {
+                throw new AssertionError(
+                    "Real shaderpack " + name + " failed live GPU pipeline compile: status=" + st + " reason=" + reason
+                );
+            }
+            AnvilShaderPipelineController.deactivatePack();
+        }
     }
 
     public static void cleanupSeusProbe(Minecraft mc, AnvilConfig originalConfig) {

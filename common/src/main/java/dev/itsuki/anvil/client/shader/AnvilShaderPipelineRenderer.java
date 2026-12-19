@@ -76,7 +76,7 @@ import org.joml.Vector4f;
 import org.joml.Vector4fc;
 
 public final class AnvilShaderPipelineRenderer implements AutoCloseable {
-    static final int COLOR_SLOT_COUNT = 8;
+    static final int COLOR_SLOT_COUNT = 16;
     static final int SHADOW_COLOR_SLOT_COUNT = 2;
     static final int NOISE_TEXTURE_SIZE = 256;
     private static final long NOISE_TEXTURE_SEED = 0x51A7E290F0B1C3D5L;
@@ -144,6 +144,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
     private final int uboAlignment;
     private final int builtinsAlignedStride;
     private final GpuFormat[] colorFormats;
+    private int activeColorSlotMask = 1;
 
     private final CompiledPassProgram shadowProgram;
     private final List<CompiledPassProgram> compositePrograms;
@@ -323,28 +324,29 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
 
     static List<String> discoverPassStems(AnvilCompiledShaderpack pack) {
         List<String> stems = new ArrayList<>(48);
-        addIfPair(pack, stems, "shaders/begin");
+        addIfResolvedPair(pack, stems, "begin");
         for (int i = 1; i <= 7; i++) {
-            addIfPair(pack, stems, "shaders/begin" + i);
+            addIfResolvedPair(pack, stems, "begin" + i);
         }
-        addIfPair(pack, stems, "shaders/prepare");
+        addIfResolvedPair(pack, stems, "prepare");
         for (int i = 1; i <= 7; i++) {
-            addIfPair(pack, stems, "shaders/prepare" + i);
+            addIfResolvedPair(pack, stems, "prepare" + i);
         }
-        addIfPair(pack, stems, "shaders/deferred");
+        addIfResolvedPair(pack, stems, "deferred");
         for (int i = 1; i <= 15; i++) {
-            addIfPair(pack, stems, "shaders/deferred" + i);
+            addIfResolvedPair(pack, stems, "deferred" + i);
         }
-        addIfPair(pack, stems, "shaders/composite");
+        addIfResolvedPair(pack, stems, "composite");
         for (int i = 1; i <= 15; i++) {
-            addIfPair(pack, stems, "shaders/composite" + i);
+            addIfResolvedPair(pack, stems, "composite" + i);
         }
         return stems;
     }
 
-    private static void addIfPair(AnvilCompiledShaderpack pack, List<String> out, String stem) {
-        if (pack.stages().get(stem + ".vsh") != null && pack.stages().get(stem + ".fsh") != null) {
-            out.add(stem);
+    private static void addIfResolvedPair(AnvilCompiledShaderpack pack, List<String> out, String baseName) {
+        String resolved = AnvilShaderPipelineController.resolveStageStem(pack, baseName);
+        if (resolved != null) {
+            out.add(resolved);
         }
     }
 
@@ -385,13 +387,17 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
         MappableRingBuffer passRing = null;
 
         try {
-            shadowProg = compileShadowProgram(source, pack, api, faultMode);
+            try {
+                shadowProg = compileShadowProgram(source, pack, api, faultMode);
+            } catch (Exception ignored) {
+                shadowProg = null;
+            }
 
             List<String> passStems = discoverPassStems(pack);
             for (String stem : passStems) {
                 PreprocessedStage vsh = pack.stages().get(stem + ".vsh");
                 PreprocessedStage fsh = pack.stages().get(stem + ".fsh");
-                String slug = stem.substring("shaders/".length());
+                String slug = stem.substring(stem.lastIndexOf('/') + 1);
                 int[] targets = resolveTargetSlots(fsh.directives());
                 RenderPassLayout layout = buildPassLayout(slug, targets, colorFormats);
                 composites.add(compileFullscreenProgram(
@@ -406,8 +412,9 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
                 ));
             }
 
-            PreprocessedStage finalVsh = pack.stages().get("shaders/final.vsh");
-            PreprocessedStage finalFsh = pack.stages().get("shaders/final.fsh");
+            String finalStem = AnvilShaderPipelineController.resolveStageStem(pack, "final");
+            PreprocessedStage finalVsh = finalStem != null ? pack.stages().get(finalStem + ".vsh") : null;
+            PreprocessedStage finalFsh = finalStem != null ? pack.stages().get(finalStem + ".fsh") : null;
             if (finalVsh != null && finalFsh != null) {
                 finalProg = compileFullscreenProgram(
                     source,
@@ -491,6 +498,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
                 noiseView,
                 passRing
             );
+            renderer.activeColorSlotMask = computeActiveColorSlotMask(composites, finalProg);
             renderer.initOptionalShadowColorAndCustomTextures(device, initEncoder, source, pack);
             return renderer;
         } catch (Throwable t) {
@@ -620,7 +628,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
     }
 
     private boolean referencesSampler(String samplerName) {
-        if (shadowProgram.samplerUniforms().contains(samplerName)) {
+        if (shadowProgram != null && shadowProgram.samplerUniforms().contains(samplerName)) {
             return true;
         }
         for (CompiledPassProgram cp : compositePrograms) {
@@ -666,8 +674,9 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
         ShaderNative api,
         int faultMode
     ) throws ShaderCompileException {
-        PreprocessedStage vsh = pack.stages().get("shaders/shadow.vsh");
-        PreprocessedStage fsh = pack.stages().get("shaders/shadow.fsh");
+        String shadowStem = AnvilShaderPipelineController.resolveStageStem(pack, "shadow");
+        PreprocessedStage vsh = shadowStem != null ? pack.stages().get(shadowStem + ".vsh") : null;
+        PreprocessedStage fsh = shadowStem != null ? pack.stages().get(shadowStem + ".fsh") : null;
         if (vsh == null || fsh == null) {
             Map<String, byte[]> synth = new LinkedHashMap<>();
             synth.put(
@@ -935,6 +944,41 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
         return fsh.layoutV4();
     }
 
+    private static int computeActiveColorSlotMask(List<CompiledPassProgram> composites, CompiledPassProgram finalProg) {
+        int mask = 1;
+        for (CompiledPassProgram cp : composites) {
+            for (int t : cp.targetSlots()) {
+                if (t >= 0 && t < COLOR_SLOT_COUNT) {
+                    mask |= (1 << t);
+                }
+            }
+            mask |= samplerColorMask(cp.samplerUniforms());
+        }
+        if (finalProg != null) {
+            mask |= samplerColorMask(finalProg.samplerUniforms());
+        }
+        return mask;
+    }
+
+    private static int samplerColorMask(Set<String> samplers) {
+        int mask = 0;
+        for (String name : samplers) {
+            if (name.startsWith("colortex")) {
+                int slot = parseSuffixInt(name, "colortex", -1);
+                if (slot >= 0 && slot < COLOR_SLOT_COUNT) {
+                    mask |= (1 << slot);
+                }
+            } else if ("gdepth".equals(name)) {
+                mask |= (1 << 1);
+            } else if ("gnormal".equals(name)) {
+                mask |= (1 << 2);
+            } else if ("composite".equals(name)) {
+                mask |= (1 << 3);
+            }
+        }
+        return mask;
+    }
+
     private static void collectDeclaredSamplers(String glsl, Set<String> out) {
         int start = 0;
         int n = glsl.length();
@@ -942,11 +986,32 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
             int nl = glsl.indexOf('\n', start);
             String line = (nl < 0 ? glsl.substring(start) : glsl.substring(start, nl)).trim();
             start = nl < 0 ? n : nl + 1;
-            if (!line.startsWith("uniform ") || !line.endsWith(";") || line.indexOf('{') >= 0) {
+            int semi = line.indexOf(';');
+            if (semi < 0 || line.indexOf('{') >= 0) {
                 continue;
             }
-            String rest = line.substring("uniform ".length(), line.length() - 1).trim();
-            int sp = rest.indexOf(' ');
+            String stmt = line.substring(0, semi).trim();
+            if (stmt.startsWith("layout(")) {
+                int closeParen = stmt.indexOf(')');
+                if (closeParen < 0) {
+                    continue;
+                }
+                stmt = stmt.substring(closeParen + 1).trim();
+            }
+            if (!stmt.startsWith("uniform")) {
+                continue;
+            }
+            if (stmt.length() <= "uniform".length() || !Character.isWhitespace(stmt.charAt("uniform".length()))) {
+                continue;
+            }
+            String rest = stmt.substring("uniform".length()).trim();
+            int sp = -1;
+            for (int k = 0; k < rest.length(); k++) {
+                if (Character.isWhitespace(rest.charAt(k))) {
+                    sp = k;
+                    break;
+                }
+            }
             if (sp < 0) {
                 continue;
             }
@@ -960,6 +1025,10 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
             String decls = rest.substring(sp + 1).trim();
             for (String part : decls.split(",")) {
                 String name = part.trim();
+                int eq = name.indexOf('=');
+                if (eq >= 0) {
+                    name = name.substring(0, eq).trim();
+                }
                 int br = name.indexOf('[');
                 if (br >= 0) {
                     name = name.substring(0, br).trim();
@@ -1098,6 +1167,14 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
         GpuDevice device = RenderSystem.getDevice();
         CommandEncoder encoder = device.createCommandEncoder();
         for (int i = 0; i < COLOR_SLOT_COUNT; i++) {
+            if ((activeColorSlotMask & (1 << i)) == 0) {
+                colorBankA[i] = null;
+                colorViewA[i] = null;
+                colorBankB[i] = null;
+                colorViewB[i] = null;
+                readBank[i] = 0;
+                continue;
+            }
             final int slot = i;
             final GpuFormat fmt = colorFormats[i];
             colorBankA[i] = device.createTexture(
@@ -1189,7 +1266,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
             );
             builtinsSlices.add(uboBuf.slice(cursor, ShaderLayouts.ANVIL_IRIS_BUILTINS_STD140_BYTES));
             cursor += builtinsAlignedStride;
-            packSlices.add(writeProgramPackSlice(uboBuf, data, cursor, shadowProgram, width, height, camPos, frameTimeCounter, levelRenderState, cameraState, liveUniforms));
+            packSlices.add(shadowProgram != null ? writeProgramPackSlice(uboBuf, data, cursor, shadowProgram, width, height, camPos, frameTimeCounter, levelRenderState, cameraState, liveUniforms) : null);
             cursor += packAlignedBytes(shadowProgram, uboAlignment);
 
             for (CompiledPassProgram cp : compositePrograms) {
@@ -1273,7 +1350,9 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
             height
         );
         for (int s = 1; s < COLOR_SLOT_COUNT; s++) {
-            encoder.clearColorTexture(colorBankA[s], s == 2 ? DEFAULT_NORMAL_COLOR : BLACK_OPAQUE);
+            if (colorBankA[s] != null) {
+                encoder.clearColorTexture(colorBankA[s], s == 2 ? DEFAULT_NORMAL_COLOR : BLACK_OPAQUE);
+            }
         }
 
         GpuTextureView mainDepthView = mainTarget.getDepthTextureView();
@@ -1668,7 +1747,7 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
         shadowDesc.withAttachment(shadowDepthView, 0.0f);
 
         try (RenderPass pass = encoder.createRenderPass(shadowDesc.build())) {
-            if (sectionSlices != null && !groups.isEmpty()) {
+            if (shadowProgram != null && sectionSlices != null && !groups.isEmpty()) {
                 pass.setPipeline(shadowProgram.pipeline());
                 pass.setUniform("AnvilIrisBuiltins", builtinsSlice);
                 if (packSlice != null) {
@@ -1715,18 +1794,22 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
                 int slot = parseSuffixInt(name, "colortex", -1);
                 if (slot >= 0 && slot < COLOR_SLOT_COUNT) {
                     GpuTextureView v = readBank[slot] == 0 ? colorViewA[slot] : colorViewB[slot];
-                    pass.setUniform(name, v, linearSampler);
+                    pass.setUniform(name, v != null ? v : fallbackBlackView, linearSampler);
                 } else {
                     pass.setUniform(name, fallbackBlackView, nearestSampler);
                 }
             } else if ("gcolor".equals(name)) {
-                pass.setUniform(name, readBank[0] == 0 ? colorViewA[0] : colorViewB[0], linearSampler);
+                GpuTextureView v = readBank[0] == 0 ? colorViewA[0] : colorViewB[0];
+                pass.setUniform(name, v != null ? v : fallbackBlackView, linearSampler);
             } else if ("gdepth".equals(name)) {
-                pass.setUniform(name, readBank[1] == 0 ? colorViewA[1] : colorViewB[1], linearSampler);
+                GpuTextureView v = readBank[1] == 0 ? colorViewA[1] : colorViewB[1];
+                pass.setUniform(name, v != null ? v : fallbackBlackView, linearSampler);
             } else if ("gnormal".equals(name)) {
-                pass.setUniform(name, readBank[2] == 0 ? colorViewA[2] : colorViewB[2], linearSampler);
+                GpuTextureView v = readBank[2] == 0 ? colorViewA[2] : colorViewB[2];
+                pass.setUniform(name, v != null ? v : fallbackBlackView, linearSampler);
             } else if ("composite".equals(name)) {
-                pass.setUniform(name, readBank[3] == 0 ? colorViewA[3] : colorViewB[3], linearSampler);
+                GpuTextureView v = readBank[3] == 0 ? colorViewA[3] : colorViewB[3];
+                pass.setUniform(name, v != null ? v : fallbackBlackView, linearSampler);
             } else if ("noisetex".equals(name)) {
                 pass.setUniform(name, noiseTextureView != null ? noiseTextureView : fallbackBlackView, linearSampler);
             } else if ("shadowcolor0".equals(name) || "shadowcolor".equals(name)) {
@@ -2134,6 +2217,8 @@ public final class AnvilShaderPipelineRenderer implements AutoCloseable {
         for (CompiledPassProgram cp : compositePrograms) {
             cp.close();
         }
-        shadowProgram.close();
+        if (shadowProgram != null) {
+            shadowProgram.close();
+        }
     }
 }

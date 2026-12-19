@@ -383,10 +383,14 @@ public final class AnvilShaderpackLoader {
         int slash = lower.lastIndexOf('/');
         String fileName = slash >= 0 ? lower.substring(slash + 1) : lower;
         int flags = ShaderLayouts.ANVIL_SHADER_FLAG_ADAPT_LEGACY_GLSL | ShaderLayouts.ANVIL_SHADER_V4_FLAG_LOWER_SHADOW_SAMPLER;
-        if (fileName.startsWith("shadow.")) {
+        if (fileName.startsWith("shadow.") || fileName.startsWith("shadow_")) {
             flags |= ShaderLayouts.ANVIL_SHADER_V4_FLAG_PULLED_TERRAIN_PASS;
         } else if (stageKind == ShaderLayouts.ANVIL_SHADER_STAGE_VERTEX
-            && (fileName.startsWith("composite") || fileName.startsWith("final.") || fileName.startsWith("deferred"))) {
+            && (fileName.startsWith("composite")
+                || fileName.startsWith("final.")
+                || fileName.startsWith("deferred")
+                || fileName.startsWith("begin")
+                || fileName.startsWith("prepare"))) {
             flags |= ShaderLayouts.ANVIL_SHADER_V4_FLAG_FULLSCREEN_PASS;
         }
         return flags;
@@ -1269,7 +1273,7 @@ public final class AnvilShaderpackLoader {
         if (s.contains("tessellation_shader")) {
             state.unsupportedFeatureFlags |= ShaderLayouts.ANVIL_SHADER_UNSUPPORTED_TESSELLATION;
         }
-        if (s.contains("compute_shader") || s.contains("shader_image_load_store")) {
+        if (s.contains("compute_shader")) {
             state.unsupportedFeatureFlags |= ShaderLayouts.ANVIL_SHADER_UNSUPPORTED_COMPUTE;
         }
         if (s.contains("ray_tracing") || s.contains("ray_query") || s.contains("mesh_shader")) {
@@ -1415,6 +1419,15 @@ public final class AnvilShaderpackLoader {
     ) {
         Map<String, UniformField> looseUniforms = pass1.looseUniforms;
         out.append("#version ").append(targetVersion).append('\n');
+        out.append("struct anvil_FogParameters {\n");
+        out.append("    vec4 color;\n");
+        out.append("    float density;\n");
+        out.append("    float start;\n");
+        out.append("    float end;\n");
+        out.append("    float scale;\n");
+        out.append("};\n");
+        out.append("const anvil_FogParameters anvil_Fog = anvil_FogParameters(vec4(0.7, 0.8, 1.0, 1.0), 0.0, 0.0, 128.0, 1.0 / 128.0);\n");
+        out.append("#define gl_Fog anvil_Fog\n");
         out.append("layout(std140, binding = 0) uniform AnvilIrisBuiltins {\n");
         out.append("    mat4 anvil_ModelViewMatrix;\n");
         out.append("    mat4 anvil_ProjectionMatrix;\n");
@@ -1435,6 +1448,7 @@ public final class AnvilShaderpackLoader {
         out.append("#define gl_TextureMatrix anvil_TextureMatrix\n");
         out.append("vec4 anvil_shadow2D(sampler2DShadow s, vec3 c) { return vec4(texture(s, c)); }\n");
         out.append("vec4 anvil_shadow2DLod(sampler2DShadow s, vec3 c, float l) { return vec4(textureLod(s, c, l)); }\n");
+        out.append("vec4 anvil_shadow2DGrad(sampler2DShadow s, vec3 c, vec2 dx, vec2 dy) { return vec4(textureGrad(s, c, dx, dy)); }\n");
         out.append("vec4 anvil_shadow2DProj(sampler2DShadow s, vec4 c) { return vec4(textureProj(s, c)); }\n");
         out.append("vec4 anvil_shadow2DProjLod(sampler2DShadow s, vec4 c, float l) { return vec4(textureProjLod(s, c, l)); }\n");
 
@@ -1477,6 +1491,15 @@ public final class AnvilShaderpackLoader {
     ) {
         Map<String, UniformField> looseUniforms = pass1.looseUniforms;
         out.append("#version ").append(targetVersion).append('\n');
+        out.append("struct anvil_FogParameters {\n");
+        out.append("    vec4 color;\n");
+        out.append("    float density;\n");
+        out.append("    float start;\n");
+        out.append("    float end;\n");
+        out.append("    float scale;\n");
+        out.append("};\n");
+        out.append("const anvil_FogParameters anvil_Fog = anvil_FogParameters(vec4(0.7, 0.8, 1.0, 1.0), 0.0, 0.0, 128.0, 1.0 / 128.0);\n");
+        out.append("#define gl_Fog anvil_Fog\n");
         out.append("layout(std140, binding = 0) uniform AnvilIrisBuiltins {\n");
         out.append("    mat4 anvil_ModelViewMatrix;\n");
         out.append("    mat4 anvil_ProjectionMatrix;\n");
@@ -1504,11 +1527,14 @@ public final class AnvilShaderpackLoader {
         if ((flags & ShaderLayouts.ANVIL_SHADER_V4_FLAG_LOWER_SHADOW_SAMPLER) != 0) {
             out.append("vec4 anvil_shadow2D(sampler2D s, vec3 c) { return vec4(c.z >= texture(s, c.xy).r - anvil_ShadowBias ? 1.0 : 0.0); }\n");
             out.append("vec4 anvil_shadow2DLod(sampler2D s, vec3 c, float l) { return vec4(c.z >= textureLod(s, c.xy, l).r - anvil_ShadowBias ? 1.0 : 0.0); }\n");
+            out.append("vec4 anvil_shadow2DGrad(sampler2D s, vec3 c, vec2 dx, vec2 dy) { return vec4(c.z >= textureGrad(s, c.xy, dx, dy).r - anvil_ShadowBias ? 1.0 : 0.0); }\n");
             out.append("vec4 anvil_shadow2DProj(sampler2D s, vec4 c) { vec3 p = c.xyz / max(c.w, 1e-6); return anvil_shadow2D(s, p); }\n");
             out.append("vec4 anvil_shadow2DProjLod(sampler2D s, vec4 c, float l) { vec3 p = c.xyz / max(c.w, 1e-6); return anvil_shadow2DLod(s, p, l); }\n");
         } else {
             out.append("vec4 anvil_shadow2D(sampler2DShadow s, vec3 c) { return vec4(texture(s, c)); }\n");
             out.append("vec4 anvil_shadow2DLod(sampler2DShadow s, vec3 c, float l) { return vec4(textureLod(s, c, l)); }\n");
+            out.append("vec4 anvil_shadow2DGrad(sampler2DShadow s, vec3 c, vec2 dx, vec2 dy) { return vec4(textureGrad(s, c, dx, dy)); }\n");
+        out.append("vec4 anvil_shadow2DGrad(sampler2DShadow s, vec3 c, vec2 dx, vec2 dy) { return vec4(textureGrad(s, c, dx, dy)); }\n");
             out.append("vec4 anvil_shadow2DProj(sampler2DShadow s, vec4 c) { return vec4(textureProj(s, c)); }\n");
             out.append("vec4 anvil_shadow2DProjLod(sampler2DShadow s, vec4 c, float l) { return vec4(textureProjLod(s, c, l)); }\n");
         }
@@ -2523,8 +2549,24 @@ public final class AnvilShaderpackLoader {
                             sb.append("texture");
                             continue;
                         }
-                        case "texture2DLod", "texture3DLod", "textureCubeLod" -> {
+                        case "texture2DLod", "texture3DLod", "textureCubeLod", "texture2DLodARB", "texture3DLodARB", "textureCubeLodARB", "texture2DLodEXT" -> {
                             sb.append("textureLod");
+                            continue;
+                        }
+                        case "texture2DGradARB", "texture3DGradARB", "textureCubeGradARB", "texture2DGradEXT" -> {
+                            sb.append("textureGrad");
+                            continue;
+                        }
+                        case "texture2DProjLod", "texture2DProjLodARB" -> {
+                            sb.append("textureProjLod");
+                            continue;
+                        }
+                        case "texture2DProjGradARB" -> {
+                            sb.append("textureProjGrad");
+                            continue;
+                        }
+                        case "shadow2DGradARB" -> {
+                            sb.append("anvil_shadow2DGrad");
                             continue;
                         }
                         case "texture2DProj" -> {
