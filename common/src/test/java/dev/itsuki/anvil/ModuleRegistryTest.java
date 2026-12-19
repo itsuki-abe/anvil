@@ -381,4 +381,73 @@ class ModuleRegistryTest {
             assertFalse(morecullingClient.contains("client.culling.LevelExtractorMixin"));
         }
     }
+
+    @Test
+    void phase6DisjointManifestSlotsRespectSideAndModuleGating(@TempDir Path tempDir) throws Exception {
+        Path mixinBase = tempDir.resolve("dev/itsuki/anvil/mixin");
+        Files.createDirectories(mixinBase.resolve("server_tick"));
+        Files.createDirectories(mixinBase.resolve("worldgen_pipeline"));
+        Files.createDirectories(mixinBase.resolve("client/gui_config"));
+        Files.createDirectories(mixinBase.resolve("client/render_ebe"));
+        Files.createDirectories(mixinBase.resolve("client/model_memory"));
+        Files.createDirectories(tempDir.resolve("META-INF/anvil-mixins"));
+        Files.createDirectories(tempDir.resolve("META-INF/anvil-client-mixins"));
+
+        Files.write(mixinBase.resolve("server_tick/HopperOptMixin.class"), new byte[]{0});
+        Files.write(mixinBase.resolve("worldgen_pipeline/AquiferOptMixin.class"), new byte[]{0});
+        Files.write(mixinBase.resolve("client/gui_config/AnvilOptionsScreenMixin.class"), new byte[]{0});
+        Files.write(mixinBase.resolve("client/render_ebe/ChestEbeMixin.class"), new byte[]{0});
+        Files.write(mixinBase.resolve("client/model_memory/BakedModelCacheMixin.class"), new byte[]{0});
+
+        Files.writeString(tempDir.resolve("META-INF/anvil-mixins/server_tick.txt"), "HopperOptMixin\n", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("META-INF/anvil-mixins/worldgen_pipeline.txt"), "AquiferOptMixin\n", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("META-INF/anvil-client-mixins/gui_config.txt"), "AnvilOptionsScreenMixin\n", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("META-INF/anvil-client-mixins/render_ebe.txt"), "ChestEbeMixin\n", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("META-INF/anvil-client-mixins/model_memory.txt"), "BakedModelCacheMixin\n", StandardCharsets.UTF_8);
+
+        try (URLClassLoader loader = new URLClassLoader(new URL[]{tempDir.toUri().toURL()}, null)) {
+            ModuleRegistry server = new ModuleRegistry();
+            server.evaluateEarly(id -> false, k -> null);
+            List<String> serverList = server.discoverDynamicMixins(loader, null, false);
+            assertEquals(List.of("worldgen_pipeline.AquiferOptMixin", "server_tick.HopperOptMixin"), serverList);
+
+            ModuleRegistry clientAll = new ModuleRegistry();
+            clientAll.evaluateEarly(id -> false, k -> null);
+            List<String> clientList = clientAll.discoverDynamicMixins(loader, null, true);
+            assertEquals(
+                List.of(
+                    "worldgen_pipeline.AquiferOptMixin",
+                    "server_tick.HopperOptMixin",
+                    "client.render_ebe.ChestEbeMixin",
+                    "client.model_memory.BakedModelCacheMixin",
+                    "client.gui_config.AnvilOptionsScreenMixin"
+                ),
+                clientList
+            );
+
+            ModuleRegistry sodiumLoaded = new ModuleRegistry();
+            sodiumLoaded.evaluateEarly(Set.of("sodium")::contains, k -> null);
+            List<String> sodiumClient = sodiumLoaded.discoverDynamicMixins(loader, null, true);
+            assertTrue(sodiumClient.contains("client.gui_config.AnvilOptionsScreenMixin"));
+            assertTrue(sodiumClient.contains("client.render_ebe.ChestEbeMixin"));
+
+            ModuleRegistry cullingOnlyYielded = new ModuleRegistry();
+            cullingOnlyYielded.evaluateEarly(Set.of("entityculling")::contains, k -> null);
+            assertTrue(cullingOnlyYielded.discoverDynamicMixins(loader, null, true).contains("client.render_ebe.ChestEbeMixin"));
+
+            ModuleRegistry bothRenderYielded = new ModuleRegistry();
+            bothRenderYielded.evaluateEarly(Set.of("sodium", "entityculling")::contains, k -> null);
+            assertFalse(bothRenderYielded.discoverDynamicMixins(loader, null, true).contains("client.render_ebe.ChestEbeMixin"));
+            assertTrue(bothRenderYielded.discoverDynamicMixins(loader, null, true).contains("client.gui_config.AnvilOptionsScreenMixin"));
+
+            ModuleRegistry offheapYielded = new ModuleRegistry();
+            offheapYielded.evaluateEarly(Set.of("ferritecore")::contains, k -> null);
+            assertFalse(offheapYielded.discoverDynamicMixins(loader, null, true).contains("client.model_memory.BakedModelCacheMixin"));
+
+            ModuleRegistry disabled = new ModuleRegistry();
+            disabled.evaluateEarly(id -> false, Map.of("anvil.disable", "true")::get);
+            assertTrue(disabled.isGloballyDisabled());
+            assertNull(disabled.discoverDynamicMixins(loader, null, true));
+        }
+    }
 }

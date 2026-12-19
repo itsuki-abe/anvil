@@ -1,5 +1,6 @@
 package dev.itsuki.anvil;
 
+import dev.itsuki.anvil.config.AnvilConfigHolder;
 import dev.itsuki.anvil.module.AnvilModuleDescriptor;
 import dev.itsuki.anvil.module.ModuleRegistry;
 import dev.itsuki.anvil.nativebridge.AnvilNative;
@@ -15,6 +16,7 @@ public final class AnvilBootstrap {
     private static final Logger LOGGER = LoggerFactory.getLogger("Anvil");
 
     private static boolean initialized;
+    private static boolean configInitialized;
     private static PlatformBridge platform;
     private static volatile SymbolLookup symbolLookup;
     private static volatile AnvilNative nativeBindings;
@@ -26,7 +28,15 @@ public final class AnvilBootstrap {
         if (platform == null) {
             platform = PlatformBridge.current();
         }
+        if (!configInitialized) {
+            AnvilConfigHolder.initialize(platform.gameDir());
+            configInitialized = true;
+        }
         ModuleRegistry.global().evaluateEarly(platform::isModLoaded, System::getProperty);
+    }
+
+    public static boolean isGloballyDisabled() {
+        return ModuleRegistry.global().isGloballyDisabled();
     }
 
     public static synchronized boolean isClientEnvironment() {

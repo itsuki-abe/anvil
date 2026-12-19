@@ -30,6 +30,11 @@ public final class NeoForgePlatformBridge implements PlatformBridge {
     }
 
     @Override
+    public Path gameDir() {
+        return FMLPaths.GAMEDIR.get();
+    }
+
+    @Override
     public boolean isClientEnvironment() {
         FMLLoader loader = FMLLoader.getCurrentOrNull();
         return loader != null && loader.getDist().isClient();

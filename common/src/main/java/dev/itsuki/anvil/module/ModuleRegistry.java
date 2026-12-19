@@ -24,18 +24,23 @@ public final class ModuleRegistry {
     private static final List<String> SLICE_MANIFESTS = List.of(
         "offheap",
         "worldgen",
+        "worldgen_pipeline",
         "lightredstone",
         "asset",
         "network",
         "spatialv2",
-        "spatial"
+        "spatial",
+        "server_tick"
     );
 
     private static final List<String> CLIENT_SLICE_MANIFESTS = List.of(
         "chunkrender",
         "culling",
+        "render_ebe",
         "batch",
-        "shader"
+        "shader",
+        "model_memory",
+        "gui_config"
     );
 
     private static final List<String> CANDIDATE_MIXINS = List.of(
@@ -62,6 +67,7 @@ public final class ModuleRegistry {
 
     private final EnumMap<AnvilModuleId, AnvilModuleDescriptor> descriptors = new EnumMap<>(AnvilModuleId.class);
     private boolean earlyEvaluated;
+    private volatile boolean globallyDisabled;
     private volatile boolean runtimeActivated;
     private volatile int activeNativeMask;
     private volatile int dispatchNativeMask;
@@ -83,6 +89,10 @@ public final class ModuleRegistry {
 
     public static boolean isModuleActive(AnvilModuleId id) {
         return GLOBAL.isModuleActiveForDispatch(id);
+    }
+
+    public boolean isGloballyDisabled() {
+        return globallyDisabled;
     }
 
     public boolean isModuleActiveForDispatch(AnvilModuleId id) {
@@ -112,10 +122,10 @@ public final class ModuleRegistry {
         String rel = mixinClassName.startsWith(MIXIN_PACKAGE_PREFIX)
             ? mixinClassName.substring(MIXIN_PACKAGE_PREFIX.length())
             : mixinClassName;
-        if (rel.startsWith("offheap.")) {
+        if (rel.startsWith("offheap.") || rel.startsWith("client.model_memory.") || rel.startsWith("model_memory.")) {
             return AnvilModuleId.OFFHEAP_CORE;
         }
-        if (rel.startsWith("worldgen.")) {
+        if (rel.startsWith("worldgen.") || rel.startsWith("worldgen_pipeline.")) {
             return AnvilModuleId.WORLDGEN_IO;
         }
         if (rel.startsWith("lightredstone.")) {
@@ -127,7 +137,7 @@ public final class ModuleRegistry {
         if (rel.startsWith("network.")) {
             return AnvilModuleId.NETWORK_CODEC;
         }
-        if (rel.startsWith("spatial.") || rel.startsWith("spatialv2.")) {
+        if (rel.startsWith("spatial.") || rel.startsWith("spatialv2.") || rel.startsWith("server_tick.")) {
             return AnvilModuleId.ENTITY_SPATIAL;
         }
         if (rel.startsWith("client.chunkrender.") || rel.startsWith("chunkrender.")) {
@@ -136,11 +146,17 @@ public final class ModuleRegistry {
         if (rel.startsWith("client.culling.") || rel.startsWith("culling.")) {
             return AnvilModuleId.CLIENT_CULLING;
         }
+        if (rel.startsWith("client.render_ebe.") || rel.startsWith("render_ebe.")) {
+            return AnvilModuleId.CLIENT_CULLING;
+        }
         if (rel.startsWith("client.batch.") || rel.startsWith("batch.")) {
             return AnvilModuleId.BATCH_IMMEDIATE;
         }
         if (rel.startsWith("client.shader.") || rel.startsWith("shader.")) {
             return AnvilModuleId.SHADER_PIPELINE;
+        }
+        if (rel.startsWith("client.gui_config.") || rel.startsWith("gui_config.")) {
+            return null;
         }
         if (rel.indexOf('.') < 0) {
             if ("AnvilMixinPlugin".equals(rel)) {
@@ -287,6 +303,7 @@ public final class ModuleRegistry {
         Objects.requireNonNull(propertyLookup, "propertyLookup");
 
         boolean globalDisabled = isTrue(propertyLookup.apply("anvil.disable"));
+        this.globallyDisabled = globalDisabled;
 
         for (AnvilModuleId id : AnvilModuleId.values()) {
             AnvilModuleDescriptor current = descriptors.get(id);
@@ -364,6 +381,18 @@ public final class ModuleRegistry {
                     descriptors.get(AnvilModuleId.CHUNK_RENDER).state().allowsMixinInjection()
                         || descriptors.get(AnvilModuleId.CLIENT_CULLING).state().allowsMixinInjection()
                 );
+            }
+            if (rel.startsWith("client.render_ebe.") || rel.startsWith("render_ebe.")) {
+                return clientSide && (
+                    descriptors.get(AnvilModuleId.CHUNK_RENDER).state().allowsMixinInjection()
+                        || descriptors.get(AnvilModuleId.CLIENT_CULLING).state().allowsMixinInjection()
+                );
+            }
+            if (rel.startsWith("client.gui_config.") || rel.startsWith("gui_config.")) {
+                return clientSide && !this.globallyDisabled;
+            }
+            if (rel.startsWith("client.model_memory.") || rel.startsWith("model_memory.")) {
+                return clientSide && descriptors.get(AnvilModuleId.OFFHEAP_CORE).state().allowsMixinInjection();
             }
         }
         AnvilModuleId owner = resolveMixinOwner(mixinClassName);
