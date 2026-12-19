@@ -1,0 +1,4 @@
+client.model_memory.BakedQuadDedupMixin
+client.model_memory.QuadCollectionDedupMixin
+client.model_memory.MultiPartSelectorDedupMixin
+client.model_memory.ModelManagerTrimMixin
