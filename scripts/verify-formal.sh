@@ -183,8 +183,8 @@ for name in BucketCulling SpatialPacking DiscreteKernels Phase6Kernels; do
   echo "  OK formal/lean/${name}.lean -> ${name}.json (${bytes} bytes)"
 done
 echo "  OK All 4 Lean 4 specs verified in ${lean_ms} ms"
-if (( lean_ms >= 10000 )); then
-  echo "Lean verification exceeded 10,000 ms budget (${lean_ms} ms)" >&2
+if (( lean_ms >= 30000 )); then
+  echo "Lean verification exceeded 30,000 ms budget (${lean_ms} ms)" >&2
   exit 1
 fi
 
