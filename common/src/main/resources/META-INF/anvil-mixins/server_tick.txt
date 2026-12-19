@@ -1,0 +1,10 @@
+server_tick.ServerExplosionMixin
+server_tick.BaseContainerBlockEntityMixin
+server_tick.SimpleContainerMixin
+server_tick.CompoundContainerMixin
+server_tick.HopperBlockEntityMixin
+server_tick.GoalSelectorMixin
+server_tick.BlockStateBaseMixin
+server_tick.WalkNodeEvaluatorMixin
+server_tick.ExperienceOrbMixin
+server_tick.MobActivationRangeMixin

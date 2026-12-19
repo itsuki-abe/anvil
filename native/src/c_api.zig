@@ -17,6 +17,7 @@ comptime {
     _ = anvil.mesher_v4_exports;
     _ = anvil.occlusion_v4_exports;
     _ = anvil.shader_v4_exports;
+    _ = anvil.explosion_exports;
 }
 
 fn baseAllocator() std.mem.Allocator {
