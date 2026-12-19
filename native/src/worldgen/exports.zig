@@ -1,6 +1,7 @@
 const std = @import("std");
 const abi = @import("abi");
 const pv = @import("perlin_volume.zig");
+const aq = @import("aquifer.zig");
 
 pub export fn anvil_worldgen_perlin_add_to_volume(
     perms_256: ?[*]const u8,
@@ -500,4 +501,134 @@ test "smeared perlin SHIFT_UP_EPSILON float-to-double promotion and 0-ULP volume
         if (clean[i] != tail_fault[i]) t_diff += 1;
     }
     try std.testing.expect(t_diff > 0);
+}
+
+pub export fn anvil_aquifer_find_nearest3_v4(
+    grid: ?*const aq.AquiferGridParams,
+    location_cache: ?[*]const i64,
+    cache_len: u32,
+    x: i32,
+    y: i32,
+    z: i32,
+    out_result: ?*aq.AquiferNearest4,
+    out_stats: ?*aq.AquiferStats,
+) callconv(.c) i32 {
+    const g = grid orelse return @intFromEnum(abi.ErrorCode.invalid_arg);
+    const c_raw = location_cache orelse return @intFromEnum(abi.ErrorCode.invalid_arg);
+    const out = out_result orelse return @intFromEnum(abi.ErrorCode.invalid_arg);
+    const slice = c_raw[0..cache_len];
+    return @intFromEnum(aq.findNearest4(g.*, slice, x, y, z, out, out_stats));
+}
+
+pub export fn anvil_aquifer_compute_batch_v4(
+    grid: ?*const aq.AquiferGridParams,
+    location_cache: ?[*]const i64,
+    cache_len: u32,
+    xs: ?[*]const i32,
+    ys: ?[*]const i32,
+    zs: ?[*]const i32,
+    count: u32,
+    out_results: ?[*]aq.AquiferNearest4,
+    out_capacity: u32,
+    out_stats: ?*aq.AquiferStats,
+) callconv(.c) i32 {
+    const g = grid orelse return @intFromEnum(abi.ErrorCode.invalid_arg);
+    const c_raw = location_cache orelse return @intFromEnum(abi.ErrorCode.invalid_arg);
+    const xs_raw = xs orelse return @intFromEnum(abi.ErrorCode.invalid_arg);
+    const ys_raw = ys orelse return @intFromEnum(abi.ErrorCode.invalid_arg);
+    const zs_raw = zs orelse return @intFromEnum(abi.ErrorCode.invalid_arg);
+    const out_raw = out_results orelse return @intFromEnum(abi.ErrorCode.invalid_arg);
+    if (out_capacity < count) {
+        return @intFromEnum(abi.ErrorCode.buffer_too_small);
+    }
+    return @intFromEnum(aq.computeBatch(
+        g.*,
+        c_raw[0..cache_len],
+        xs_raw[0..count],
+        ys_raw[0..count],
+        zs_raw[0..count],
+        out_raw[0..out_capacity],
+        out_stats,
+    ));
+}
+
+test "aquifer BlockPos pack/unpack round-trip and negative coordinates" {
+    const samples = [_][3]i32{
+        .{ 0, 0, 0 },
+        .{ -1, -1, -1 },
+        .{ -30000000, -2048, 30000000 },
+        .{ 30000000, 2047, -30000000 },
+        .{ 123456, -64, -654321 },
+    };
+    for (samples) |s| {
+        const packed_pos = aq.packPos(s[0], s[1], s[2]);
+        try std.testing.expectEqual(s[0], aq.unpackPosX(packed_pos));
+        try std.testing.expectEqual(s[1], aq.unpackPosY(packed_pos));
+        try std.testing.expectEqual(s[2], aq.unpackPosZ(packed_pos));
+    }
+}
+
+test "aquifer findNearest4 sorting, cache miss, batch, and swap fault mode" {
+    const grid = aq.AquiferGridParams{
+        .min_grid_x = -2,
+        .min_grid_y = -6,
+        .min_grid_z = -2,
+        .grid_size_x = 4,
+        .grid_size_y = 5,
+        .grid_size_z = 4,
+        .fault_mode = @intFromEnum(aq.AquiferFaultMode.none),
+        .reserved = 0,
+    };
+    var cache: [80]i64 = undefined;
+    var gy: i32 = 0;
+    while (gy < grid.grid_size_y) : (gy += 1) {
+        var gz: i32 = 0;
+        while (gz < grid.grid_size_z) : (gz += 1) {
+            var gx: i32 = 0;
+            while (gx < grid.grid_size_x) : (gx += 1) {
+                const wx = grid.min_grid_x + gx;
+                const wy = grid.min_grid_y + gy;
+                const wz = grid.min_grid_z + gz;
+                const idx = @as(usize, @intCast(aq.getIndex(grid, wx, wy, wz)));
+                cache[idx] = aq.packPos(wx * 16 + @mod(gx * 3, 10), wy * 12 + @mod(gy * 5, 9), wz * 16 + @mod(gz * 7, 10));
+            }
+        }
+    }
+
+    var out: aq.AquiferNearest4 = undefined;
+    var stats = aq.AquiferStats{ .queries_evaluated = 0, .cells_scanned = 0, .cache_misses = 0 };
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), anvil_aquifer_find_nearest3_v4(&grid, &cache, 80, -3, -42, 7, &out, &stats));
+    try std.testing.expect(out.dist1 <= out.dist2);
+    try std.testing.expect(out.dist2 <= out.dist3);
+    try std.testing.expect(out.dist3 <= out.dist4);
+    try std.testing.expectEqual(@as(u64, 1), stats.queries_evaluated);
+    try std.testing.expectEqual(@as(u64, 12), stats.cells_scanned);
+    try std.testing.expectEqual(@as(u64, 0), stats.cache_misses);
+
+    var fault_grid = grid;
+    fault_grid.fault_mode = @intFromEnum(aq.AquiferFaultMode.swap_nearest);
+    var fault_out: aq.AquiferNearest4 = undefined;
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), anvil_aquifer_find_nearest3_v4(&fault_grid, &cache, 80, -3, -42, 7, &fault_out, null));
+    try std.testing.expectEqual(out.idx1, fault_out.idx2);
+    try std.testing.expectEqual(out.idx2, fault_out.idx1);
+    try std.testing.expectEqual(out.dist1, fault_out.dist2);
+    try std.testing.expectEqual(out.dist2, fault_out.dist1);
+
+    const xs = [_]i32{ -3, -2, 0 };
+    const ys = [_]i32{ -42, -40, -36 };
+    const zs = [_]i32{ 7, 8, -5 };
+    var batch_out: [3]aq.AquiferNearest4 = undefined;
+    var bstats = aq.AquiferStats{ .queries_evaluated = 0, .cells_scanned = 0, .cache_misses = 0 };
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.ok), anvil_aquifer_compute_batch_v4(&grid, &cache, 80, &xs, &ys, &zs, 3, &batch_out, 3, &bstats));
+    try std.testing.expectEqual(@as(u64, 3), bstats.queries_evaluated);
+    try std.testing.expectEqual(@as(u64, 36), bstats.cells_scanned);
+    try std.testing.expectEqual(out.idx1, batch_out[0].idx1);
+    try std.testing.expectEqual(out.dist1, batch_out[0].dist1);
+
+    const saved = cache[@as(usize, @intCast(out.idx1))];
+    cache[@as(usize, @intCast(out.idx1))] = aq.UNINITIALIZED_POS;
+    var miss_stats = aq.AquiferStats{ .queries_evaluated = 0, .cells_scanned = 0, .cache_misses = 0 };
+    try std.testing.expectEqual(@intFromEnum(abi.ErrorCode.fallback_required), anvil_aquifer_find_nearest3_v4(&grid, &cache, 80, -3, -42, 7, &out, &miss_stats));
+    try std.testing.expectEqual(@as(u64, 1), miss_stats.cache_misses);
+    cache[@as(usize, @intCast(out.idx1))] = saved;
 }
