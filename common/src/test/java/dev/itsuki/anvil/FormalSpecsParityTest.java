@@ -26,6 +26,8 @@ import dev.itsuki.anvil.nativebridge.NativeLoader;
 import dev.itsuki.anvil.network.NetworkLayouts;
 import dev.itsuki.anvil.network.NetworkNative;
 import dev.itsuki.anvil.offheap.AnvilCompactNeighborTable;
+import dev.itsuki.anvil.worldgen.pipeline.AquiferLayouts;
+import dev.itsuki.anvil.worldgen.pipeline.AquiferNative;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.CorruptedFrameException;
@@ -78,6 +80,8 @@ final class FormalSpecsParityTest {
             verifyBucketCulling(bucketJson, lookup);
             verifySpatialPacking(spatialJson);
             verifyDiscreteKernels(discreteJson, lookup);
+            JsonObject phase6Json = JsonParser.parseString(Files.readString(dir.resolve("Phase6Kernels.json"))).getAsJsonObject();
+            verifyPhase6Kernels(phase6Json, lookup);
         } else {
             verifyBucketCulling(buildFallbackBucketJson(), lookup);
             verifySpatialPacking(buildFallbackSpatialJson());
@@ -975,5 +979,84 @@ final class FormalSpecsParityTest {
                 + "{\"x\":9,\"y\":18,\"openOpacity\":1,\"closedOpacity\":1,\"expectedOpenLevel\":14,\"expectedClosedLevel\":14}"
                 + "]}}"
         ).getAsJsonObject();
+    }
+
+    private static void verifyPhase6Kernels(JsonObject phase6Json, SymbolLookup lookup) {
+        AquiferLayouts.verifyLayouts();
+        AquiferNative aq = AquiferNative.bind(lookup);
+
+        int minGX = phase6Json.get("minGridX").getAsInt();
+        int minGY = phase6Json.get("minGridY").getAsInt();
+        int minGZ = phase6Json.get("minGridZ").getAsInt();
+        int sx = phase6Json.get("gridSizeX").getAsInt();
+        int sy = phase6Json.get("gridSizeY").getAsInt();
+        int sz = phase6Json.get("gridSizeZ").getAsInt();
+
+        JsonArray cacheArr = phase6Json.getAsJsonArray("cache");
+        long[] cache = new long[cacheArr.size()];
+        for (int i = 0; i < cache.length; i++) {
+            cache[i] = cacheArr.get(i).getAsLong();
+        }
+
+        JsonArray blockPosArr = phase6Json.getAsJsonArray("blockPos");
+        for (JsonElement el : blockPosArr) {
+            JsonObject obj = el.getAsJsonObject();
+            int x = obj.get("x").getAsInt();
+            int y = obj.get("y").getAsInt();
+            int z = obj.get("z").getAsInt();
+            long packed = obj.get("packed").getAsLong();
+            assertEquals(BlockPos.asLong(x, y, z), packed);
+            assertEquals(x, BlockPos.getX(packed));
+            assertEquals(y, BlockPos.getY(packed));
+            assertEquals(z, BlockPos.getZ(packed));
+        }
+
+        JsonArray queries = phase6Json.getAsJsonArray("queries");
+        int[] xs = new int[queries.size()];
+        int[] ys = new int[queries.size()];
+        int[] zs = new int[queries.size()];
+        for (int i = 0; i < queries.size(); i++) {
+            JsonObject q = queries.get(i).getAsJsonObject();
+            int x = q.get("x").getAsInt();
+            int y = q.get("y").getAsInt();
+            int z = q.get("z").getAsInt();
+            xs[i] = x;
+            ys[i] = y;
+            zs[i] = z;
+
+            AquiferNative.Nearest4 got = aq.findNearest4(
+                minGX, minGY, minGZ, sx, sy, sz, cache, x, y, z, AquiferLayouts.ANVIL_AQUIFER_FAULT_NONE
+            );
+            assertNotNull(got);
+            assertEquals(q.get("idx1").getAsInt(), got.idx1());
+            assertEquals(q.get("idx2").getAsInt(), got.idx2());
+            assertEquals(q.get("idx3").getAsInt(), got.idx3());
+            assertEquals(q.get("idx4").getAsInt(), got.idx4());
+            assertEquals(q.get("dist1").getAsInt(), got.dist1());
+            assertEquals(q.get("dist2").getAsInt(), got.dist2());
+            assertEquals(q.get("dist3").getAsInt(), got.dist3());
+            assertEquals(q.get("dist4").getAsInt(), got.dist4());
+
+            double expSim12 = 1.0 - (got.dist2() - got.dist1()) / 25.0;
+            assertEquals(Double.doubleToRawLongBits(expSim12), Double.doubleToRawLongBits(got.sim12()));
+
+            AquiferNative.Nearest4 faulted = aq.findNearest4(
+                minGX, minGY, minGZ, sx, sy, sz, cache, x, y, z, AquiferLayouts.ANVIL_AQUIFER_FAULT_SWAP_NEAREST
+            );
+            assertNotNull(faulted);
+            assertEquals(got.idx1(), faulted.idx2());
+            assertEquals(got.idx2(), faulted.idx1());
+        }
+
+        AquiferNative.Nearest4[] batch = aq.computeBatch(
+            minGX, minGY, minGZ, sx, sy, sz, cache, xs, ys, zs, AquiferLayouts.ANVIL_AQUIFER_FAULT_NONE
+        );
+        assertNotNull(batch);
+        assertEquals(queries.size(), batch.length);
+        for (int i = 0; i < queries.size(); i++) {
+            JsonObject q = queries.get(i).getAsJsonObject();
+            assertEquals(q.get("idx1").getAsInt(), batch[i].idx1());
+            assertEquals(q.get("dist1").getAsInt(), batch[i].dist1());
+        }
     }
 }
