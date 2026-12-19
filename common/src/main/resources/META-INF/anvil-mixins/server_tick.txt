@@ -6,5 +6,8 @@ server_tick.HopperBlockEntityMixin
 server_tick.GoalSelectorMixin
 server_tick.BlockStateBaseMixin
 server_tick.WalkNodeEvaluatorMixin
+server_tick.PoiSectionAccessor
+server_tick.PoiManagerMixin
+server_tick.LevelChunkTicksMixin
 server_tick.ExperienceOrbMixin
 server_tick.MobActivationRangeMixin

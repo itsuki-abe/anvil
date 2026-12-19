@@ -11,11 +11,17 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.ai.goal.Goal;
+import net.minecraft.world.ticks.ScheduledTick;
+import net.minecraft.world.ticks.TickPriority;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -153,6 +159,21 @@ final class ServerTickParityTest {
     }
 
     @Test
+    void hopperEmptySourceCacheWakesOnInsertOrPositionChange() {
+        AnvilHopperSleepTracker sourceTracker = new AnvilHopperSleepTracker();
+        Object chestAbove = new Object();
+        long packedA = BlockPos.asLong(10, 65, -4);
+        long packedB = BlockPos.asLong(10, 66, -4);
+        int hashA = (int) (packedA ^ (packedA >>> 32));
+        int hashB = (int) (packedB ^ (packedB >>> 32));
+
+        sourceTracker.markSleeping(chestAbove, 7L, hashA);
+        assertTrue(sourceTracker.isSleeping(chestAbove, 7L, hashA));
+        assertFalse(sourceTracker.isSleeping(chestAbove, 8L, hashA));
+        assertFalse(sourceTracker.isSleeping(chestAbove, 7L, hashB));
+    }
+
+    @Test
     void goalSelectorBitmaskMatchesEnumSet() {
         EnumSet<Goal.Flag> disabled = EnumSet.of(Goal.Flag.MOVE, Goal.Flag.JUMP);
         int mask = AnvilGoalSelectorHelper.toMask(disabled);
@@ -160,6 +181,34 @@ final class ServerTickParityTest {
         assertTrue(AnvilGoalSelectorHelper.containsAnyFlag(EnumSet.of(Goal.Flag.LOOK, Goal.Flag.JUMP), mask));
         assertFalse(AnvilGoalSelectorHelper.containsAnyFlag(EnumSet.of(Goal.Flag.LOOK), mask));
         assertFalse(AnvilGoalSelectorHelper.containsAnyFlag(EnumSet.noneOf(Goal.Flag.class), mask));
+    }
+
+    @Test
+    void poiSearchHelperPreservesStrictTieBreakingAndSquareBounds() {
+        assertTrue(AnvilPoiSearchHelper.isStrictlyCloser(15.0, 16.0));
+        assertFalse(AnvilPoiSearchHelper.isStrictlyCloser(16.0, 16.0));
+        assertFalse(AnvilPoiSearchHelper.isStrictlyCloser(17.0, 16.0));
+
+        assertTrue(AnvilPoiSearchHelper.isWithinSquare(10, -10, 0, 0, 10));
+        assertFalse(AnvilPoiSearchHelper.isWithinSquare(11, 0, 0, 0, 10));
+        assertFalse(AnvilPoiSearchHelper.isWithinSquare(0, -11, 0, 0, 10));
+    }
+
+    @Test
+    void tickScheduleHelperSortsBySubTickOrder() {
+        List<ScheduledTick<String>> ticks = new ArrayList<>();
+        ticks.add(new ScheduledTick<>("b", new BlockPos(0, 0, 0), 10L, TickPriority.NORMAL, 5L));
+        ticks.add(new ScheduledTick<>("a", new BlockPos(1, 0, 0), 10L, TickPriority.NORMAL, 2L));
+        ticks.add(new ScheduledTick<>("c", new BlockPos(2, 0, 0), 10L, TickPriority.NORMAL, 9L));
+        AnvilTickScheduleHelper.sortBySubTickOrder(ticks, Comparator.comparingLong(ScheduledTick::subTickOrder));
+        assertEquals("a", ticks.get(0).type());
+        assertEquals("b", ticks.get(1).type());
+        assertEquals("c", ticks.get(2).type());
+
+        List<ScheduledTick<String>> single = new ArrayList<>();
+        single.add(ticks.get(0));
+        AnvilTickScheduleHelper.sortBySubTickOrder(single, Comparator.comparingLong(ScheduledTick::subTickOrder));
+        assertEquals(1, single.size());
     }
 
     @Test
@@ -189,12 +238,5 @@ final class ServerTickParityTest {
             }
         }
         assertEquals(1, activeTicks);
-    }
-
-    @Test
-    void tickScheduleHelperPreservesPriorityThenSubTickOrder() {
-        assertTrue(AnvilTickScheduleHelper.comparePriorityAndOrder(-1, 99L, 0, 1L) < 0);
-        assertTrue(AnvilTickScheduleHelper.comparePriorityAndOrder(0, 5L, 0, 6L) < 0);
-        assertEquals(0, AnvilTickScheduleHelper.comparePriorityAndOrder(2, 42L, 2, 42L));
     }
 }
